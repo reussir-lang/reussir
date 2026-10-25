@@ -46,7 +46,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         n: &Integer,
         ty: Ty<'tcx>,
     ) -> Result<Value<'c, 'b>> {
-        let text = format!("{n} : i{}", literal::signed_width(n));
+        let text = literal::mlir_integer_attr_text(n);
         let value = Attribute::parse(self.context, &text).ok_or_else(|| {
             LoweringError(format!("could not build integer constant `{text}`").into())
         })?;
@@ -377,7 +377,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 ArmTest::AtMost(c) => (ArmKind::AtMost, Some(c)),
                 ArmTest::Default => (ArmKind::Default, None),
             };
-            attrs.push((kind, key.map(|k| self.narrowest(k)).transpose()?));
+            attrs.push((kind, key.map(literal::mlir_integer_attr_text)));
             // Only an arm whose sub-tree uses a derived occurrence takes the
             // argument; otherwise the match releases the integer itself.
             let argument = kind != ArmKind::Case && uses_derived(tree, path);
@@ -428,14 +428,6 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             loc,
         ));
         Ok((!unit).then(|| op.result(0).unwrap().into()))
-    }
-
-    /// `n` as an integer attribute of the narrowest signless type holding it in
-    /// two's complement, the form the dialect's constants and match arms take.
-    fn narrowest(&self, n: &Integer) -> Result<Attribute<'c>> {
-        let text = format!("{n} : i{}", literal::signed_width(n));
-        Attribute::parse(self.context, &text)
-            .ok_or_else(|| LoweringError(format!("could not build integer `{text}`").into()))
     }
 
     /// The innermost arm of the match at `root_idx` that produced the value at
@@ -664,5 +656,56 @@ fn uses_derived(tree: &DecisionTree<'_>, path: &[u32]) -> bool {
             subtrees(&cases).iter().any(|t| uses_derived(t, path))
         }
         DecisionTree::Uncovered | DecisionTree::Unreachable => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use reussir_backend::melior::ir::attribute::Attribute;
+    use reussir_backend::rcgmp::{self, ArmKind};
+    use reussir_core::literal::{self, Integer};
+
+    /// Hexadecimal and decimal text give the same integer attribute and the
+    /// same match key. The values are at the limits of the narrowest widths, of
+    /// the immediate range and of a limb.
+    #[test]
+    fn hexadecimal_integer_attributes_match_decimal_ones() {
+        let context = crate::testing::context();
+        let parse = |text: &str| {
+            Attribute::parse(&context, text).unwrap_or_else(|| panic!("`{text}` does not parse"))
+        };
+        let values = [
+            "0",
+            "1",
+            "-1",
+            "2",
+            "-2",
+            "127",
+            "-128",
+            "128",
+            "-129",
+            "2305843009213693951",
+            "-2305843009213693952",
+            "9223372036854775807",
+            "-9223372036854775808",
+            "9223372036854775808",
+            "18446744073709551615",
+            "-18446744073709551616",
+            "1267650600228229401496703205376",
+            "-1267650600228229401496703205377",
+        ];
+        for value in values {
+            let n: Integer = value.parse().unwrap();
+            let decimal = format!("{n} : i{}", literal::signed_width(&n));
+            let hexadecimal = literal::mlir_integer_attr_text(&n);
+            assert_eq!(parse(&decimal), parse(&hexadecimal));
+            if rcgmp::mpz_type(&context, false).is_some() {
+                assert_eq!(
+                    rcgmp::match_arms(&context, &[(ArmKind::Case, Some(decimal.clone()))]),
+                    rcgmp::match_arms(&context, &[(ArmKind::Case, Some(hexadecimal))]),
+                    "{decimal}"
+                );
+            }
+        }
     }
 }

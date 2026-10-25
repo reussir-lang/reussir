@@ -370,13 +370,10 @@ pub enum ArmKind {
     Default,
 }
 
-/// The `arms` attribute of [`match_`]: each arm's kind and its value, an
-/// integer attribute of the narrowest signless type holding it (none for
-/// [`ArmKind::Default`]).
-pub fn match_arms<'c>(
-    context: &'c Context,
-    arms: &[(ArmKind, Option<Attribute<'c>>)],
-) -> Attribute<'c> {
+/// The `arms` attribute of [`match_`]: the kind and the value of each arm. A
+/// value is the text of an integer attribute of the narrowest signless type
+/// that holds it. [`ArmKind::Default`] has no value.
+pub fn match_arms<'c>(context: &'c Context, arms: &[(ArmKind, Option<String>)]) -> Attribute<'c> {
     let arms: Vec<String> = arms
         .iter()
         .map(|(kind, value)| {
@@ -386,7 +383,7 @@ pub fn match_arms<'c>(
                 ArmKind::AtMost => "at_most",
                 ArmKind::Default => "default",
             };
-            let value = value.map(|v| v.to_string()).unwrap_or_default();
+            let value = value.as_deref().unwrap_or_default();
             format!("#rcgmp.arm<{kind}, [{value}]>")
         })
         .collect();
