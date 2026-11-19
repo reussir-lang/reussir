@@ -1,6 +1,7 @@
 // `Nat` and `Int` division and remainder end to end: both truncate, as they do
 // for fixed-width integers, on immediate and heap operands, and a zero divisor
-// terminates the program.
+// terminates the program. The division intrinsics at `Nat` give the same
+// results, also at -Oaggressive.
 
 // REQUIRES: rcgmp
 // RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri -o %t.core.rri
@@ -9,6 +10,11 @@
 // RUN: %cc %t.o %S/bigint_division.c -o %t.exe -L%library_path -lreussir_rt %rcgmp_runtime %rpath_flag %extra_sys_libs
 // RUN: %t.exe
 // RUN: %if wine-quirks %{ %not %} %else %{ %not --crash %} %t.exe zero
+// RUN: %if wine-quirks %{ %not %} %else %{ %not --crash %} %t.exe zero immediate
+// RUN: %rrc %s --package-name bigint --extern core=%t.core.rri -Oaggressive -o %t.opt.o --relocation-mode pic
+// RUN: %cc %t.opt.o %S/bigint_division.c -o %t.opt.exe -L%library_path -lreussir_rt %rcgmp_runtime %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe
+// RUN: %if wine-quirks %{ %not %} %else %{ %not --crash %} %t.opt.exe zero immediate
 
 fn factorial(n : Nat) -> Nat { if n == 0 { 1 } else { n * factorial(n - 1) } }
 
@@ -31,7 +37,43 @@ pub fn main() -> i64 {
     nat_ok + heap_ok * 10 + int_ok * 100 + edge_ok * 1000
 }
 
+fn nat(x : u64) -> Nat { x as Nat }
+
+// The division intrinsics at `Nat`, on operands computed from `one` (the
+// driver passes 1): zero, small values, and both sides of the largest
+// immediate, `2^61 - 1`.
+pub fn nat_intrinsics(one : u64) -> i64 {
+    let zero : Nat = nat(one) - 1;
+    let heap : Nat = core::intrinsic::bigint::ipowi(nat(one + 1), 61);
+    let zero_ok = if core::intrinsic::bigint::edivsi(zero, heap - 1) == 0
+        && core::intrinsic::bigint::emodsi(zero, heap - 1) == 0
+        && core::intrinsic::bigint::floordivsi(zero, heap) == 0
+        && core::intrinsic::bigint::floormodsi(zero, heap) == 0
+        && core::intrinsic::bigint::divsi_exact(zero, heap - 1) == 0 { 1 } else { 0 };
+    let small_ok = if core::intrinsic::bigint::edivsi(nat(one + 16), nat(one + 4)) == 3
+        && core::intrinsic::bigint::emodsi(nat(one + 16), nat(one + 4)) == 2
+        && core::intrinsic::bigint::floordivsi(nat(one + 16), nat(one + 17)) == 0
+        && core::intrinsic::bigint::floormodsi(nat(one + 16), nat(one + 17)) == 17
+        && core::intrinsic::bigint::divsi_exact(nat(one + 14), nat(one + 4)) == 3 { 1 } else { 0 };
+    let edge_ok = if core::intrinsic::bigint::floordivsi(heap - 1, nat(one)) == 2305843009213693951
+        && core::intrinsic::bigint::emodsi(heap - 1, heap - 1) == 0
+        && core::intrinsic::bigint::edivsi(heap - 1, heap) == 0
+        && core::intrinsic::bigint::floormodsi(heap - 1, heap) == 2305843009213693951
+        && core::intrinsic::bigint::edivsi(heap, nat(one + 1)) == 1152921504606846976
+        && core::intrinsic::bigint::emodsi(heap, heap - 1) == 1
+        && core::intrinsic::bigint::divsi_exact(heap, nat(one + 1)) == 1152921504606846976
+        && core::intrinsic::bigint::floordivsi(heap * heap, heap) == 2305843009213693952
+        && core::intrinsic::bigint::divsi_exact(heap * (heap - 1), heap) == 2305843009213693951 { 1 } else { 0 };
+    zero_ok + small_ok * 10 + edge_ok * 100
+}
+
+pub fn floor_divide_by(divisor : u64) -> i64 {
+    core::intrinsic::bigint::floordivsi(nat(17), nat(divisor)) as i64
+}
+
 extern "C" trampoline "reussir_main" = main;
+extern "C" trampoline "nat_intrinsics" = nat_intrinsics;
+extern "C" trampoline "floor_divide_by" = floor_divide_by;
 extern "C" trampoline "divide_by" = divide_by;
 
 // CHECK-DAG: rcgmp.divsi

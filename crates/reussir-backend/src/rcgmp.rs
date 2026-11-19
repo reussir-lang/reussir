@@ -105,6 +105,19 @@ impl Binary {
             Binary::Xor => "rcgmp.xori",
         }
     }
+
+    /// Whether the operation is a quotient or a remainder.
+    fn is_division(self) -> bool {
+        matches!(
+            self,
+            Binary::Div
+                | Binary::Rem
+                | Binary::EuclidDiv
+                | Binary::EuclidRem
+                | Binary::FloorDiv
+                | Binary::FloorRem
+        )
+    }
 }
 
 /// `<op> <lhs>, <rhs>`: consume both operands and produce one owned result.
@@ -119,6 +132,35 @@ pub fn binary<'c>(
         .add_results(&[lhs.r#type()])
         .build()
         .unwrap_or_else(|_| panic!("valid {}", op.name()))
+}
+
+/// [`binary`] for operands that are known to be nonnegative, as `Nat`s are.
+/// A quotient or remainder is then `nonnegative`: immediates divide unsigned,
+/// and every rounding agrees; with a negative operand its result would be
+/// undefined. The other operations have no such attribute.
+pub fn nonnegative_binary<'c>(
+    context: &'c Context,
+    op: Binary,
+    lhs: Value<'c, '_>,
+    rhs: Value<'c, '_>,
+    location: Location<'c>,
+) -> Operation<'c> {
+    if !op.is_division() {
+        return binary(op, lhs, rhs, location);
+    }
+    OperationBuilder::new(op.name(), location)
+        .add_attributes(&[nonnegative(context)])
+        .add_operands(&[lhs, rhs])
+        .add_results(&[lhs.r#type()])
+        .build()
+        .unwrap_or_else(|_| panic!("valid {}", op.name()))
+}
+
+fn nonnegative<'c>(context: &'c Context) -> (Identifier<'c>, Attribute<'c>) {
+    (
+        Identifier::new(context, "nonnegative"),
+        Attribute::unit(context),
+    )
 }
 
 /// A unary operation consuming its operand.
@@ -144,17 +186,23 @@ pub fn unary<'c>(op: Unary, operand: Value<'c, '_>, location: Location<'c>) -> O
         .unwrap_or_else(|_| panic!("valid {name}"))
 }
 
-/// `rcgmp.divsi <lhs>, <rhs> exact`: the quotient of an exact division,
-/// consuming both operands. `lhs` must be a multiple of `rhs`; a zero divisor
-/// terminates the program.
+/// `rcgmp.divsi <lhs>, <rhs> exact [nonnegative]`: the quotient of an exact
+/// division, consuming both operands. `lhs` must be a multiple of `rhs`; a
+/// zero divisor terminates the program. `nonnegative_operands` is as for
+/// [`nonnegative_binary`].
 pub fn divsi_exact<'c>(
     context: &'c Context,
     lhs: Value<'c, '_>,
     rhs: Value<'c, '_>,
+    nonnegative_operands: bool,
     location: Location<'c>,
 ) -> Operation<'c> {
+    let mut attributes = vec![(Identifier::new(context, "exact"), Attribute::unit(context))];
+    if nonnegative_operands {
+        attributes.push(nonnegative(context));
+    }
     OperationBuilder::new("rcgmp.divsi", location)
-        .add_attributes(&[(Identifier::new(context, "exact"), Attribute::unit(context))])
+        .add_attributes(&attributes)
         .add_operands(&[lhs, rhs])
         .add_results(&[lhs.r#type()])
         .build()
