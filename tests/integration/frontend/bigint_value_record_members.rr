@@ -1,0 +1,112 @@
+// `Nat` and `Int` members of by-value records and tuples taken apart: each
+// member is retained when it is extracted and released when the record is
+// dropped, and inc/dec cancellation removes such a pair (see
+// conversion/inc_dec_cancellation_counted_word_value_record.mlir). The tests
+// mix immediates with heap integers (2^61 is the smallest heap `Nat` on a
+// 64-bit target), so a cancelled pair that was still needed shows up as a use
+// after free, and a lost release as a leak, under
+// sanitizer/bigint-value-record-members-asan.rr.
+
+// REQUIRES: rcgmp
+// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri -o %t.core.rri
+// RUN: %rrc %s --package-name bigint --extern core=%t.core.rri -o %t.o --relocation-mode pic
+// RUN: %cc %t.o %S/bigint_value_record_members.c -o %t.exe -L%library_path -lreussir_rt %rcgmp_runtime %rpath_flag %extra_sys_libs
+// RUN: %t.exe
+// RUN: %rrc %s --package-name bigint --extern core=%t.core.rri -o %t.opt.o --relocation-mode pic -Oaggressive
+// RUN: %cc %t.opt.o %S/bigint_value_record_members.c -o %t.opt.exe -L%library_path -lreussir_rt %rcgmp_runtime %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe
+
+fn big() -> Nat { 2305843009213693952 }
+
+struct [value] T4(Nat, Nat, Nat, Nat)
+
+// Every third step builds the record from new and passed-on members, the
+// other steps from the parameters; the members are extracted and the record
+// is dropped.
+fn record_loop(n : u64, i : u64, a : Nat, b : Nat, c : Nat, d : Nat) -> Nat {
+    if i < n {
+        let t : T4 = { if i % 3 == 0 { T4{a + 1, b + a, i as Nat, d} } else { T4{a, b, c, d} } };
+        let a2 : Nat = t.0;
+        let b2 : Nat = t.1;
+        let c2 : Nat = t.2;
+        let d2 : Nat = t.3;
+        record_loop(n, i + 1, a2, b2, c2, d2)
+    } else { a + b + c + d }
+}
+
+// Each test takes `k` (at least 1) from the C driver, so the integers are
+// computed at run time (`n` is a heap `Nat`) and the records are chosen at
+// run time: none of them folds to a constant.
+pub fn test_record_loop(k : u64) -> u64 {
+    let n : Nat = big() * (k as Nat);
+    let s : Nat = k as Nat;
+    if record_loop(10, 0, n, n * 2, n * 3, n * 5) == n * 12 + 19
+        && record_loop(10, 0, s, s * 2, s * 3, s * 5) == s * 12 + 19 { 1 } else { 0 }
+}
+extern "C" trampoline "test_record_loop_ffi" = test_record_loop;
+
+// The same with a destructured tuple.
+fn tuple_loop(n : u64, i : u64, a : Nat, b : Nat, c : Nat, d : Nat) -> Nat {
+    if i < n {
+        let (a2, b2, c2, d2) : (Nat, Nat, Nat, Nat) =
+            { if i % 3 == 0 { (a + 1, b + a, i as Nat, d) } else { (a, b, c, d) } };
+        tuple_loop(n, i + 1, a2, b2, c2, d2)
+    } else { a + b + c + d }
+}
+
+pub fn test_tuple_loop(k : u64) -> u64 {
+    let n : Nat = big() * (k as Nat);
+    let s : Nat = k as Nat;
+    if tuple_loop(10, 0, n, n * 2, n * 3, n * 5) == n * 12 + 19
+        && tuple_loop(10, 0, s, s * 2, s * 3, s * 5) == s * 12 + 19 { 1 } else { 0 }
+}
+extern "C" trampoline "test_tuple_loop_ffi" = test_tuple_loop;
+
+// A member used twice needs a reference more than the record gives it.
+fn twice(t : T4) -> Nat {
+    let a : Nat = t.0;
+    let b : Nat = t.1;
+    a * a + b
+}
+
+// The record stays live after a member is extracted.
+fn sum4(t : T4) -> Nat { t.0 + t.1 + t.2 + t.3 }
+
+fn kept(t : T4) -> Nat {
+    let a : Nat = t.0;
+    a + sum4(t)
+}
+
+pub fn test_shared_members(k : u64) -> u64 {
+    let n : Nat = big() * (k as Nat);
+    let x : Nat = n * 3;
+    let odd : bool = k % 2 == 1;
+    // `x` sits in the record twice and is read again afterwards.
+    let t : T4 = { if odd { T4{n, n * 2, x, x} } else { T4{n * 2, n, x, x} } };
+    let want : Nat = { if odd { n * n + n * 2 } else { n * 2 * (n * 2) + n } };
+    let u : T4 = { if odd { T4{n, 1, n * 2, 3} } else { T4{n, 3, n * 2, 1} } };
+    if twice(t) == want && kept(u) == n * 4 + 4 && x == n * 3 { 1 } else { 0 }
+}
+extern "C" trampoline "test_shared_members_ffi" = test_shared_members;
+
+// An `Int` and a trivial member beside a `Nat`.
+struct [value] Mixed(Nat, u64, Int)
+
+fn mixed(m : Mixed) -> Int {
+    let x : Nat = m.0;
+    let y : Int = m.2;
+    (x as Int) + y
+}
+
+pub fn test_mixed(k : u64) -> u64 {
+    let n : Nat = big() * (k as Nat);
+    let s : Nat = k as Nat;
+    let odd : bool = k % 2 == 1;
+    let heap : Mixed = {
+        if odd { Mixed{n * 4, k, -((n * 3) as Int)} }
+        else { Mixed{n * 5, k, -((n * 4) as Int)} }
+    };
+    let small : Mixed = { if odd { Mixed{s + 1, k, -5} } else { Mixed{s, k, -4} } };
+    if mixed(heap) == (n as Int) && mixed(small) == (s as Int) - 4 { 1 } else { 0 }
+}
+extern "C" trampoline "test_mixed_ffi" = test_mixed;
