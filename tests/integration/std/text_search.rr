@@ -1,10 +1,10 @@
 // Unit suite and coverage-guided fuzz driver for `std::text::search`: the
-// first of one, two or three bytes in a view, and among the bytes behind a
-// pointer from an index on.
+// first and the last of one, two or three bytes in a view, and among the
+// bytes behind a pointer from an index on.
 // Unit cases put a byte at every index of texts of 0 to 70 bytes, which
 // crosses every step of the search (byte by byte under sixteen, sixteen and
-// sixty-four at a time, the sixteen that end the text); look for two and
-// three bytes of which another comes later; search every view of a longer
+// sixty-four at a time, the sixteen that end the text or begin it); look
+// for two and three bytes of which another comes later or earlier; search every view of a longer
 // text, where the bytes stand outside the view as well; look for every byte
 // value in a text of characters of several bytes; and search bytes that are
 // no text from every index, past the end too.
@@ -72,6 +72,13 @@ fn first_of(view: TextView, from: u64, many: u64, a: u8, b: u8, c: u8) -> u64 {
     while [at = from] (at < view.len() && !among(view.byte_at(at).unwrap_or(0), many, a, b, c)) { at + 1 }
 }
 
+// The index of the last of them in `view` at `from` or after, or its
+// length.
+fn last_of(view: TextView, from: u64, many: u64, a: u8, b: u8, c: u8) -> u64 {
+    let before = while [at = view.len()] (at > from && !among(view.byte_at(at - 1).unwrap_or(0), many, a, b, c)) { at - 1 };
+    if before > from { before - 1 } else { view.len() }
+}
+
 // ------------------------- What the search finds -------------------------
 
 fn place(found: Option<u64>, length: u64) -> u64 {
@@ -89,11 +96,27 @@ fn found_in(view: TextView, many: u64, a: u8, b: u8, c: u8) -> u64 {
     }, view.len())
 }
 
+fn found_last_in(view: TextView, many: u64, a: u8, b: u8, c: u8) -> u64 {
+    place(match many {
+        1 => view.rfind_byte(a),
+        2 => view.rfind_byte2(a, b),
+        _ => view.rfind_byte3(a, b, c)
+    }, view.len())
+}
+
 fn found_behind(bytes: ConstPtr<Generic>, length: u64, from: u64, many: u64, a: u8, b: u8, c: u8) -> u64 {
     match many {
         1 => search::unsafe_find_byte(bytes, length, from, a),
         2 => search::unsafe_find_byte2(bytes, length, from, a, b),
         _ => search::unsafe_find_byte3(bytes, length, from, a, b, c)
+    }
+}
+
+fn found_last_behind(bytes: ConstPtr<Generic>, length: u64, from: u64, many: u64, a: u8, b: u8, c: u8) -> u64 {
+    match many {
+        1 => search::unsafe_rfind_byte(bytes, length, from, a),
+        2 => search::unsafe_rfind_byte2(bytes, length, from, a, b),
+        _ => search::unsafe_rfind_byte3(bytes, length, from, a, b, c)
     }
 }
 
@@ -106,10 +129,13 @@ fn agrees_on(view: TextView, many: u64, a: u8, b: u8, c: u8) -> bool {
     let bytes = view.unsafe_data_ptr();
     let (_, same) = while [from = (0 as u64), same = true] (same && from <= length + 2) {
         let wanted = if from < length { first_of(view, from, many, a, b, c) } else { length };
-        (from + 1, found_behind(bytes, length, from, many, a, b, c) == wanted)
+        let last = if from < length { last_of(view, from, many, a, b, c) } else { length };
+        (from + 1, found_behind(bytes, length, from, many, a, b, c) == wanted
+            && found_last_behind(bytes, length, from, many, a, b, c) == last)
     };
     core::object::unsafe_dec(text);
     same && found_in(view, many, a, b, c) == first_of(view, 0, many, a, b, c)
+        && found_last_in(view, many, a, b, c) == last_of(view, 0, many, a, b, c)
 }
 
 fn agrees(view: TextView, a: u8, b: u8, c: u8) -> bool {
@@ -133,6 +159,12 @@ fn test_every_index() -> Outcome {
                 && found_in(view, 1, 121, 0, 0) == length
                 && found_in(view, 2, 121, 122, 0) == length
                 && found_in(view, 3, 121, 122, 119) == length
+                && found_last_in(view, 1, 120, 0, 0) == at
+                && found_last_in(view, 2, 121, 120, 0) == at
+                && found_last_in(view, 3, 121, 122, 120) == at
+                && found_last_in(view, 1, 121, 0, 0) == length
+                && found_last_in(view, 2, 121, 122, 0) == length
+                && found_last_in(view, 3, 121, 122, 119) == length
                 && agrees(view, 120, 121, 122)
                 && agrees(view, 121, 122, 120);
             (at + 1, if right { wrong } else { wrong + 1 })
@@ -153,7 +185,12 @@ fn test_two_and_three() -> Outcome {
                     && found_in(view, 2, 121, 120, 0) == one
                     && found_in(view, 2, 121, 122, 0) == two
                     && found_in(view, 3, 122, 121, 120) == one
-                    && found_in(view, 3, 121, 122, 119) == two;
+                    && found_in(view, 3, 121, 122, 119) == two
+                    && found_last_in(view, 1, 120, 0, 0) == one
+                    && found_last_in(view, 2, 120, 121, 0) == two
+                    && found_last_in(view, 2, 122, 120, 0) == one
+                    && found_last_in(view, 3, 120, 122, 121) == two
+                    && found_last_in(view, 3, 119, 120, 122) == one;
                 (two + 1, if right { wrong } else { wrong + 1 })
             };
             (one + 1, wrong)
@@ -174,7 +211,11 @@ fn every_view(base: Text) -> u64 {
             let right = found_in(view, 1, 45, 0, 0) == first_of(view, 0, 1, 45, 0, 0)
                 && found_in(view, 1, 33, 0, 0) == first_of(view, 0, 1, 33, 0, 0)
                 && found_in(view, 2, 113, 44, 0) == first_of(view, 0, 2, 113, 44, 0)
-                && found_in(view, 3, 46, 113, 33) == first_of(view, 0, 3, 46, 113, 33);
+                && found_in(view, 3, 46, 113, 33) == first_of(view, 0, 3, 46, 113, 33)
+                && found_last_in(view, 1, 45, 0, 0) == last_of(view, 0, 1, 45, 0, 0)
+                && found_last_in(view, 1, 33, 0, 0) == last_of(view, 0, 1, 33, 0, 0)
+                && found_last_in(view, 2, 113, 44, 0) == last_of(view, 0, 2, 113, 44, 0)
+                && found_last_in(view, 3, 46, 113, 45) == last_of(view, 0, 3, 46, 113, 45);
             (end + 1, if right { wrong } else { wrong + 1 })
         };
         (start + 1, wrong)
@@ -191,6 +232,8 @@ fn test_every_view() -> Outcome {
         .and_then(|| expect(agrees(inside, 45, 113, 33), "a view inside a text, from every index"))
         .and_then(|| should_be(found_in(inside, 1, 33, 0, 0), 40))
         .and_then(|| should_be(found_in(inside, 1, 45, 0, 0), 26))
+        .and_then(|| should_be(found_last_in(inside, 1, 45, 0, 0), 26))
+        .and_then(|| should_be(found_last_in(inside, 2, 44, 46, 0), 37))
 }
 
 fn test_every_byte_value() -> Outcome {
@@ -204,6 +247,8 @@ fn test_every_byte_value() -> Outcome {
         .and_then(|| should_be(found_in(view, 1, 206, 0, 0), 1))
         .and_then(|| should_be(found_in(view, 2, 240, 187, 0), 2))
         .and_then(|| should_be(found_in(view, 3, 255, 159, 240), 6))
+        .and_then(|| should_be(found_last_in(view, 1, 195, 0, 0), view.len() - 2))
+        .and_then(|| should_be(found_last_in(view, 2, 240, 159, 0), 56))
 }
 
 // The first of the `many` bytes among those of `bytes` from `from` on.
@@ -212,13 +257,22 @@ fn first_in(bytes: [u8; ?], from: u64, many: u64, a: u8, b: u8, c: u8) -> u64 {
     while [at = from] (at < length && !among(array::get(bytes, at as i64), many, a, b, c)) { at + 1 }
 }
 
+// The last of them at `from` or after.
+fn last_in(bytes: [u8; ?], from: u64, many: u64, a: u8, b: u8, c: u8) -> u64 {
+    let length = array::dim(bytes, 0);
+    let before = while [at = length] (at > from && !among(array::get(bytes, (at - 1) as i64), many, a, b, c)) { at - 1 };
+    if before > from { before - 1 } else { length }
+}
+
 fn behind_pointer(bytes: [u8; ?], many: u64, a: u8, b: u8, c: u8) -> bool {
     let length = array::dim(bytes, 0);
     core::object::unsafe_inc(bytes);
     let data = array::unsafe_data_ptr(bytes);
     let (_, same) = while [from = (0 as u64), same = true] (same && from <= length + 2) {
         let wanted = if from < length { first_in(bytes, from, many, a, b, c) } else { length };
-        (from + 1, found_behind(data, length, from, many, a, b, c) == wanted)
+        let last = if from < length { last_in(bytes, from, many, a, b, c) } else { length };
+        (from + 1, found_behind(data, length, from, many, a, b, c) == wanted
+            && found_last_behind(data, length, from, many, a, b, c) == last)
     };
     core::object::unsafe_dec(bytes);
     same

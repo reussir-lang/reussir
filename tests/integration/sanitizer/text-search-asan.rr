@@ -2,7 +2,7 @@
 // REQUIRES: asan, rcgmp
 // ASan gate over `std::text::search`. The searches read their text through
 // a data pointer, sixteen bytes at a time and the last ones with the
-// sixteen that end the text. Each text here fills a heap block of exactly
+// sixteen that end the text, or that begin it from the end. Each text here fills a heap block of exactly
 // its bytes, and the compiled library is instrumented, so a read before
 // the block or past its end is reported. The answers themselves are
 // checked by std/text_search.rr.
@@ -43,6 +43,12 @@ fn in_view(view: TextView, at: u64) -> bool {
         && view.find_byte(121).is_none()
         && view.find_byte2(121, 122).is_none()
         && view.find_byte3(121, 122, 119).is_none()
+        && view.rfind_byte(120).unwrap_or(view.len()) == at
+        && view.rfind_byte2(121, 120).unwrap_or(view.len()) == at
+        && view.rfind_byte3(121, 122, 120).unwrap_or(view.len()) == at
+        && view.rfind_byte(121).is_none()
+        && view.rfind_byte2(121, 122).is_none()
+        && view.rfind_byte3(121, 122, 119).is_none()
 }
 
 // Whether no byte from 251 on is found behind the pointer from any index:
@@ -51,7 +57,10 @@ fn behind(bytes: ConstPtr<Generic>, length: u64) -> bool {
     let (_, right) = while [from = (0 as u64), right = true] (right && from <= length + 1) {
         (from + 1, search::unsafe_find_byte(bytes, length, from, 255) == length
             && search::unsafe_find_byte2(bytes, length, from, 255, 254) == length
-            && search::unsafe_find_byte3(bytes, length, from, 255, 254, 253) == length)
+            && search::unsafe_find_byte3(bytes, length, from, 255, 254, 253) == length
+            && search::unsafe_rfind_byte(bytes, length, from, 255) == length
+            && search::unsafe_rfind_byte2(bytes, length, from, 255, 254) == length
+            && search::unsafe_rfind_byte3(bytes, length, from, 255, 254, 253) == length)
     };
     right
 }

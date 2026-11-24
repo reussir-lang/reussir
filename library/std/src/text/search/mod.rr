@@ -1,10 +1,12 @@
 //! Finds bytes in a text.
 //!
-//! A view answers where the first of one, two or three bytes stands:
+//! A view answers where the first of one, two or three bytes stands, or
+//! the last:
 //!
 //! ```text
 //! view.find_byte(10)            // the first line feed
 //! view.find_byte2(10, 13)       // the first line feed or carriage return
+//! view.rfind_byte(47)           // the last slash
 //! ```
 //!
 //! The answer is an index into the view, or `None`. The `unsafe_` functions
@@ -18,6 +20,7 @@
 //! the last ones with the sixteen that end the text, so nothing is read
 //! outside it. A text of fewer than sixteen bytes is read byte by byte,
 //! and so is every text where the target has no vectors of sixteen bytes.
+//! The search for the last byte takes the same steps from the end.
 
 import core::intrinsic::math;
 import core::ptr;
@@ -137,6 +140,49 @@ fn seek<P: Probe>(probe: P, bytes: ConstPtr<Generic>, length: u64, from: u64) ->
     }
 }
 
+// The index of the last lane of the bits of `nibbles`, which has one.
+fn last_lane(bits: u64) -> u64 {
+    15 - (math::ctlz(bits) >> 2)
+}
+
+// The index of the last byte of `probe` among the `length` bytes at
+// `bytes` that stands at `from` or after, or `length`: `seek` from the
+// end.
+fn seek_back<P: Probe>(probe: P, bytes: ConstPtr<Generic>, length: u64, from: u64) -> u64 {
+    if from >= length { length } else {
+        if length < 16 || !vectors() {
+            let before = while [at = length] (at > from && !probe.is(byte_at(bytes, at - 1))) { at - 1 };
+            if before == from { length } else { before - 1 }
+        } else {
+            let last = length - 16;
+            let ending = nibbles(probe.hit(chunk_at(bytes, last)));
+            // Of the sixteen that end the text, those from `from` on.
+            let seen = if from > last { (from - last) * 4 } else { 0 };
+            let bits = (ending >> seen) << seen;
+            if bits != 0 { last + last_lane(bits) } else {
+                if from >= last { length } else {
+                    // The steps end where the address is a multiple of
+                    // sixteen, among the bytes just read.
+                    let end = last + ((16 - ((ptr::addr(bytes) + last) & 15)) & 15);
+                    let far = while [at = end] (at >= from + 64 && !any_of_four(probe, bytes, at - 64)) { at - 64 };
+                    let near = while [at = far] (at >= from + 16 && !simd::any(probe.hit(chunk_at(bytes, at - 16)))) { at - 16 };
+                    if near >= from + 16 {
+                        near - 16 + last_lane(nibbles(probe.hit(chunk_at(bytes, near - 16))))
+                    } else {
+                        // Fewer than sixteen are left: the sixteen from
+                        // `from` on, less those read before.
+                        let unseen = (16 - (near - from)) * 4;
+                        let bits = if near == from { 0 } else {
+                            (nibbles(probe.hit(chunk_at(bytes, from))) << unseen) >> unseen
+                        };
+                        if bits == 0 { length } else { from + last_lane(bits) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The index of the first `byte` among the `length` bytes at `bytes` from
 /// the index `from` on, or `length` when there is none. The caller keeps
 /// the bytes readable for the call. No byte outside them is read, and
@@ -153,6 +199,24 @@ pub fn unsafe_find_byte2(bytes: ConstPtr<Generic>, length: u64, from: u64, a: u8
 /// `unsafe_find_byte` for the first byte that is `a`, `b` or `c`.
 pub fn unsafe_find_byte3(bytes: ConstPtr<Generic>, length: u64, from: u64, a: u8, b: u8, c: u8) -> u64 {
     seek(Three { a, b, c }, bytes, length, from)
+}
+
+/// The index of the last `byte` among the `length` bytes at `bytes` that
+/// stands at the index `from` or after, or `length` when there is none.
+/// The caller keeps the bytes readable for the call. No byte outside them
+/// is read, and none at all when `from` is not below `length`.
+pub fn unsafe_rfind_byte(bytes: ConstPtr<Generic>, length: u64, from: u64, byte: u8) -> u64 {
+    seek_back(One { a: byte }, bytes, length, from)
+}
+
+/// `unsafe_rfind_byte` for the last byte that is `a` or `b`.
+pub fn unsafe_rfind_byte2(bytes: ConstPtr<Generic>, length: u64, from: u64, a: u8, b: u8) -> u64 {
+    seek_back(Two { a, b }, bytes, length, from)
+}
+
+/// `unsafe_rfind_byte` for the last byte that is `a`, `b` or `c`.
+pub fn unsafe_rfind_byte3(bytes: ConstPtr<Generic>, length: u64, from: u64, a: u8, b: u8, c: u8) -> u64 {
+    seek_back(Three { a, b, c }, bytes, length, from)
 }
 
 impl TextView {
@@ -185,5 +249,22 @@ impl TextView {
     /// `None`.
     pub fn find_byte3(self: Self, a: u8, b: u8, c: u8) -> Option<u64> {
         self.reading(|bytes: ConstPtr<Generic>, length: u64| seek(Three { a, b, c }, bytes, length, 0))
+    }
+
+    /// The index of the last `byte` of the view, or `None`.
+    pub fn rfind_byte(self: Self, byte: u8) -> Option<u64> {
+        self.reading(|bytes: ConstPtr<Generic>, length: u64| seek_back(One { a: byte }, bytes, length, 0))
+    }
+
+    /// The index of the last byte of the view that is `a` or `b`, or
+    /// `None`.
+    pub fn rfind_byte2(self: Self, a: u8, b: u8) -> Option<u64> {
+        self.reading(|bytes: ConstPtr<Generic>, length: u64| seek_back(Two { a, b }, bytes, length, 0))
+    }
+
+    /// The index of the last byte of the view that is `a`, `b` or `c`, or
+    /// `None`.
+    pub fn rfind_byte3(self: Self, a: u8, b: u8, c: u8) -> Option<u64> {
+        self.reading(|bytes: ConstPtr<Generic>, length: u64| seek_back(Three { a, b, c }, bytes, length, 0))
     }
 }
