@@ -4,7 +4,8 @@
 // a data pointer, sixteen bytes at a time and the last ones with the
 // sixteen that end the text, or that begin it from the end. Each text here fills a heap block of exactly
 // its bytes, and the compiled library is instrumented, so a read before
-// the block or past its end is reported. The answers themselves are
+// the block or past its end is reported. `two_way` reads a text and a
+// needle byte by byte, both in arrays of exactly their bytes. The answers themselves are
 // checked by std/text_search.rr.
 
 // RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri -o %t.core.rri
@@ -25,6 +26,7 @@ import std::string::String;
 import std::text::Text;
 import std::text::TextView;
 import std::text::search;
+import std::text::search::two_way::TwoWay;
 
 // `count` bytes that are `a`, but `x` at the index `at`.
 fn marked(count: u64, at: u64) -> String {
@@ -73,6 +75,40 @@ fn in_array(length: u64) -> bool {
     right
 }
 
+// Whether `two_way` finds the `size` bytes from `start` on of the `length`
+// bytes at `bytes` there or before, from every index up to there, and not
+// when their last byte is another. The bytes repeat `aab`.
+fn part_found(bytes: ConstPtr<Generic>, length: u64, start: u64, size: u64) -> bool {
+    let needle = array::tabulate<[u8; ?]>(size, |at: i64| if ((start as i64) + at) % 3 == 2 { 98 } else { 97 });
+    let other = array::tabulate<[u8; ?]>(size, |at: i64| if (at as u64) + 1 == size { 122 } else { if ((start as i64) + at) % 3 == 2 { 98 } else { 97 } });
+    core::object::unsafe_inc(needle);
+    core::object::unsafe_inc(other);
+    let there = array::unsafe_data_ptr(needle);
+    let nowhere = array::unsafe_data_ptr(other);
+    let (_, right) = while [from = (0 as u64), right = true] (right && from <= start) {
+        (from + 1, TwoWay::new(there, size).find(there, size, bytes, length, from) <= start
+            && TwoWay::new(nowhere, size).find(nowhere, size, bytes, length, from) == length)
+    };
+    core::object::unsafe_dec(other);
+    core::object::unsafe_dec(needle);
+    right
+}
+
+// Every part of 1 to 40 bytes of `length` bytes that repeat `aab`.
+fn parts_in_array(length: u64) -> bool {
+    let bytes = array::tabulate<[u8; ?]>(length, |at: i64| if at % 3 == 2 { 98 } else { 97 });
+    core::object::unsafe_inc(bytes);
+    let data = array::unsafe_data_ptr(bytes);
+    let (_, right) = while [start = (0 as u64), right = true] (right && start < length) {
+        let (_, right) = while [size = (1 as u64), right = right] (right && size <= 40 && start + size <= length) {
+            (size + 1, part_found(data, length, start, size))
+        };
+        (start + 1, right)
+    };
+    core::object::unsafe_dec(bytes);
+    right
+}
+
 // The number of lengths with a wrong answer. A text of fewer than eight
 // bytes shares its block with spare bytes, so the texts begin at eight;
 // an array has none.
@@ -87,7 +123,7 @@ pub fn main(first: u64) -> u64 {
             let there = if at >= start && at - start < part.len() { at - start } else { part.len() };
             (at + 1, length < 8 || (in_view(view, at) && in_view(part, there)))
         };
-        (length + 1, if right { wrong } else { wrong + 1 })
+        (length + 1, if right && (length > 70 || parts_in_array(length)) { wrong } else { wrong + 1 })
     };
     wrong
 }

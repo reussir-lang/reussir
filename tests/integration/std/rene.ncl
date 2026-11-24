@@ -32,6 +32,7 @@
     random = { kind = 'executable, path = "random.rr", fuzzer = true },
     rtqueue = { kind = 'executable, path = "rtqueue.rr", fuzzer = true },
     string = { kind = 'executable, path = "string.rr", fuzzer = true },
+    text_find = { kind = 'executable, path = "text_find.rr", fuzzer = true },
     text_search = { kind = 'executable, path = "text_search.rr", fuzzer = true },
     test_cli = { kind = 'executable, path = "test_cli.rr" },
     test_fuzz = { kind = 'executable, path = "test_fuzz.rr", fuzzer = true },
