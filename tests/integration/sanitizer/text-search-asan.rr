@@ -1,0 +1,86 @@
+// UNSUPPORTED: darwin
+// REQUIRES: asan, rcgmp
+// ASan gate over `std::text::search`. The searches read their text through
+// a data pointer, sixteen bytes at a time and the last ones with the
+// sixteen that end the text. Each text here fills a heap block of exactly
+// its bytes, and the compiled library is instrumented, so a read before
+// the block or past its end is reported. The answers themselves are
+// checked by std/text_search.rr.
+
+// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri -o %t.core.rri
+// RUN: %rrc --package-root %S/../../../library/std/src --package-name std --builtin --extern core=%t.core.rri --emit rri -o %t.std.rri
+// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin -o %t.core.ll -t llvm-ir --relocation-mode pic --sanitizer address --nullary-variant-encoding arch-independent %polyffi_asan_libdirs
+// RUN: %cc %asan_flags -c -x ir %t.core.ll -o %t.core.o
+// RUN: %rrc --package-root %S/../../../library/std/src --package-name std --builtin --extern core=%t.core.rri -o %t.std.ll -t llvm-ir --relocation-mode pic -Oaggressive --sanitizer address --nullary-variant-encoding arch-independent %polyffi_asan_libdirs
+// RUN: %cc %asan_flags -c -x ir %t.std.ll -o %t.std.o
+// RUN: %rrc %s --package-name textsearch --extern core=%t.core.rri --extern std=%t.std.rri -o %t.ll -t llvm-ir --relocation-mode pic --sanitizer address --nullary-variant-encoding arch-independent %polyffi_asan_libdirs
+// RUN: %cc %asan_flags -c -x ir %t.ll -o %t.o
+// RUN: %cc %asan_flags %t.o %t.std.o %t.core.o %S/text-search-harness.c %reussir_rt_asan %rcgmp_runtime -o %t.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: %asan_env %t.exe
+
+import core::intrinsic::array;
+import core::ptr::Generic;
+import std::option::Option;
+import std::string::String;
+import std::text::Text;
+import std::text::TextView;
+import std::text::search;
+
+// `count` bytes that are `a`, but `x` at the index `at`.
+fn marked(count: u64, at: u64) -> String {
+    let (_, built) = while [i = (0 as u64), built = String::new()] (i < count) {
+        (i + 1, built.push_char(if i == at { 'x' } else { 'a' }))
+    };
+    built
+}
+
+// Whether the view finds its `x` at `at`, or none when `at` is its length,
+// and no `y`, `z` or `w`.
+fn in_view(view: TextView, at: u64) -> bool {
+    view.find_byte(120).unwrap_or(view.len()) == at
+        && view.find_byte2(121, 120).unwrap_or(view.len()) == at
+        && view.find_byte3(121, 122, 120).unwrap_or(view.len()) == at
+        && view.find_byte(121).is_none()
+        && view.find_byte2(121, 122).is_none()
+        && view.find_byte3(121, 122, 119).is_none()
+}
+
+// Whether no byte from 251 on is found behind the pointer from any index:
+// every search reads to the end.
+fn behind(bytes: ConstPtr<Generic>, length: u64) -> bool {
+    let (_, right) = while [from = (0 as u64), right = true] (right && from <= length + 1) {
+        (from + 1, search::unsafe_find_byte(bytes, length, from, 255) == length
+            && search::unsafe_find_byte2(bytes, length, from, 255, 254) == length
+            && search::unsafe_find_byte3(bytes, length, from, 255, 254, 253) == length)
+    };
+    right
+}
+
+fn in_array(length: u64) -> bool {
+    let bytes = array::tabulate<[u8; ?]>(length, |at: i64| (at % 251) as u8);
+    core::object::unsafe_inc(bytes);
+    let right = behind(array::unsafe_data_ptr(bytes), length);
+    core::object::unsafe_dec(bytes);
+    right
+}
+
+// The number of lengths with a wrong answer. A text of fewer than eight
+// bytes shares its block with spare bytes, so the texts begin at eight;
+// an array has none.
+pub fn main(first: u64) -> u64 {
+    let (_, wrong) = while [length = first, wrong = (0 as u64)] (length <= 150) {
+        let (_, right) = while [at = (0 as u64), right = in_array(length)] (right && at <= length) {
+            // A copy into an empty string takes a block of exactly its bytes.
+            let view = Text::from_string(String::new().push_string(marked(length, at))).view();
+            // A part of it, which may hold the `x`.
+            let start = length / 3;
+            let part = view.drop_byte(start).take_byte(length / 2);
+            let there = if at >= start && at - start < part.len() { at - start } else { part.len() };
+            (at + 1, length < 8 || (in_view(view, at) && in_view(part, there)))
+        };
+        (length + 1, if right { wrong } else { wrong + 1 })
+    };
+    wrong
+}
+
+extern "C" trampoline "reussir_main" = main;

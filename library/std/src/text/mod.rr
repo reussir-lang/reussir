@@ -5,6 +5,8 @@ import std::option::Option;
 import std::format::Display;
 import std::format::Format;
 
+pub mod search;
+
 #[ffi(import)]
 fn scalar_to_char(value: u32) -> char [{ char::from_u32(value).unwrap() }];
 

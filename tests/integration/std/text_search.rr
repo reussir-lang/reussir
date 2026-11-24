@@ -1,0 +1,285 @@
+// Unit suite and coverage-guided fuzz driver for `std::text::search`: the
+// first of one, two or three bytes in a view, and among the bytes behind a
+// pointer from an index on.
+// Unit cases put a byte at every index of texts of 0 to 70 bytes, which
+// crosses every step of the search (byte by byte under sixteen, sixteen and
+// sixty-four at a time, the sixteen that end the text); look for two and
+// three bytes of which another comes later; search every view of a longer
+// text, where the bytes stand outside the view as well; look for every byte
+// value in a text of characters of several bytes; and search bytes that are
+// no text from every index, past the end too.
+// The texts are copied into buffers without spare room, so that a run under
+// a sanitizer sees a read past the end.
+// The fuzz target compares all of these with reading byte by byte, in a
+// view of a random text for bytes taken from the text or at random.
+
+// RUN: %rene build --manifest-path %S/rene.ncl --build-dir %std_rene_build --profile fuzz --bin text_search %rrc_linker | %FileCheck %s --check-prefix=LISTING
+// LISTING: fuzz{{[/\\]}}text_search
+
+// RUN: env REUSSIR_FUZZ_LIST=1 %std_rene_build/fuzz/text_search%exe_ext -runs=0 | %FileCheck %s
+// RUN: %std_rene_build/fuzz/text_search%exe_ext -runs=128 -seed=12345 -artifact_prefix=%t.
+
+// CHECK:      text search/a byte at every index: unit
+// CHECK-NEXT: text search/two and three bytes: unit
+// CHECK-NEXT: text search/every view of a text: unit
+// CHECK-NEXT: text search/every byte value: unit
+// CHECK-NEXT: text search/bytes behind a pointer: unit
+// CHECK-NEXT: text search/bytes of a view & byte by byte (fuzz):
+
+import core::intrinsic::array;
+import core::ptr::Generic;
+import std::option::Option;
+import std::string::String;
+import std::text::Text;
+import std::text::TextView;
+import std::text::search;
+import test::domain::string;
+import test::domain::tuple2;
+import test::domain::tuple3;
+import test::domain::u64_domain;
+import test::expect::Outcome;
+import test::expect::expect;
+import test::expect::should_be;
+import test::fuzz::fuzz_init;
+import test::tree::TestTree;
+
+// ------------------------------ The texts ------------------------------
+
+// `count` bytes: `fill`, but `first` at the index `one` and `second` at the
+// index `two`. An index past the end marks nothing.
+fn marked(count: u64, fill: char, one: u64, first: char, two: u64, second: char) -> String {
+    let (_, built) = while [at = (0 as u64), built = String::new()] (at < count) {
+        (at + 1, built.push_char(if at == one { first } else { if at == two { second } else { fill } }))
+    };
+    built
+}
+
+// A copy of `text` in a buffer of exactly its bytes, when it has eight or
+// more: the byte after the text is not the buffer's.
+fn tight(text: String) -> TextView {
+    Text::from_string(String::new().push_string(text)).view()
+}
+
+// ------------------------------ The oracle ------------------------------
+
+fn among(byte: u8, many: u64, a: u8, b: u8, c: u8) -> bool {
+    byte == a || (many >= 2 && byte == b) || (many >= 3 && byte == c)
+}
+
+// The index of the first of the `many` bytes in `view` from `from` on, or
+// its length: every byte is asked for by its index.
+fn first_of(view: TextView, from: u64, many: u64, a: u8, b: u8, c: u8) -> u64 {
+    while [at = from] (at < view.len() && !among(view.byte_at(at).unwrap_or(0), many, a, b, c)) { at + 1 }
+}
+
+// ------------------------- What the search finds -------------------------
+
+fn place(found: Option<u64>, length: u64) -> u64 {
+    match found {
+        Some(at) => if at < length { at } else { length + 1 },
+        None => length
+    }
+}
+
+fn found_in(view: TextView, many: u64, a: u8, b: u8, c: u8) -> u64 {
+    place(match many {
+        1 => view.find_byte(a),
+        2 => view.find_byte2(a, b),
+        _ => view.find_byte3(a, b, c)
+    }, view.len())
+}
+
+fn found_behind(bytes: ConstPtr<Generic>, length: u64, from: u64, many: u64, a: u8, b: u8, c: u8) -> u64 {
+    match many {
+        1 => search::unsafe_find_byte(bytes, length, from, a),
+        2 => search::unsafe_find_byte2(bytes, length, from, a, b),
+        _ => search::unsafe_find_byte3(bytes, length, from, a, b, c)
+    }
+}
+
+// Whether the view and its bytes from every index, two past the end too,
+// answer what the oracle does for the first `many` of the bytes.
+fn agrees_on(view: TextView, many: u64, a: u8, b: u8, c: u8) -> bool {
+    let length = view.len();
+    let text = view.base();
+    core::object::unsafe_inc(text);
+    let bytes = view.unsafe_data_ptr();
+    let (_, same) = while [from = (0 as u64), same = true] (same && from <= length + 2) {
+        let wanted = if from < length { first_of(view, from, many, a, b, c) } else { length };
+        (from + 1, found_behind(bytes, length, from, many, a, b, c) == wanted)
+    };
+    core::object::unsafe_dec(text);
+    same && found_in(view, many, a, b, c) == first_of(view, 0, many, a, b, c)
+}
+
+fn agrees(view: TextView, a: u8, b: u8, c: u8) -> bool {
+    agrees_on(view, 1, a, b, c) && agrees_on(view, 2, a, b, c) && agrees_on(view, 3, a, b, c)
+}
+
+// ------------------------------ Unit cases ------------------------------
+
+// `x` is 120, `y` 121, `z` 122 and `a` 97.
+fn test_every_index() -> Outcome {
+    let (_, wrong) = while [length = (0 as u64), wrong = (0 as u64)] (length <= 70) {
+        // The index `length` marks no byte: the text has no `x`.
+        let (_, wrong) = while [at = (0 as u64), wrong = wrong] (at <= length) {
+            let view = tight(marked(length, 'a', at, 'x', length, 'a'));
+            let right = found_in(view, 1, 120, 0, 0) == at
+                && found_in(view, 2, 120, 121, 0) == at
+                && found_in(view, 2, 121, 120, 0) == at
+                && found_in(view, 3, 120, 121, 122) == at
+                && found_in(view, 3, 121, 120, 122) == at
+                && found_in(view, 3, 121, 122, 120) == at
+                && found_in(view, 1, 121, 0, 0) == length
+                && found_in(view, 2, 121, 122, 0) == length
+                && found_in(view, 3, 121, 122, 119) == length
+                && agrees(view, 120, 121, 122)
+                && agrees(view, 121, 122, 120);
+            (at + 1, if right { wrong } else { wrong + 1 })
+        };
+        (length + 1, wrong)
+    };
+    should_be(wrong, 0)
+}
+
+fn test_two_and_three() -> Outcome {
+    let (_, wrong) = while [length = (14 as u64), wrong = (0 as u64)] (length <= 70) {
+        let (_, wrong) = while [one = (0 as u64), wrong = wrong] (one < length) {
+            let (_, wrong) = while [two = one + 1, wrong = wrong] (two < length) {
+                let view = tight(marked(length, 'a', one, 'x', two, 'y'));
+                let right = found_in(view, 1, 120, 0, 0) == one
+                    && found_in(view, 1, 121, 0, 0) == two
+                    && found_in(view, 2, 120, 121, 0) == one
+                    && found_in(view, 2, 121, 120, 0) == one
+                    && found_in(view, 2, 121, 122, 0) == two
+                    && found_in(view, 3, 122, 121, 120) == one
+                    && found_in(view, 3, 121, 122, 119) == two;
+                (two + 1, if right { wrong } else { wrong + 1 })
+            };
+            (one + 1, wrong)
+        };
+        // The lengths around the steps, and some between.
+        (if length == 18 { 31 } else { if length == 34 { 47 } else { if length == 49 { 62 } else { length + 1 } } }, wrong)
+    };
+    should_be(wrong, 0)
+}
+
+fn every_view(base: Text) -> u64 {
+    let whole = base.view();
+    let length = whole.len();
+    let (_, wrong) = while [start = (0 as u64), wrong = (0 as u64)] (start <= length) {
+        let (_, wrong) = while [end = start, wrong = wrong] (end <= length) {
+            let view = whole.slice_byte(start, end).unwrap_or_panic();
+            // `-` 45, `q` 113, `,` 44, `.` 46 and `!` 33, which the text ends with.
+            let right = found_in(view, 1, 45, 0, 0) == first_of(view, 0, 1, 45, 0, 0)
+                && found_in(view, 1, 33, 0, 0) == first_of(view, 0, 1, 33, 0, 0)
+                && found_in(view, 2, 113, 44, 0) == first_of(view, 0, 2, 113, 44, 0)
+                && found_in(view, 3, 46, 113, 33) == first_of(view, 0, 3, 46, 113, 33);
+            (end + 1, if right { wrong } else { wrong + 1 })
+        };
+        (start + 1, wrong)
+    };
+    wrong
+}
+
+fn test_every_view() -> Outcome {
+    let line = "-the quick brown fox, jumps over the lazy dog - and again. The five boxing wizards jump quickly!";
+    let owned = Text::from_string(String::new().push_string(String::from_str(line)));
+    let inside = owned.view().slice_byte(20, 60).unwrap_or_panic();
+    should_be(every_view(Text::from_str(line)), 0)
+        .and_then(|| should_be(every_view(owned), 0))
+        .and_then(|| expect(agrees(inside, 45, 113, 33), "a view inside a text, from every index"))
+        .and_then(|| should_be(found_in(inside, 1, 33, 0, 0), 40))
+        .and_then(|| should_be(found_in(inside, 1, 45, 0, 0), 26))
+}
+
+fn test_every_byte_value() -> Outcome {
+    let view = tight(String::from_str("aλ猫🦀z — «déjà vu» ¿qué? ΑΒΓ 日本語 🙂 naïve café ÿ"));
+    let (_, wrong) = while [byte = (0 as u64), wrong = (0 as u64)] (byte < 256) {
+        let right = agrees(view, byte as u8, (byte ^ 85) as u8, (255 - byte) as u8);
+        (byte + 1, if right { wrong } else { wrong + 1 })
+    };
+    expect(view.len() > 64, "the text is longer than a step")
+        .and_then(|| should_be(wrong, 0))
+        .and_then(|| should_be(found_in(view, 1, 206, 0, 0), 1))
+        .and_then(|| should_be(found_in(view, 2, 240, 187, 0), 2))
+        .and_then(|| should_be(found_in(view, 3, 255, 159, 240), 6))
+}
+
+// The first of the `many` bytes among those of `bytes` from `from` on.
+fn first_in(bytes: [u8; ?], from: u64, many: u64, a: u8, b: u8, c: u8) -> u64 {
+    let length = array::dim(bytes, 0);
+    while [at = from] (at < length && !among(array::get(bytes, at as i64), many, a, b, c)) { at + 1 }
+}
+
+fn behind_pointer(bytes: [u8; ?], many: u64, a: u8, b: u8, c: u8) -> bool {
+    let length = array::dim(bytes, 0);
+    core::object::unsafe_inc(bytes);
+    let data = array::unsafe_data_ptr(bytes);
+    let (_, same) = while [from = (0 as u64), same = true] (same && from <= length + 2) {
+        let wanted = if from < length { first_in(bytes, from, many, a, b, c) } else { length };
+        (from + 1, found_behind(data, length, from, many, a, b, c) == wanted)
+    };
+    core::object::unsafe_dec(bytes);
+    same
+}
+
+fn test_behind_pointer() -> Outcome {
+    let (_, wrong) = while [length = (0 as u64), wrong = (0 as u64)] (length <= 150) {
+        // Every byte value in turn, 0 and 255 too.
+        let bytes = array::tabulate<[u8; ?]>(length, |at: i64| ((at * 37 + 250) % 256) as u8);
+        let right = behind_pointer(bytes, 1, 0, 0, 0)
+            && behind_pointer(bytes, 1, 255, 0, 0)
+            && behind_pointer(bytes, 2, 128, 13, 0)
+            && behind_pointer(bytes, 3, 1, 200, 77)
+            && behind_pointer(bytes, 3, 31, 31, 31);
+        (if length < 70 { length + 1 } else { length + 16 }, if right { wrong } else { wrong + 1 })
+    };
+    should_be(wrong, 0)
+}
+
+// ------------------------------ Fuzz target ------------------------------
+
+// A byte of `view` for an even `pick`, and any byte for an odd one.
+fn picked(view: TextView, pick: u64) -> u8 {
+    if pick % 2 == 0 && !view.is_empty() {
+        view.byte_at((pick / 2) % view.len()).unwrap_or(0)
+    } else {
+        ((pick / 2) % 256) as u8
+    }
+}
+
+fn fuzz_view(input: (String, (u64, u64), (u64, u64, u64))) -> Outcome {
+    let (text, (start, size), (a, b, c)) = input;
+    let whole = tight(text);
+    let start = if whole.is_empty() { 0 } else { start % (whole.len() + 1) };
+    let view = whole.drop_byte(start).take_byte(size);
+    expect(
+        agrees(view, picked(view, a), picked(view, b), picked(view, c)),
+        "a search differs from reading byte by byte"
+    )
+}
+
+fn suite() -> TestTree {
+    TestTree::group("text search")
+        .with_case("a byte at every index", test_every_index)
+        .with_case("two and three bytes", test_two_and_three)
+        .with_case("every view of a text", test_every_view)
+        .with_case("every byte value", test_every_byte_value)
+        .with_case("bytes behind a pointer", test_behind_pointer)
+        .with_fuzz(
+            "bytes of a view & byte by byte (fuzz)",
+            tuple3(
+                string().utf8().with_len_range(0, 160),
+                tuple2(u64_domain().in_range_u64(0, 200), u64_domain().in_range_u64(0, 200)),
+                tuple3(u64_domain().in_range_u64(0, 1023), u64_domain().in_range_u64(0, 1023), u64_domain().in_range_u64(0, 1023))
+            ),
+            fuzz_view
+        )
+}
+
+pub fn fuzz_entry() {
+    fuzz_init(suite());
+}
+
+extern "C" trampoline "reussir_fuzz_init" = fuzz_entry;
