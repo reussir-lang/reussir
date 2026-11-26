@@ -98,10 +98,19 @@ encodeFunction(mlir::Operation *function, mlir::Attribute attribute,
       std::optional<Counter> count = counter(entry, "counter");
       if (!count)
         return fail("a counter is not less than 'counters'");
-      mapping.push_back(CounterMappingRegion::makeRegion(
-          *count, file, startLine, startColumn, endLine, endColumn));
+      mlir::Attribute kind = entry.get("kind");
+      auto kindStr = llvm::dyn_cast_if_present<mlir::StringAttr>(kind);
+      if (kind && (!kindStr || kindStr.getValue() != "gap"))
+        return fail("expected no 'kind', or the kind \"gap\"");
+      mapping.push_back(
+          kind ? CounterMappingRegion::makeGapRegion(
+                     *count, file, startLine, startColumn, endLine, endColumn)
+               : CounterMappingRegion::makeRegion(
+                     *count, file, startLine, startColumn, endLine, endColumn));
       continue;
     }
+    if (entry.contains("kind"))
+      return fail("expected no 'kind' on a branch region");
     std::optional<Counter> trueCount = counter(entry, "true_counter");
     std::optional<Counter> falseCount = counter(entry, "false_counter");
     if (!trueCount || !falseCount)
