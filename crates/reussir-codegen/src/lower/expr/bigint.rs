@@ -124,7 +124,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     /// Integer arithmetic, consuming both operands. Subtraction on `Nat` is
     /// truncated at zero, so the type stays closed under it. Division and
     /// remainder truncate, as they do for fixed-width integers, and a zero
-    /// divisor terminates the program. Bitwise operations act on the infinite
+    /// divisor terminates the program; on `Nat` they are `nonnegative`, so
+    /// immediates divide unsigned. Bitwise operations act on the infinite
     /// two's complement, so `>>` rounds toward negative infinity.
     pub(super) fn bigint_arith<'b>(
         &self,
@@ -157,7 +158,11 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 return err("logical operator on a built-in integer");
             }
         };
-        Ok(self.append(block, rcgmp::binary(binary, lv, rv, self.loc())))
+        let operation = match int {
+            BigIntTy::Nat => rcgmp::nonnegative_binary(self.context, binary, lv, rv, self.loc()),
+            BigIntTy::Int => rcgmp::binary(binary, lv, rv, self.loc()),
+        };
+        Ok(self.append(block, operation))
     }
 
     /// The bit count a shift takes, from the `i64` shift amount: the rcgmp
@@ -220,7 +225,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     /// A `core::intrinsic::bigint` call. The borrowing operations leave their
     /// integer operand with the caller, which releases it afterwards when
     /// this was its last use, through the temporary recorded here; the others
-    /// consume their integer operands.
+    /// consume their integer operands. Divisions of `Nat`s are `nonnegative`.
     pub(super) fn lower_bigint_intrinsic<'b>(
         &self,
         block: &'b Block<'c>,
@@ -241,7 +246,18 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             self.remember_temp(env, &args[0], operands[0]);
         }
         let loc = self.loc();
-        let binary = |op| Ok(self.append(block, rcgmp::binary(op, operands[0], operands[1], loc)));
+        let nonnegative = args
+            .first()
+            .and_then(|a| a.ty.bigint())
+            .is_some_and(|(int, _)| int == BigIntTy::Nat);
+        let binary = |op| {
+            let operation = if nonnegative {
+                rcgmp::nonnegative_binary(self.context, op, operands[0], operands[1], loc)
+            } else {
+                rcgmp::binary(op, operands[0], operands[1], loc)
+            };
+            Ok(self.append(block, operation))
+        };
         match func {
             BigIntFn::Gcdi => binary(Binary::Gcd),
             BigIntFn::Edivsi => binary(Binary::EuclidDiv),
@@ -250,7 +266,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             BigIntFn::Floormodsi => binary(Binary::FloorRem),
             BigIntFn::DivsiExact => Ok(self.append(
                 block,
-                rcgmp::divsi_exact(self.context, operands[0], operands[1], loc),
+                rcgmp::divsi_exact(self.context, operands[0], operands[1], nonnegative, loc),
             )),
             BigIntFn::Ipowi => Ok(self.append(block, rcgmp::ipowi(operands[0], operands[1], loc))),
             BigIntFn::Absi => Ok(self.append(block, rcgmp::unary(Unary::Abs, operands[0], loc))),

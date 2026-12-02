@@ -33,9 +33,22 @@ pub fn conversions(a : Int, i : u64) -> u64 {
     core::intrinsic::bigint::limb_count(b) + core::intrinsic::bigint::limb(a, i)
 }
 
+// The divisions of `Nat`s are `nonnegative`, those of `Int`s above are not.
+pub fn natural(a : Nat, b : Nat) -> Nat {
+    core::intrinsic::bigint::emodsi(a, b) + core::intrinsic::bigint::floordivsi(a, b)
+        + core::intrinsic::bigint::divsi_exact(a, b) + a / b + a % b
+}
+
 // MIR-DAG: intrinsic#bigint#edivsi#0
 // MIR-DAG: intrinsic#bigint#trunci_overflow#0
 
+// The `Nat` divisions first: a pattern below without `nonnegative` would also
+// match one of them, and leave its namesake unmatched.
+// CHECK-DAG: rcgmp.emodsi %{{[^ ]*}} %{{[^ ]*}} nonnegative :
+// CHECK-DAG: rcgmp.floordivsi %{{[^ ]*}} %{{[^ ]*}} nonnegative :
+// CHECK-DAG: rcgmp.divsi {{.*}} exact nonnegative :
+// CHECK-DAG: rcgmp.divsi %{{[^ ]*}} %{{[^ ]*}} nonnegative :
+// CHECK-DAG: rcgmp.remsi %{{[^ ]*}} %{{[^ ]*}} nonnegative :
 // CHECK-DAG: rcgmp.edivsi
 // CHECK-DAG: rcgmp.emodsi
 // CHECK-DAG: rcgmp.floordivsi
