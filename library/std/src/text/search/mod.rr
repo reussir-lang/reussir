@@ -1,0 +1,189 @@
+//! Finds bytes in a text.
+//!
+//! A view answers where the first of one, two or three bytes stands:
+//!
+//! ```text
+//! view.find_byte(10)            // the first line feed
+//! view.find_byte2(10, 13)       // the first line feed or carriage return
+//! ```
+//!
+//! The answer is an index into the view, or `None`. The `unsafe_` functions
+//! do the same for `length` bytes behind a pointer, from an index on, and
+//! answer `length` when there is none: a loop that finds one byte after
+//! another keeps the pointer and pays for no view.
+//!
+//! The search is that of `memchr`, the Rust crate. The first sixteen bytes
+//! are compared where they stand, the next ones sixty-four at a step from
+//! an address that is a multiple of sixteen, then sixteen at a step, and
+//! the last ones with the sixteen that end the text, so nothing is read
+//! outside it. A text of fewer than sixteen bytes is read byte by byte,
+//! and so is every text where the target has no vectors of sixteen bytes.
+
+import core::intrinsic::math;
+import core::ptr;
+import core::ptr::Generic;
+import core::ptr::PtrArithFlag;
+import core::simd;
+import std::option::Option;
+import std::text::TextView;
+
+fn byte_at(bytes: ConstPtr<Generic>, at: u64) -> u8 {
+    ptr::load(ptr::offset(bytes, at as i64, PtrArithFlag::Inbounds))
+}
+
+fn chunk_at(bytes: ConstPtr<Generic>, at: u64) -> Simd<[u8; 16]> {
+    ptr::load_extended<Simd<[u8; 16]>>(ptr::offset(bytes, at as i64, PtrArithFlag::Inbounds), false, false, false, false, 1)
+}
+
+// Whether the target compares sixteen bytes at once. `swizzle_lanes` is
+// what `core::simd` says about the target: one that shuffles sixteen bytes
+// with one instruction compares them with one.
+fn vectors() -> bool {
+    simd::swizzle_lanes() >= 16
+}
+
+// The lanes of `hit` as a number: the four bits from `4 * k` on are set
+// for the lane `k`. Sixteen bits would do, but these cost one narrowing
+// shift where the target has no instruction for the others. The lanes are
+// taken in the byte order of the targets, which is the little-endian one.
+fn nibbles(hit: Simd<[bool; 16]>) -> u64 {
+    let bytes = simd::select(hit, simd::splat<Simd<[u8; 16]>>(255), simd::splat<Simd<[u8; 16]>>(0));
+    let pairs = simd::shr(simd::bitcast<Simd<[u16; 8]>>(bytes), simd::splat<Simd<[u16; 8]>>(4));
+    let narrow: Simd<[u8; 8]> = simd::deinterleave_even(simd::bitcast<Simd<[u8; 16]>>(pairs));
+    simd::extract(simd::bitcast<Simd<[u64; 1]>>(narrow), 0)
+}
+
+// The bytes that are looked for: which of sixteen bytes are among them,
+// and whether one byte is.
+trait Probe {
+    fn hit(self: Self, chunk: Simd<[u8; 16]>) -> Simd<[bool; 16]>;
+    fn is(self: Self, byte: u8) -> bool;
+}
+
+struct [value] One { a: u8 }
+
+struct [value] Two { a: u8, b: u8 }
+
+struct [value] Three { a: u8, b: u8, c: u8 }
+
+fn equal(chunk: Simd<[u8; 16]>, byte: u8) -> Simd<[bool; 16]> {
+    simd::eq(chunk, simd::splat<Simd<[u8; 16]>>(byte))
+}
+
+impl Probe for One {
+    fn hit(self: Self, chunk: Simd<[u8; 16]>) -> Simd<[bool; 16]> {
+        equal(chunk, self.a)
+    }
+    fn is(self: Self, byte: u8) -> bool { byte == self.a }
+}
+
+impl Probe for Two {
+    fn hit(self: Self, chunk: Simd<[u8; 16]>) -> Simd<[bool; 16]> {
+        simd::or(equal(chunk, self.a), equal(chunk, self.b))
+    }
+    fn is(self: Self, byte: u8) -> bool { byte == self.a || byte == self.b }
+}
+
+impl Probe for Three {
+    fn hit(self: Self, chunk: Simd<[u8; 16]>) -> Simd<[bool; 16]> {
+        simd::or(simd::or(equal(chunk, self.a), equal(chunk, self.b)), equal(chunk, self.c))
+    }
+    fn is(self: Self, byte: u8) -> bool { byte == self.a || byte == self.b || byte == self.c }
+}
+
+// Whether some of the sixty-four bytes at `at` are looked for.
+fn any_of_four<P: Probe>(probe: P, bytes: ConstPtr<Generic>, at: u64) -> bool {
+    simd::any(simd::or(
+        simd::or(probe.hit(chunk_at(bytes, at)), probe.hit(chunk_at(bytes, at + 16))),
+        simd::or(probe.hit(chunk_at(bytes, at + 32)), probe.hit(chunk_at(bytes, at + 48)))
+    ))
+}
+
+// The index of the first byte of `probe` among the last sixteen of the
+// `length` bytes at `bytes` that stands at `from` or after, or `length`.
+// `from` is among the last fifteen.
+fn seek_last<P: Probe>(probe: P, bytes: ConstPtr<Generic>, length: u64, from: u64) -> u64 {
+    let last = length - 16;
+    let seen = (from - last) * 4;
+    let bits = (nibbles(probe.hit(chunk_at(bytes, last))) >> seen) << seen;
+    if bits == 0 { length } else { last + (math::cttz(bits) >> 2) }
+}
+
+// The index of the first byte of `probe` among the `length` bytes at
+// `bytes` from `from` on, or `length`.
+fn seek<P: Probe>(probe: P, bytes: ConstPtr<Generic>, length: u64, from: u64) -> u64 {
+    if from >= length { length } else {
+        if length < 16 || !vectors() {
+            while [at = from] (at < length && !probe.is(byte_at(bytes, at))) { at + 1 }
+        } else {
+            if from + 16 > length { seek_last(probe, bytes, length, from) } else {
+                let first = nibbles(probe.hit(chunk_at(bytes, from)));
+                if first != 0 { from + (math::cttz(first) >> 2) } else {
+                    // The steps begin where the address is a multiple of
+                    // sixteen, among the bytes just read.
+                    let start = from + 16 - ((ptr::addr(bytes) + from) & 15);
+                    let far = while [at = start] (at + 64 <= length && !any_of_four(probe, bytes, at)) { at + 64 };
+                    // Sixteen at a time: the sixty-four that have a byte,
+                    // or the last ones, fewer than sixty-four.
+                    let near = while [at = far] (at + 16 <= length && !simd::any(probe.hit(chunk_at(bytes, at)))) { at + 16 };
+                    if near + 16 <= length {
+                        near + (math::cttz(nibbles(probe.hit(chunk_at(bytes, near)))) >> 2)
+                    } else {
+                        if near == length { length } else { seek_last(probe, bytes, length, near) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The index of the first `byte` among the `length` bytes at `bytes` from
+/// the index `from` on, or `length` when there is none. The caller keeps
+/// the bytes readable for the call. No byte outside them is read, and
+/// none at all when `from` is not below `length`.
+pub fn unsafe_find_byte(bytes: ConstPtr<Generic>, length: u64, from: u64, byte: u8) -> u64 {
+    seek(One { a: byte }, bytes, length, from)
+}
+
+/// `unsafe_find_byte` for the first byte that is `a` or `b`.
+pub fn unsafe_find_byte2(bytes: ConstPtr<Generic>, length: u64, from: u64, a: u8, b: u8) -> u64 {
+    seek(Two { a, b }, bytes, length, from)
+}
+
+/// `unsafe_find_byte` for the first byte that is `a`, `b` or `c`.
+pub fn unsafe_find_byte3(bytes: ConstPtr<Generic>, length: u64, from: u64, a: u8, b: u8, c: u8) -> u64 {
+    seek(Three { a, b, c }, bytes, length, from)
+}
+
+impl TextView {
+    // The index that `read` finds among the bytes of the view, which it is
+    // given with their number and answers for none.
+    fn reading(self: Self, read: (ConstPtr<Generic>, u64) -> u64) -> Option<u64> {
+        let length = self.length;
+        let text = self.base;
+        // A data pointer keeps nothing alive. The text is held by one more
+        // reference while its bytes are read, which is given back after
+        // the last read.
+        core::object::unsafe_inc(text);
+        let found = read(ptr::offset(text.unsafe_data_ptr(), self.offset as i64, PtrArithFlag::Inbounds), length);
+        core::object::unsafe_dec(text);
+        if found < length { Option::Some { found } } else { Option::None }
+    }
+
+    /// The index of the first `byte` of the view, or `None`.
+    pub fn find_byte(self: Self, byte: u8) -> Option<u64> {
+        self.reading(|bytes: ConstPtr<Generic>, length: u64| seek(One { a: byte }, bytes, length, 0))
+    }
+
+    /// The index of the first byte of the view that is `a` or `b`, or
+    /// `None`.
+    pub fn find_byte2(self: Self, a: u8, b: u8) -> Option<u64> {
+        self.reading(|bytes: ConstPtr<Generic>, length: u64| seek(Two { a, b }, bytes, length, 0))
+    }
+
+    /// The index of the first byte of the view that is `a`, `b` or `c`, or
+    /// `None`.
+    pub fn find_byte3(self: Self, a: u8, b: u8, c: u8) -> Option<u64> {
+        self.reading(|bytes: ConstPtr<Generic>, length: u64| seek(Three { a, b, c }, bytes, length, 0))
+    }
+}
