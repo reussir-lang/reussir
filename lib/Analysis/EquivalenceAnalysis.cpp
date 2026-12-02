@@ -293,7 +293,17 @@ bool isImmutableRecordStorage(Value ref) {
 // Values of any other type agree when both are loaded from equivalent
 // storage inside a record box or a spilled value: such storage is never
 // written while it is reachable, by the same argument as for RC pointers.
+// They also agree, as RC pointers do (case 3 above), when they are the same
+// field of the same by-value record, read by extract on one side and through
+// the record's spill on the other. That pairs a counted word's retain (e.g.
+// an integer member, retained on the extract) with the release that the
+// record's drop issues on the spill's load.
 bool EquivalenceAnalysis::decideLoadedEquivalent(Value lhs, Value rhs) {
+  auto lhsField = valueRecordField(lhs);
+  auto rhsField = valueRecordField(rhs);
+  if (lhsField && rhsField && *lhsField == *rhsField &&
+      lhs.getType() == rhs.getType())
+    return true;
   auto lhsOp = llvm::dyn_cast_if_present<ReussirRefLoadOp>(lhs.getDefiningOp());
   auto rhsOp = llvm::dyn_cast_if_present<ReussirRefLoadOp>(rhs.getDefiningOp());
   if (!lhsOp || !rhsOp || lhs.getType() != rhs.getType())
