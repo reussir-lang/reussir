@@ -10,9 +10,9 @@
 
 module attributes {reussir.coverage.include = []} {
   // CHECK-LABEL: func.func @choose(
-  // CHECK-SAME: reussir.coverage.map = {counters = 3 : i32, hash = [[HASH:-?[0-9]+]] : i64, name = "choose",
-  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("a.rr":1:1 to 7:2)}, {counter = 1 : i32, span = loc("a.rr":3:5 to :10)}, {counter = 2 : i32, span = loc("a.rr":5:5 to :10)},
-  // CHECK-SAME: {counter = 1 : i32, kind = "gap", span = loc("a.rr":2:4 to 3:5)}, {counter = 2 : i32, kind = "gap", span = loc("a.rr":3:10 to 5:5)}, {counter = 2 : i32, kind = "gap", span = loc("a.rr":5:10 to 6:4)}]}
+  // CHECK-SAME: reussir.coverage.map = #reussir.coverage_map<name = "choose", hash = [[HASH:[0-9]+]], counters = 3,
+  // CHECK-SAME: regions = [#reussir.coverage_region<code, 0, loc("a.rr":1:1 to 7:2)>, #reussir.coverage_region<code, 1, loc("a.rr":3:5 to :10)>, #reussir.coverage_region<code, 2, loc("a.rr":5:5 to :10)>,
+  // CHECK-SAME: #reussir.coverage_region<gap, 1, loc("a.rr":2:4 to 3:5)>, #reussir.coverage_region<gap, 2, loc("a.rr":3:10 to 5:5)>, #reussir.coverage_region<gap, 2, loc("a.rr":5:10 to 6:4)>]>
   // CHECK: %[[NAME:.+]] = llvm.mlir.addressof @__profn_choose : !llvm.ptr
   // CHECK-NEXT: %[[FUNCTION_HASH:.+]] = llvm.mlir.constant([[HASH]] : i64) : i64
   // CHECK-NEXT: %[[COUNTERS:.+]] = llvm.mlir.constant(3 : i32) : i32
@@ -40,9 +40,9 @@ module attributes {reussir.coverage.include = []} {
 
   // Identical structure at a different file and line keeps the same hash.
   // CHECK-LABEL: func.func @choose_moved(
-  // CHECK-SAME: reussir.coverage.map = {counters = 3 : i32, hash = [[HASH]] : i64, name = "choose_moved",
-  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("b.rr":101:1 to 107:2)}, {counter = 1 : i32, span = loc("b.rr":103:5 to :10)}, {counter = 2 : i32, span = loc("b.rr":105:5 to :10)},
-  // CHECK-SAME: {counter = 1 : i32, kind = "gap", span = loc("b.rr":102:4 to 103:5)}, {counter = 2 : i32, kind = "gap", span = loc("b.rr":103:10 to 105:5)}, {counter = 2 : i32, kind = "gap", span = loc("b.rr":105:10 to 106:4)}]}
+  // CHECK-SAME: reussir.coverage.map = #reussir.coverage_map<name = "choose_moved", hash = [[HASH]], counters = 3,
+  // CHECK-SAME: regions = [#reussir.coverage_region<code, 0, loc("b.rr":101:1 to 107:2)>, #reussir.coverage_region<code, 1, loc("b.rr":103:5 to :10)>, #reussir.coverage_region<code, 2, loc("b.rr":105:5 to :10)>,
+  // CHECK-SAME: #reussir.coverage_region<gap, 1, loc("b.rr":102:4 to 103:5)>, #reussir.coverage_region<gap, 2, loc("b.rr":103:10 to 105:5)>, #reussir.coverage_region<gap, 2, loc("b.rr":105:10 to 106:4)>]>
   func.func @choose_moved(%c: i1, %x: i64) -> i64 {
     %r = scf.if %c -> (i64) {
       %a = arith.addi %x, %x : i64 loc("b.rr":103:5 to 103:10)
@@ -55,8 +55,8 @@ module attributes {reussir.coverage.include = []} {
   } loc("b.rr":101:1 to 107:2)
 
   // CHECK-LABEL: func.func @count(
-  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("a.rr":8:1 to 14:2)}, {counter = 1 : i32, span = loc("a.rr":10:9 to :14)}, {counter = 2 : i32, span = loc("a.rr":11:5 to :15)},
-  // CHECK-SAME: {counter = 1 : i32, kind = "gap", span = loc("a.rr":10:4 to :9)}, {counter = 2 : i32, kind = "gap", span = loc("a.rr":10:14 to 11:5)}, {counter = 2 : i32, kind = "gap", span = loc("a.rr":11:15 to 12:4)}]}
+  // CHECK-SAME: regions = [#reussir.coverage_region<code, 0, loc("a.rr":8:1 to 14:2)>, #reussir.coverage_region<code, 1, loc("a.rr":10:9 to :14)>, #reussir.coverage_region<code, 2, loc("a.rr":11:5 to :15)>,
+  // CHECK-SAME: #reussir.coverage_region<gap, 1, loc("a.rr":10:4 to :9)>, #reussir.coverage_region<gap, 2, loc("a.rr":10:14 to 11:5)>, #reussir.coverage_region<gap, 2, loc("a.rr":11:15 to 12:4)>]>
   // CHECK: llvm.mlir.constant(0 : i32)
   // CHECK-NEXT: llvm.call_intrinsic "llvm.instrprof.increment"
   // CHECK: scf.while
@@ -83,7 +83,7 @@ module attributes {reussir.coverage.include = []} {
   // Local linkage puts the file name into the PGO name. A region with no
   // located op gets no counter.
   // CHECK-LABEL: func.func @helper(
-  // CHECK-SAME: name = "a.rr:helper", regions = [{counter = 0 : i32, span = loc("a.rr":15:1 to 18:2)}]}
+  // CHECK-SAME: name = "a.rr:helper", hash = {{[0-9]+}}, counters = 1, regions = [#reussir.coverage_region<code, 0, loc("a.rr":15:1 to 18:2)>]>
   // CHECK: llvm.mlir.addressof @__profn_a.rr_helper
   // CHECK: scf.if
   // CHECK-NOT: llvm.instrprof.increment
@@ -116,8 +116,8 @@ module attributes {reussir.coverage.include = []} {
   // that op: the `else` that the frontend makes for an `if` with no `else`,
   // and the regions that the lowering makes for one call.
   // CHECK-LABEL: func.func @ping(
-  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("r.rr":1:22 to 5:2)}, {counter = 1 : i32, span = loc("r.rr":3:9 to :15)},
-  // CHECK-SAME: {counter = 1 : i32, kind = "gap", span = loc("r.rr":2:6 to 3:9)}, {counter = 1 : i32, kind = "gap", span = loc("r.rr":3:15 to 4:6)}]}
+  // CHECK-SAME: regions = [#reussir.coverage_region<code, 0, loc("r.rr":1:22 to 5:2)>, #reussir.coverage_region<code, 1, loc("r.rr":3:9 to :15)>,
+  // CHECK-SAME: #reussir.coverage_region<gap, 1, loc("r.rr":2:6 to 3:9)>, #reussir.coverage_region<gap, 1, loc("r.rr":3:15 to 4:6)>]>
   func.func @ping(%c: i1) {
     scf.if %c {
       func.call @tick() : () -> () loc("r.rr":3:9 to 3:15)
@@ -129,8 +129,7 @@ module attributes {reussir.coverage.include = []} {
   } loc("r.rr":1:22 to 5:2)
 
   // CHECK-LABEL: func.func @fold(
-  // CHECK-SAME: counters = 1 : i32
-  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("s.rr":4:20 to 6:2)}]}
+  // CHECK-SAME: counters = 1, regions = [#reussir.coverage_region<code, 0, loc("s.rr":4:20 to 6:2)>]>
   func.func @fold(%p: i1, %n: index) {
     %flag = arith.xori %p, %p : i1 loc("s.rr":5:5 to 5:30)
     scf.if %flag {
@@ -153,8 +152,8 @@ module attributes {reussir.coverage.include = []} {
   // The first gap starts at the end of the operand, which ends on the next
   // line.
   // CHECK-LABEL: func.func @arms(
-  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("a.rr":23:1 to 29:2)}, {counter = 1 : i32, span = loc("a.rr":27:14 to :19)}, {counter = 2 : i32, span = loc("a.rr":26:14 to :19)},
-  // CHECK-SAME: {counter = 2 : i32, kind = "gap", span = loc("a.rr":25:5 to 26:14)}, {counter = 1 : i32, kind = "gap", span = loc("a.rr":26:19 to 27:14)}, {counter = 1 : i32, kind = "gap", span = loc("a.rr":27:19 to 28:4)}]}
+  // CHECK-SAME: regions = [#reussir.coverage_region<code, 0, loc("a.rr":23:1 to 29:2)>, #reussir.coverage_region<code, 1, loc("a.rr":27:14 to :19)>, #reussir.coverage_region<code, 2, loc("a.rr":26:14 to :19)>,
+  // CHECK-SAME: #reussir.coverage_region<gap, 2, loc("a.rr":25:5 to 26:14)>, #reussir.coverage_region<gap, 1, loc("a.rr":26:19 to 27:14)>, #reussir.coverage_region<gap, 1, loc("a.rr":27:19 to 28:4)>]>
   func.func @arms(%n: i64, %x: i64) -> i64 {
     %tag = arith.index_cast %n : i64 to index loc("a.rr":24:9 to 25:5)
     %r = scf.index_switch %tag -> i64
@@ -172,7 +171,7 @@ module attributes {reussir.coverage.include = []} {
   // An operand op with the location of the switch is lowered as part of the
   // switch, so the scan looks through its operands.
   // CHECK-LABEL: func.func @scrutinee(
-  // CHECK-SAME: {counter = 2 : i32, kind = "gap", span = loc("a.rr":32:5 to 33:14)}
+  // CHECK-SAME: #reussir.coverage_region<gap, 2, loc("a.rr":32:5 to 33:14)>
   func.func @scrutinee(%n: i64, %x: i64) -> i64 {
     %scrut = arith.addi %n, %n : i64 loc("a.rr":31:9 to 32:5)
     %tag = arith.index_cast %scrut : i64 to index loc("a.rr":31:3 to 35:4)

@@ -16,6 +16,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "Reussir/IR/Coverage.h"
+#include "Reussir/IR/ReussirAttrs.h"
+#include "Reussir/IR/ReussirDialect.h"
 #include "Reussir/IR/ReussirOps.h"
 #include "Reussir/Transformation/Passes.h"
 
@@ -41,8 +43,6 @@ namespace reussir {
 #include "Reussir/Transformation/Passes.h.inc"
 
 namespace {
-
-constexpr llvm::StringLiteral coverageMapAttr = "reussir.coverage.map";
 
 /// A line and a column in a source file.
 using Position = std::pair<unsigned, unsigned>;
@@ -109,15 +109,6 @@ void buildIncrement(mlir::OpBuilder &builder, mlir::Location loc,
       operands);
 }
 
-/// A source region of a function and the counters that count it. A code
-/// region has the counter `counter`. A gap region is a code region that gives
-/// its count only to lines with no other region starting on them.
-struct MappingRegion {
-  mlir::FileLineColRange span;
-  llvm::SmallVector<std::pair<llvm::StringRef, uint32_t>, 2> counters;
-  bool gap = false;
-};
-
 /// The counters and the source regions of one function. The constructor scans
 /// `function` once to record the operation structure and to aggregate each
 /// region span bottom-up. Counter 0 counts the function entry. `emit` puts the
@@ -142,21 +133,22 @@ public:
 
   /// Adds a code region that counter `counter` counts.
   void addCodeRegion(uint32_t counter, mlir::FileLineColRange span) {
-    regions.push_back({span, {{"counter", counter}}});
+    regions.push_back(CoverageRegionAttr::get(
+        function.getContext(), CoverageRegionKind::Code, counter, span));
   }
 
   /// Adds a gap region that counter `counter` counts.
   void addGapRegion(uint32_t counter, mlir::FileLineColRange span) {
-    regions.push_back({span, {{"counter", counter}}, /*gap=*/true});
+    regions.push_back(CoverageRegionAttr::get(
+        function.getContext(), CoverageRegionKind::Gap, counter, span));
   }
 
   /// Adds a branch region for the condition at `span`. `trueCounter` counts
   /// the true results, and `falseCounter` counts the false results.
   void addBranchRegion(uint32_t trueCounter, uint32_t falseCounter,
                        mlir::FileLineColRange span) {
-    regions.push_back(
-        {span,
-         {{"true_counter", trueCounter}, {"false_counter", falseCounter}}});
+    regions.push_back(CoverageBranchAttr::get(function.getContext(),
+                                              trueCounter, falseCounter, span));
   }
 
   /// Returns the source file of the function.
@@ -212,15 +204,11 @@ public:
       buildIncrement(builder, counter.loc, name, functionHash, counters.size(),
                      index);
     }
-    function->setAttr(
-        coverageMapAttr,
-        builder.getDictionaryAttr(
-            {builder.getNamedAttr("hash",
-                                  builder.getI64IntegerAttr(functionHash)),
-             builder.getNamedAttr("name", builder.getStringAttr(pgoName)),
-             builder.getNamedAttr("counters",
-                                  builder.getI32IntegerAttr(counters.size())),
-             builder.getNamedAttr("regions", regionsAttr(builder))}));
+    function->setAttr(kCoverageMapAttr,
+                      CoverageMapAttr::get(function.getContext(),
+                                           builder.getStringAttr(pgoName),
+                                           functionHash, counters.size(),
+                                           builder.getArrayAttr(regions)));
   }
 
 private:
@@ -297,13 +285,17 @@ private:
     llvm::raw_svector_ostream os(bytes);
     llvm::support::endian::Writer writer(os, llvm::endianness::little);
     writer.write<uint32_t>(counters.size());
-    for (auto &region : regions) {
-      writer.write<uint32_t>(region.counters.size());
-      for (auto [name, counter] : region.counters) {
-        writeString(os, writer, name);
-        writer.write<uint32_t>(counter);
+    writer.write<uint32_t>(regions.size());
+    for (mlir::Attribute attr : regions) {
+      if (auto region = llvm::dyn_cast<CoverageRegionAttr>(attr)) {
+        writer.write<uint8_t>(static_cast<uint8_t>(region.getKind()));
+        writer.write<uint32_t>(region.getCounter());
+      } else {
+        auto branch = llvm::cast<CoverageBranchAttr>(attr);
+        writer.write<uint8_t>(2);
+        writer.write<uint32_t>(branch.getTrueCounter());
+        writer.write<uint32_t>(branch.getFalseCounter());
       }
-      writer.write<uint8_t>(region.gap);
     }
     os << structuralBytes;
     // LLVM reserves the top 4 bits of FuncHash (bit 60 marks CS-PGO), and
@@ -313,25 +305,10 @@ private:
     return std::max<uint64_t>(digest, 1);
   }
 
-  mlir::ArrayAttr regionsAttr(mlir::Builder &builder) {
-    auto regionAttr = [&](MappingRegion &region) -> mlir::Attribute {
-      llvm::SmallVector<mlir::NamedAttribute> entries;
-      for (auto [name, counter] : region.counters)
-        entries.push_back(
-            builder.getNamedAttr(name, builder.getI32IntegerAttr(counter)));
-      if (region.gap)
-        entries.push_back(
-            builder.getNamedAttr("kind", builder.getStringAttr("gap")));
-      entries.push_back(builder.getNamedAttr("span", region.span));
-      return builder.getDictionaryAttr(entries);
-    };
-    return builder.getArrayAttr(llvm::map_to_vector(regions, regionAttr));
-  }
-
   mlir::func::FuncOp function;
   mlir::StringAttr file;
   llvm::SmallVector<Counter> counters;
-  llvm::SmallVector<MappingRegion> regions;
+  llvm::SmallVector<mlir::Attribute> regions;
   llvm::DenseMap<mlir::Region *, SpanPair> regionSpans;
   llvm::SmallVector<RegionOpEntry> regionOps;
   llvm::SmallString<256> structuralBytes;
@@ -532,7 +509,7 @@ mlir::LLVM::GlobalOp profileNameGlobal(mlir::SymbolTable &symbols,
 void instrumentFunction(mlir::func::FuncOp function,
                         mlir::SymbolTable &symbols) {
   // A function with the attribute has its counters already.
-  if (function.isExternal() || function->hasAttr(coverageMapAttr) ||
+  if (function.isExternal() || function->hasAttr(kCoverageMapAttr) ||
       !coverageEnabled(function))
     return;
   // A kernel is StableHLO code for a device, so it cannot hold counters.

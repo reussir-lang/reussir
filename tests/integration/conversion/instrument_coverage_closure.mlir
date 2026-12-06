@@ -9,9 +9,9 @@
 
 module {
   // CHECK-LABEL: func.func @make()
-  // CHECK-SAME: reussir.coverage.map = {counters = 4 : i32, hash = [[HASH:-?[0-9]+]] : i64, name = "make",
-  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("a.rr":2:1 to 5:2)}, {counter = 1 : i32, span = loc("a.rr":3:5 to :39)}, {counter = 2 : i32, span = loc("a.rr":3:24 to :26)}, {counter = 3 : i32, span = loc("a.rr":3:36 to :37)}, {false_counter = 3 : i32, span = loc("a.rr":3:16 to :21), true_counter = 2 : i32},
-  // CHECK-SAME: {counter = 2 : i32, kind = "gap", span = loc("a.rr":3:21 to :24)}, {counter = 3 : i32, kind = "gap", span = loc("a.rr":3:26 to :36)}, {counter = 3 : i32, kind = "gap", span = loc("a.rr":3:37 to :39)}]}
+  // CHECK-SAME: reussir.coverage.map = #reussir.coverage_map<name = "make", hash = [[HASH:[0-9]+]], counters = 4,
+  // CHECK-SAME: regions = [#reussir.coverage_region<code, 0, loc("a.rr":2:1 to 5:2)>, #reussir.coverage_region<code, 1, loc("a.rr":3:5 to :39)>, #reussir.coverage_region<code, 2, loc("a.rr":3:24 to :26)>, #reussir.coverage_region<code, 3, loc("a.rr":3:36 to :37)>, #reussir.coverage_branch<2, 3, loc("a.rr":3:16 to :21)>,
+  // CHECK-SAME: #reussir.coverage_region<gap, 2, loc("a.rr":3:21 to :24)>, #reussir.coverage_region<gap, 3, loc("a.rr":3:26 to :36)>, #reussir.coverage_region<gap, 3, loc("a.rr":3:37 to :39)>]>
   // CHECK: %[[ENTRY:.+]] = llvm.mlir.constant(0 : i32) : i32
   // CHECK-NEXT: llvm.call_intrinsic "llvm.instrprof.increment"(%{{.+}}, %{{.+}}, %{{.+}}, %[[ENTRY]])
   // CHECK: reussir.closure.create

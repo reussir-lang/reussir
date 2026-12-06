@@ -3,7 +3,7 @@
 // The body of region.run runs once each time the op runs, so it has no
 // counter. The scf.if in the body has one counter for each branch.
 // CHECK-LABEL: func.func @regional
-// CHECK-SAME: counters = 3 : i32
+// CHECK-SAME: counters = 3,
 // CHECK: reussir.region.run
 // CHECK-NEXT: ^bb0(%{{.*}}: !reussir.region):
 // CHECK-NEXT: scf.if
@@ -23,7 +23,7 @@ func.func @regional(%flag: i1, %x: i64) -> i64 {
 
 // scf.execute_region runs its region exactly once.
 // CHECK-LABEL: func.func @once
-// CHECK-SAME: counters = 1 : i32
+// CHECK-SAME: counters = 1,
 func.func @once(%x: i64) -> i64 {
   %r = scf.execute_region -> i64 {
     scf.yield %x : i64 loc("a.rr":7:5 to 7:6)
