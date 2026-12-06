@@ -1,0 +1,21 @@
+// An uncalled private function is removed by `symbol-dce` during lowering,
+// while `llvm.used` keeps its `__covrec_` record. `emit_unused_names` lists
+// its `__profn_` global in `__llvm_coverage_names` so `llvm-cov` reads the
+// binary and reports the uncalled function with zero counts.
+// REQUIRES: profile-runtime
+// RUN: %rrc %s --package-name deadcov --instrument-coverage --emit executable --relocation-mode pic %rrc_linker -o %t.exe
+// RUN: env LLVM_PROFILE_FILE=%t.profraw %t.exe
+// RUN: %llvm-profdata merge -sparse %t.profraw -o %t.profdata
+// RUN: %llvm-cov export --instr-profile=%t.profdata %t.exe | %FileCheck %s
+
+// CHECK-DAG: "count":0,{{[^}]*}}"name":"{{[^"]*}}6unused"
+// CHECK-DAG: "count":1,{{[^}]*}}"name":"{{[^"]*}}5entry"
+
+fn unused(x: u64) -> u64 {
+    if x > 10 { x + 1 } else { x * 2 }
+}
+
+#[main]
+pub fn entry() {
+    let x : u64 = 1;
+}

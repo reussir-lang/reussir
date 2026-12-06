@@ -303,13 +303,19 @@ struct EmitCoverageUnusedNamesPass
 
   void runOnOperation() override {
     mlir::ModuleOp module = getOperation();
+    llvm::SmallVector<LLVM::GlobalOp> candidates;
+    for (auto global : module.getOps<LLVM::GlobalOp>())
+      if (global.getSymName().starts_with(llvm::getInstrProfNameVarPrefix()))
+        candidates.push_back(global);
+    if (candidates.empty())
+      return;
+
     mlir::SymbolTableCollection symbols;
     mlir::SymbolUserMap users(symbols, module);
     // The lowering fails when an increment uses a name in the list.
     llvm::SmallVector<LLVM::GlobalOp> names;
-    for (auto global : module.getOps<LLVM::GlobalOp>())
-      if (global.getSymName().starts_with(llvm::getInstrProfNameVarPrefix()) &&
-          users.useEmpty(global))
+    for (LLVM::GlobalOp global : candidates)
+      if (users.useEmpty(global))
         names.push_back(global);
     if (names.empty())
       return;
