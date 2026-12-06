@@ -20,6 +20,7 @@
 #include "Reussir/Transformation/Passes.h"
 
 #include <llvm/ADT/DenseMap.h>
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/TypeSwitch.h>
 #include <llvm/IR/Intrinsics.h>
@@ -43,15 +44,28 @@ namespace {
 
 constexpr llvm::StringLiteral coverageMapAttr = "reussir.coverage.map";
 
+/// A line and a column in a source file.
+using Position = std::pair<unsigned, unsigned>;
+
+Position startOf(mlir::FileLineColRange span) {
+  return {span.getStartLine(), span.getStartColumn()};
+}
+
+Position endOf(mlir::FileLineColRange span) {
+  return {span.getEndLine(), span.getEndColumn()};
+}
+
+mlir::FileLineColRange makeSpan(mlir::StringAttr file, Position start,
+                                Position end) {
+  return mlir::FileLineColRange::get(file, start.first, start.second, end.first,
+                                     end.second);
+}
+
 /// Returns the smallest span that contains `lhs` and `rhs`.
 mlir::FileLineColRange unite(mlir::FileLineColRange lhs,
                              mlir::FileLineColRange rhs) {
-  auto start = std::min(std::pair(lhs.getStartLine(), lhs.getStartColumn()),
-                        std::pair(rhs.getStartLine(), rhs.getStartColumn()));
-  auto end = std::max(std::pair(lhs.getEndLine(), lhs.getEndColumn()),
-                      std::pair(rhs.getEndLine(), rhs.getEndColumn()));
-  return mlir::FileLineColRange::get(lhs.getFilename(), start.first,
-                                     start.second, end.first, end.second);
+  return makeSpan(lhs.getFilename(), std::min(startOf(lhs), startOf(rhs)),
+                  std::max(endOf(lhs), endOf(rhs)));
 }
 
 /// Returns the span in `loc` when it belongs to `file`, or a null range.
@@ -66,10 +80,13 @@ mlir::FileLineColRange fileSpan(mlir::Location loc, mlir::StringAttr file) {
 /// Two equal spans can be different attributes, such as `1:2 to :3` and
 /// `1:2 to 1:3`.
 bool sameBounds(mlir::FileLineColRange lhs, mlir::FileLineColRange rhs) {
-  return std::tuple(lhs.getStartLine(), lhs.getStartColumn(), lhs.getEndLine(),
-                    lhs.getEndColumn()) ==
-         std::tuple(rhs.getStartLine(), rhs.getStartColumn(), rhs.getEndLine(),
-                    rhs.getEndColumn());
+  return startOf(lhs) == startOf(rhs) && endOf(lhs) == endOf(rhs);
+}
+
+/// Returns true when `outer` contains `inner`.
+bool contains(mlir::FileLineColRange outer, mlir::FileLineColRange inner) {
+  return outer.getFilename() == inner.getFilename() &&
+         startOf(outer) <= startOf(inner) && endOf(inner) <= endOf(outer);
 }
 
 /// Builds the increment of counter `index` of the function that `name`
@@ -93,10 +110,12 @@ void buildIncrement(mlir::OpBuilder &builder, mlir::Location loc,
 }
 
 /// A source region of a function and the counters that count it. A code
-/// region has the counter `counter`.
+/// region has the counter `counter`. A gap region is a code region that gives
+/// its count only to lines with no other region starting on them.
 struct MappingRegion {
   mlir::FileLineColRange span;
   llvm::SmallVector<std::pair<llvm::StringRef, uint32_t>, 2> counters;
+  bool gap = false;
 };
 
 /// The counters and the source regions of one function. The constructor scans
@@ -126,6 +145,11 @@ public:
     regions.push_back({span, {{"counter", counter}}});
   }
 
+  /// Adds a gap region that counter `counter` counts.
+  void addGapRegion(uint32_t counter, mlir::FileLineColRange span) {
+    regions.push_back({span, {{"counter", counter}}, /*gap=*/true});
+  }
+
   /// Adds a branch region for the condition at `span`. `trueCounter` counts
   /// the true results, and `falseCounter` counts the false results.
   void addBranchRegion(uint32_t trueCounter, uint32_t falseCounter,
@@ -147,17 +171,23 @@ public:
     return withParentOps ? spans.raw : spans.own;
   }
 
-  /// Adds a counter at the start of the entry block of `region`. Its code
-  /// region is the span of the ops in `region`. Returns the counter, or
-  /// nothing when no op in `region` has a span in the file of the function.
+  /// Adds a counter at the start of the entry block of `region`, with the
+  /// code region `span`. Returns nothing when `span` is null.
   std::optional<uint32_t> addRegion(mlir::Region &region,
-                                    bool withParentOps = false) {
-    mlir::FileLineColRange span = regionSpan(region, withParentOps);
+                                    mlir::FileLineColRange span) {
     if (!span)
       return std::nullopt;
     uint32_t counter = addCounter(region.front(), span);
     addCodeRegion(counter, span);
     return counter;
+  }
+
+  /// Adds a counter at the start of the entry block of `region`. Its code
+  /// region is the span of the ops in `region`. Returns the counter, or
+  /// nothing when no op in `region` has a span in the file of the function.
+  std::optional<uint32_t> addRegion(mlir::Region &region,
+                                    bool withParentOps = false) {
+    return addRegion(region, regionSpan(region, withParentOps));
   }
 
   /// Visits each nested op that holds regions in pre-order. A `skip` result
@@ -273,6 +303,7 @@ private:
         writeString(os, writer, name);
         writer.write<uint32_t>(counter);
       }
+      writer.write<uint8_t>(region.gap);
     }
     os << structuralBytes;
     // LLVM reserves the top 4 bits of FuncHash (bit 60 marks CS-PGO), and
@@ -288,6 +319,9 @@ private:
       for (auto [name, counter] : region.counters)
         entries.push_back(
             builder.getNamedAttr(name, builder.getI32IntegerAttr(counter)));
+      if (region.gap)
+        entries.push_back(
+            builder.getNamedAttr("kind", builder.getStringAttr("gap")));
       entries.push_back(builder.getNamedAttr("span", region.span));
       return builder.getDictionaryAttr(entries);
     };
@@ -303,6 +337,71 @@ private:
   llvm::SmallString<256> structuralBytes;
 };
 
+/// Returns the end of the operands of `op`, such as the condition of an
+/// `if` or the scrutinee of a `match`. An operand op with the span bounds of
+/// `op` is lowered as part of `op`, so the scan looks through its operands.
+std::optional<Position> operandsEnd(mlir::Operation *op,
+                                    mlir::FileLineColRange span) {
+  mlir::StringAttr file = span.getFilename();
+  llvm::SmallVector<mlir::Operation *, 4> worklist = {op};
+  llvm::SmallPtrSet<mlir::Operation *, 4> visited = {op};
+  std::optional<Position> result;
+  while (!worklist.empty()) {
+    mlir::Operation *curr = worklist.pop_back_val();
+    for (mlir::Value operand : curr->getOperands()) {
+      mlir::Operation *def = operand.getDefiningOp();
+      if (!def)
+        continue;
+      mlir::FileLineColRange operandSpan = fileSpan(def->getLoc(), file);
+      if (!operandSpan)
+        continue;
+      if (sameBounds(operandSpan, span)) {
+        if (def->getBlock() == op->getBlock() && visited.insert(def).second)
+          worklist.push_back(def);
+        continue;
+      }
+      if (contains(span, operandSpan))
+        result = std::max(result, std::optional(endOf(operandSpan)));
+    }
+  }
+  return result;
+}
+
+/// Fills the space around the code regions in `counted` with gap regions, as
+/// clang does before `then` and `else`. llvm-cov gives a line with no other
+/// region starting on it, such as `else {`, the count of the gap. Each gap
+/// gets the counter of the region after it. The last gap gets the counter of
+/// the last region and ends at the end of `op`.
+void addGapRegions(
+    CoverageMap &map, mlir::Operation *op,
+    llvm::MutableArrayRef<std::pair<mlir::FileLineColRange, uint32_t>>
+        counted) {
+  mlir::FileLineColRange span = fileSpan(op->getLoc(), map.getFile());
+  if (!span || counted.empty())
+    return;
+  // The regions of an op can be in a different order in the source.
+  llvm::sort(counted, [](auto lhs, auto rhs) {
+    return startOf(lhs.first) < startOf(rhs.first);
+  });
+  // A gap gives its count to the lines after the line where it starts. So
+  // the first gap starts on the first line of `op`, after the operands. It
+  // starts after the first column of `op`: the region that contains `op`
+  // can start at that column, and llvm-cov ignores the start of a region
+  // when a gap starts at the same position.
+  Position from =
+      std::max(Position(span.getStartLine(), span.getStartColumn() + 1),
+               operandsEnd(op, span).value_or(Position()));
+  for (auto [codeSpan, counter] : counted) {
+    if (from < startOf(codeSpan))
+      map.addGapRegion(counter,
+                       makeSpan(map.getFile(), from, startOf(codeSpan)));
+    from = std::max(from, endOf(codeSpan));
+  }
+  if (from < endOf(span))
+    map.addGapRegion(counted.back().second,
+                     makeSpan(map.getFile(), from, endOf(span)));
+}
+
 /// Gives a counter to each region of `op` that can run a different number of
 /// times than `op`. A region that runs exactly once each time `op` runs has
 /// the count of the parent region.
@@ -314,9 +413,15 @@ void instrumentRegionBranch(CoverageMap &map,
   llvm::SmallVector<mlir::InvocationBounds> bounds;
   op.getRegionInvocationBounds(
       llvm::SmallVector<mlir::Attribute>(op->getNumOperands()), bounds);
-  for (auto [region, bound] : llvm::zip_equal(op->getRegions(), bounds))
-    if (bound.getLowerBound() != 1 || bound.getUpperBound() != 1u)
-      map.addRegion(region);
+  llvm::SmallVector<std::pair<mlir::FileLineColRange, uint32_t>> counted;
+  for (auto [region, bound] : llvm::zip_equal(op->getRegions(), bounds)) {
+    if (bound.getLowerBound() == 1 && bound.getUpperBound() == 1u)
+      continue;
+    mlir::FileLineColRange span = map.regionSpan(region);
+    if (auto counter = map.addRegion(region, span))
+      counted.emplace_back(span, *counter);
+  }
+  addGapRegions(map, op, counted);
 }
 
 /// Gives a counter to the body of `op`. The body runs each time that the
@@ -325,15 +430,6 @@ void instrumentClosure(CoverageMap &map, ReussirClosureCreateOp op) {
   // The body runs apart from the op that makes the closure. Thus the ops of
   // the body count, also when they have the location of that op.
   map.addRegion(op.getBody(), /*withParentOps=*/true);
-}
-
-/// Returns true when `outer` contains `inner`.
-bool contains(mlir::FileLineColRange outer, mlir::FileLineColRange inner) {
-  return outer.getFilename() == inner.getFilename() &&
-         std::pair(outer.getStartLine(), outer.getStartColumn()) <=
-             std::pair(inner.getStartLine(), inner.getStartColumn()) &&
-         std::pair(inner.getEndLine(), inner.getEndColumn()) <=
-             std::pair(outer.getEndLine(), outer.getEndColumn());
 }
 
 /// Returns the span of the condition of `op` in `file`, or a null range. The
@@ -360,17 +456,21 @@ void instrumentIf(CoverageMap &map, mlir::scf::IfOp op) {
     instrumentRegionBranch(map, op);
     return;
   }
+  llvm::SmallVector<std::pair<mlir::FileLineColRange, uint32_t>, 2> counted;
   auto addBranch = [&](mlir::Region &branch) {
     mlir::FileLineColRange span = map.regionSpan(branch);
     uint32_t counter = map.addCounter(
         branch.front(), span ? mlir::Location(span) : op.getLoc());
-    if (span)
+    if (span) {
       map.addCodeRegion(counter, span);
+      counted.emplace_back(span, counter);
+    }
     return counter;
   };
   uint32_t trueCounter = addBranch(op.getThenRegion());
   uint32_t falseCounter = addBranch(op.getElseRegion());
   map.addBranchRegion(trueCounter, falseCounter, condition);
+  addGapRegions(map, op, counted);
 }
 
 /// Adds the counters of `op` to `map`. Add a case here for an op that needs

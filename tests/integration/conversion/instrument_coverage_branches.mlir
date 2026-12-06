@@ -24,7 +24,8 @@ module {
   // than its yield, and that yield gives the span of the branch.
   // CHECK-LABEL: func.func @pick(
   // CHECK-SAME: counters = 3 : i32
-  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("b.rr":1:28 to 7:2)}, {counter = 1 : i32, span = loc("b.rr":3:9 to :14)}, {counter = 2 : i32, span = loc("b.rr":5:9 to :10)}, {false_counter = 2 : i32, span = loc("b.rr":2:8 to :13), true_counter = 1 : i32}]}
+  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("b.rr":1:28 to 7:2)}, {counter = 1 : i32, span = loc("b.rr":3:9 to :14)}, {counter = 2 : i32, span = loc("b.rr":5:9 to :10)}, {false_counter = 2 : i32, span = loc("b.rr":2:8 to :13), true_counter = 1 : i32},
+  // CHECK-SAME: {counter = 1 : i32, kind = "gap", span = loc("b.rr":2:13 to 3:9)}, {counter = 2 : i32, kind = "gap", span = loc("b.rr":3:14 to 5:9)}, {counter = 2 : i32, kind = "gap", span = loc("b.rr":5:10 to 6:6)}]}
   func.func @pick(%x: i64) -> i64 {
     %zero = arith.constant 0 : i64 loc("b.rr":2:12 to 2:13)
     %cond = arith.cmpi sgt, %x, %zero : i64 loc("b.rr":2:8 to 2:13)
@@ -42,7 +43,8 @@ module {
   // a counter for the branch region, but no code region.
   // CHECK-LABEL: func.func @both(
   // CHECK-SAME: counters = 3 : i32
-  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("b.rr":8:37 to :55)}, {counter = 1 : i32, span = loc("b.rr":8:48 to :53)}, {false_counter = 2 : i32, span = loc("b.rr":8:39 to :44), true_counter = 1 : i32}]}
+  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("b.rr":8:37 to :55)}, {counter = 1 : i32, span = loc("b.rr":8:48 to :53)}, {false_counter = 2 : i32, span = loc("b.rr":8:39 to :44), true_counter = 1 : i32},
+  // CHECK-SAME: {counter = 1 : i32, kind = "gap", span = loc("b.rr":8:44 to :48)}]}
   // CHECK: } else {
   // CHECK: llvm.mlir.constant(2 : i32)
   // CHECK-NEXT: llvm.call_intrinsic "llvm.instrprof.increment"
@@ -62,7 +64,8 @@ module {
   } loc("b.rr":8:37 to 8:55)
 
   // CHECK-LABEL: func.func @either(
-  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("b.rr":9:39 to :57)}, {counter = 2 : i32, span = loc("b.rr":9:50 to :55)}, {false_counter = 2 : i32, span = loc("b.rr":9:41 to :46), true_counter = 1 : i32}]}
+  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("b.rr":9:39 to :57)}, {counter = 2 : i32, span = loc("b.rr":9:50 to :55)}, {false_counter = 2 : i32, span = loc("b.rr":9:41 to :46), true_counter = 1 : i32},
+  // CHECK-SAME: {counter = 2 : i32, kind = "gap", span = loc("b.rr":9:46 to :50)}]}
   func.func @either(%a: i64, %b: i64) -> i1 {
     %zero = arith.constant 0 : i64 loc("b.rr":9:45 to 9:46)
     %lhs = arith.cmpi sgt, %a, %zero : i64 loc("b.rr":9:41 to 9:46)
@@ -80,7 +83,8 @@ module {
   // The op that makes the condition is not in the span of the `scf.if`, so
   // the condition has no span and there is no branch region.
   // CHECK-LABEL: func.func @held(
-  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("b.rr":10:28 to 13:2)}, {counter = 1 : i32, span = loc("b.rr":12:12 to :13)}, {counter = 2 : i32, span = loc("b.rr":12:23 to :24)}]}
+  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("b.rr":10:28 to 13:2)}, {counter = 1 : i32, span = loc("b.rr":12:12 to :13)}, {counter = 2 : i32, span = loc("b.rr":12:23 to :24)},
+  // CHECK-SAME: {counter = 1 : i32, kind = "gap", span = loc("b.rr":12:6 to :12)}, {counter = 2 : i32, kind = "gap", span = loc("b.rr":12:13 to :23)}, {counter = 2 : i32, kind = "gap", span = loc("b.rr":12:24 to :26)}]}
   func.func @held(%x: i64) -> i64 {
     %zero = arith.constant 0 : i64 loc("b.rr":11:17 to 11:18)
     %c = arith.cmpi sgt, %x, %zero : i64 loc("b.rr":11:13 to 11:18)
