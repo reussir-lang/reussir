@@ -222,6 +222,9 @@ pub(crate) fn backend_module<'c>(
     tracing::debug!("running the MLIR lowering pipeline");
     pipeline::run_lowering_pipeline(context, &mut module, &options)
         .map_err(|e| format!("lowering pipeline failed: {e:?}"))?;
+    if cli.instrument_coverage {
+        reussir_backend::source_coverage::emit_unused_names(context, &mut module)?;
+    }
 
     // After the pipeline the module is the LLVM dialect; dump it before it is
     // translated out of MLIR. (`prepared`'s `Drop` releases the gathered FFI.)
