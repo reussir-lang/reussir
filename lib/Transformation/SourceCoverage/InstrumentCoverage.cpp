@@ -151,8 +151,8 @@ private:
     mlir::Location loc;
   };
 
-  /// Returns a nonzero `xxh3_64bits` of the number of counters and of each
-  /// region.
+  /// Returns a nonzero `xxh3_64bits` of the counters, regions and operation
+  /// structure of `function`, independent of source spans.
   uint64_t hash() {
     llvm::SmallString<256> bytes;
     llvm::raw_svector_ostream os(bytes);
@@ -168,12 +168,13 @@ private:
         writeString(name);
         writer.write<uint32_t>(counter);
       }
-      writeString(region.span.getFilename());
-      writer.write<uint32_t>(region.span.getStartLine());
-      writer.write<uint32_t>(region.span.getStartColumn());
-      writer.write<uint32_t>(region.span.getEndLine());
-      writer.write<uint32_t>(region.span.getEndColumn());
     }
+    function.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
+      writeString(op->getName().getStringRef());
+      writer.write<uint32_t>(op->getNumRegions());
+      for (mlir::Region &region : op->getRegions())
+        writer.write<uint32_t>(region.getBlocks().size());
+    });
     // llvm-cov reads a zero hash as the record of a function with no code.
     return std::max<uint64_t>(llvm::xxh3_64bits(bytes.str()), 1);
   }
