@@ -18,6 +18,7 @@
 #include "Reussir/IR/Coverage.h"
 #include "Reussir/Transformation/Passes.h"
 
+#include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/TypeSwitch.h>
 #include <llvm/IR/Intrinsics.h>
@@ -52,21 +53,22 @@ mlir::FileLineColRange unite(mlir::FileLineColRange lhs,
                                      start.second, end.first, end.second);
 }
 
-/// Returns the union of the spans of the ops in `region` that are in `file`.
-/// Returns a null range when no such op has a span. An op with the location
-/// of the parent op of `region` is a part of that op, such as the `else`
-/// that the frontend makes for an `if`, or a loop that the lowering makes
-/// for a call. Such an op is not in the span.
-mlir::FileLineColRange regionSpan(mlir::Region &region, mlir::StringAttr file) {
-  mlir::Location parent = region.getParentOp()->getLoc();
-  mlir::FileLineColRange result;
-  region.walk([&](mlir::Operation *op) {
-    auto span = op->getLoc()->findInstanceOf<mlir::FileLineColRange>();
-    if (!span || span.getFilename() != file || op->getLoc() == parent)
-      return;
-    result = result ? unite(result, span) : span;
-  });
-  return result;
+/// Returns the span in `loc` when it belongs to `file`, or a null range.
+mlir::FileLineColRange fileSpan(mlir::Location loc, mlir::StringAttr file) {
+  auto span = loc->findInstanceOf<mlir::FileLineColRange>();
+  if (!span || span.getFilename() != file)
+    return {};
+  return span;
+}
+
+/// Returns true when `lhs` and `rhs` have the same line and column bounds.
+/// Two equal spans can be different attributes, such as `1:2 to :3` and
+/// `1:2 to 1:3`.
+bool sameBounds(mlir::FileLineColRange lhs, mlir::FileLineColRange rhs) {
+  return std::tuple(lhs.getStartLine(), lhs.getStartColumn(), lhs.getEndLine(),
+                    lhs.getEndColumn()) ==
+         std::tuple(rhs.getStartLine(), rhs.getStartColumn(), rhs.getEndLine(),
+                    rhs.getEndColumn());
 }
 
 /// Builds the increment of counter `index` of the function that `name`
@@ -96,13 +98,19 @@ struct MappingRegion {
   llvm::SmallVector<std::pair<llvm::StringRef, uint32_t>, 2> counters;
 };
 
-/// The counters and the source regions of one function. Counter 0 counts
-/// the function entry. `emit` puts the increments into the function.
+/// The counters and the source regions of one function. The constructor scans
+/// `function` once to record the operation structure and to aggregate each
+/// region span bottom-up. Counter 0 counts the function entry. `emit` puts the
+/// increments into the function.
 class CoverageMap {
 public:
   CoverageMap(mlir::func::FuncOp function, mlir::FileLineColRange span)
       : function(function), file(span.getFilename()) {
     addCodeRegion(addCounter(function.getBody().front(), span), span);
+    llvm::raw_svector_ostream os(structuralBytes);
+    llvm::support::endian::Writer writer(os, llvm::endianness::little);
+    writeOpStructure(os, writer, function);
+    analyzeRegion(function.getBody(), span, os, writer);
   }
 
   /// Adds a counter at the start of `block`, and returns its index. The
@@ -117,16 +125,38 @@ public:
     regions.push_back({span, {{"counter", counter}}});
   }
 
+  /// Returns the precomputed span of `region` in `file`, or a null range. Ops
+  /// with the span bounds of the parent op of `region` are excluded unless
+  /// `withParentOps` is set.
+  mlir::FileLineColRange regionSpan(mlir::Region &region,
+                                    bool withParentOps = false) const {
+    SpanPair spans = regionSpans.lookup(&region);
+    return withParentOps ? spans.raw : spans.own;
+  }
+
   /// Adds a counter at the start of the entry block of `region`. Its code
   /// region is the span of the ops in `region`. Returns the counter, or
   /// nothing when no op in `region` has a span in the file of the function.
-  std::optional<uint32_t> addRegion(mlir::Region &region) {
-    mlir::FileLineColRange span = regionSpan(region, file);
+  std::optional<uint32_t> addRegion(mlir::Region &region,
+                                    bool withParentOps = false) {
+    mlir::FileLineColRange span = regionSpan(region, withParentOps);
     if (!span)
       return std::nullopt;
     uint32_t counter = addCounter(region.front(), span);
     addCodeRegion(counter, span);
     return counter;
+  }
+
+  /// Visits each nested op that holds regions in pre-order. A `skip` result
+  /// skips the ops nested inside that op.
+  void walkRegionOps(
+      llvm::function_ref<mlir::WalkResult(mlir::Operation *)> callback) const {
+    for (size_t i = 0; i < regionOps.size();) {
+      if (callback(regionOps[i].op).wasSkipped())
+        i = regionOps[i].skipIndex;
+      else
+        ++i;
+    }
   }
 
   /// Puts the increments into the function and writes the
@@ -156,32 +186,87 @@ private:
     mlir::Location loc;
   };
 
-  /// Returns a nonzero `xxh3_64bits` of the counters, regions and operation
-  /// structure of `function`, independent of source spans.
+  struct SpanPair {
+    mlir::FileLineColRange own;
+    mlir::FileLineColRange raw;
+  };
+
+  struct RegionOpEntry {
+    mlir::Operation *op;
+    size_t skipIndex;
+  };
+
+  static void writeString(llvm::raw_ostream &os,
+                          llvm::support::endian::Writer &writer,
+                          llvm::StringRef string) {
+    writer.write<uint32_t>(string.size());
+    os << string;
+  }
+
+  static void writeOpStructure(llvm::raw_ostream &os,
+                               llvm::support::endian::Writer &writer,
+                               mlir::Operation *op) {
+    writeString(os, writer, op->getName().getStringRef());
+    writer.write<uint32_t>(op->getNumRegions());
+    for (mlir::Region &region : op->getRegions())
+      writer.write<uint32_t>(region.getBlocks().size());
+  }
+
+  SpanPair analyzeRegion(mlir::Region &region,
+                         mlir::FileLineColRange parentSpan,
+                         llvm::raw_ostream &os,
+                         llvm::support::endian::Writer &writer) {
+    SpanPair total;
+    auto foldOwn = [&](mlir::FileLineColRange s) {
+      if (s && (!parentSpan || !sameBounds(s, parentSpan)))
+        total.own = total.own ? unite(total.own, s) : s;
+    };
+    auto foldRaw = [&](mlir::FileLineColRange s) {
+      if (s)
+        total.raw = total.raw ? unite(total.raw, s) : s;
+    };
+    for (mlir::Block &block : region) {
+      for (mlir::Operation &op : block) {
+        writeOpStructure(os, writer, &op);
+        mlir::FileLineColRange opSpan = fileSpan(op.getLoc(), file);
+        foldRaw(opSpan);
+        foldOwn(opSpan);
+        if (op.getNumRegions() == 0)
+          continue;
+        size_t slot = regionOps.size();
+        regionOps.push_back({&op, 0});
+        for (mlir::Region &child : op.getRegions()) {
+          SpanPair childSpan = analyzeRegion(child, opSpan, os, writer);
+          regionSpans.try_emplace(&child, childSpan);
+          foldRaw(childSpan.raw);
+          foldOwn(childSpan.own);
+        }
+        regionOps[slot].skipIndex = regionOps.size();
+      }
+    }
+    return total;
+  }
+
+  /// Returns a nonzero 60-bit `xxh3_64bits` of the counters, regions and
+  /// operation structure of `function`, independent of source spans.
   uint64_t hash() {
     llvm::SmallString<256> bytes;
     llvm::raw_svector_ostream os(bytes);
     llvm::support::endian::Writer writer(os, llvm::endianness::little);
-    auto writeString = [&](llvm::StringRef string) {
-      writer.write<uint32_t>(string.size());
-      os << string;
-    };
     writer.write<uint32_t>(counters.size());
     for (auto &region : regions) {
       writer.write<uint32_t>(region.counters.size());
       for (auto [name, counter] : region.counters) {
-        writeString(name);
+        writeString(os, writer, name);
         writer.write<uint32_t>(counter);
       }
     }
-    function.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
-      writeString(op->getName().getStringRef());
-      writer.write<uint32_t>(op->getNumRegions());
-      for (mlir::Region &region : op->getRegions())
-        writer.write<uint32_t>(region.getBlocks().size());
-    });
+    os << structuralBytes;
+    // LLVM reserves the top 4 bits of FuncHash (bit 60 marks CS-PGO), and
     // llvm-cov reads a zero hash as the record of a function with no code.
-    return std::max<uint64_t>(llvm::xxh3_64bits(bytes.str()), 1);
+    uint64_t digest = llvm::xxh3_64bits(bytes.str()) &
+                      llvm::NamedInstrProfRecord::FUNC_HASH_MASK;
+    return std::max<uint64_t>(digest, 1);
   }
 
   mlir::ArrayAttr regionsAttr(mlir::Builder &builder) {
@@ -200,6 +285,9 @@ private:
   mlir::StringAttr file;
   llvm::SmallVector<Counter> counters;
   llvm::SmallVector<MappingRegion> regions;
+  llvm::DenseMap<mlir::Region *, SpanPair> regionSpans;
+  llvm::SmallVector<RegionOpEntry> regionOps;
+  llvm::SmallString<256> structuralBytes;
 };
 
 /// Gives a counter to each region of `op` that can run a different number of
@@ -279,8 +367,7 @@ void instrumentFunction(mlir::func::FuncOp function,
   if (!span)
     return;
   CoverageMap map(function, span);
-  function.walk<mlir::WalkOrder::PreOrder>(
-      [&](mlir::Operation *op) { return instrumentOp(map, op); });
+  map.walkRegionOps([&](mlir::Operation *op) { return instrumentOp(map, op); });
   std::string pgoName = pgoFuncName(function, span.getFilename().getValue());
   map.emit(profileNameGlobal(symbols, pgoName), pgoName);
 }
