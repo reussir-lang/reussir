@@ -282,4 +282,67 @@ def Reussir_DBGFuncArg : ReussirAttr<"DBGFuncArg", "dbg_func_arg"> {
     `>`
   }];
 }
+
+//===----------------------------------------------------------------------===//
+// Source coverage attributes
+//===----------------------------------------------------------------------===//
+def CoverageRegionKind : I32EnumAttr<"CoverageRegionKind",
+                                     "source coverage region kind", [
+    I32EnumAttrCase<"Code", 0, "code">,
+    I32EnumAttrCase<"Gap", 1, "gap">]> {
+  let cppNamespace = "::reussir";
+  let genSpecializedAttr = 0;
+}
+
+def Reussir_CoverageRegion : ReussirAttr<"CoverageRegion", "coverage_region"> {
+  let summary = "Code or gap source coverage region";
+  let description = [{
+    Maps a `FileLineColRange` span to a single counter index. A `code` region
+    sets line execution counts directly; a `gap` region sets the count only on
+    lines with no other region starting on them.
+  }];
+  let parameters = (ins
+    EnumParameter<CoverageRegionKind>:$kind,
+    "uint32_t":$counter,
+    "::mlir::FileLineColRange":$span);
+  let assemblyFormat = "`<` $kind `,` $counter `,` $span `>`";
+  let genVerifyDecl = 1;
+}
+
+def Reussir_CoverageBranch : ReussirAttr<"CoverageBranch", "coverage_branch"> {
+  let summary = "Boolean condition branch coverage region";
+  let description = [{
+    Maps a condition `FileLineColRange` span to its true and false counter
+    indices.
+  }];
+  let parameters = (ins
+    "uint32_t":$trueCounter,
+    "uint32_t":$falseCounter,
+    "::mlir::FileLineColRange":$span);
+  let assemblyFormat = "`<` $trueCounter `,` $falseCounter `,` $span `>`";
+  let genVerifyDecl = 1;
+}
+
+def Reussir_CoverageMap : ReussirAttr<"CoverageMap", "coverage_map"> {
+  let summary = "Function source coverage mapping";
+  let description = [{
+    Records the PGO name, 60-bit structural hash, counter count, and source
+    regions (`#reussir.coverage_region` and `#reussir.coverage_branch`) of an
+    instrumented function under the `reussir.coverage.map` attribute.
+  }];
+  let parameters = (ins
+    "::mlir::StringAttr":$name,
+    "uint64_t":$hash,
+    "uint32_t":$counters,
+    "::mlir::ArrayAttr":$regions);
+  let assemblyFormat = [{
+    `<`
+      `name` `=` $name `,`
+      `hash` `=` $hash `,`
+      `counters` `=` $counters `,`
+      `regions` `=` $regions
+    `>`
+  }];
+  let genVerifyDecl = 1;
+}
 #endif // REUSSIR_IR_REUSSIRATTRS_TD

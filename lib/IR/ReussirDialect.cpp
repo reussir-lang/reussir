@@ -18,6 +18,7 @@
 // declaration.
 #include "Sync/IR/SyncDialect.h"
 
+#include "Reussir/IR/Coverage.h"
 #include "Reussir/IR/ReussirAttrs.h"
 #include "Reussir/IR/ReussirDialect.h"
 #include "Reussir/IR/ReussirTypes.h"
@@ -38,6 +39,20 @@ void ReussirDialect::initialize() {
   registerOperations();
   // Register interfaces.
   registerInterfaces();
+}
+
+mlir::LogicalResult
+ReussirDialect::verifyOperationAttribute(mlir::Operation *op,
+                                         mlir::NamedAttribute attribute) {
+  if (attribute.getName() != kCoverageMapAttr)
+    return mlir::success();
+  if (!llvm::isa<mlir::FunctionOpInterface>(op))
+    return op->emitOpError()
+           << "'" << kCoverageMapAttr << "' is only valid on functions";
+  if (!llvm::isa<CoverageMapAttr>(attribute.getValue()))
+    return op->emitOpError()
+           << "'" << kCoverageMapAttr << "' must be #reussir.coverage_map";
+  return mlir::success();
 }
 
 // Only where `#reussir.borrowed` may appear is checked; whether the function

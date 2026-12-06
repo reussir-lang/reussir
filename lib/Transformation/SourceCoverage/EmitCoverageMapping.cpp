@@ -15,6 +15,9 @@
 ///
 //===----------------------------------------------------------------------===//
 
+#include "Reussir/IR/Coverage.h"
+#include "Reussir/IR/ReussirAttrs.h"
+#include "Reussir/IR/ReussirDialect.h"
 #include "Reussir/Transformation/Passes.h"
 
 #include <llvm/ADT/SmallString.h>
@@ -38,8 +41,6 @@ using llvm::coverage::Counter;
 using llvm::coverage::CounterMappingRegion;
 namespace LLVM = mlir::LLVM;
 
-constexpr llvm::StringLiteral kCoverageMap = "reussir.coverage.map";
-
 // The encoded coverage mapping of one function.
 struct FunctionRecord {
   uint64_t nameHash;
@@ -59,71 +60,50 @@ std::string normalizePath(llvm::StringRef path) {
 mlir::FailureOr<FunctionRecord>
 encodeFunction(mlir::Operation *function, mlir::Attribute attribute,
                llvm::UniqueVector<std::string> &files) {
-  auto fail = [&](llvm::StringRef message) {
-    function->emitError() << "invalid '" << kCoverageMap << "': " << message;
+  auto map = llvm::dyn_cast<CoverageMapAttr>(attribute);
+  if (!map) {
+    function->emitError() << "invalid '" << kCoverageMapAttr
+                          << "': expected '#reussir.coverage_map'";
     return mlir::failure();
-  };
-  auto map = llvm::dyn_cast<mlir::DictionaryAttr>(attribute);
-  auto name = map ? map.getAs<mlir::StringAttr>("name") : nullptr;
-  auto hash = map ? map.getAs<mlir::IntegerAttr>("hash") : nullptr;
-  auto counters = map ? map.getAs<mlir::IntegerAttr>("counters") : nullptr;
-  auto regions = map ? map.getAs<mlir::ArrayAttr>("regions") : nullptr;
-  if (!name || !hash || !counters || !regions)
-    return fail("expected 'name', 'hash', 'counters' and 'regions'");
-  auto counter = [&](mlir::DictionaryAttr entry,
-                     llvm::StringRef key) -> std::optional<Counter> {
-    auto index = entry.getAs<mlir::IntegerAttr>(key);
-    if (!index || index.getValue().uge(counters.getValue().getZExtValue()))
-      return std::nullopt;
-    return Counter::getCounter(index.getValue().getZExtValue());
-  };
+  }
 
   // The files of a function have the IDs 1, 2, ... in `local`.
   llvm::UniqueVector<unsigned> local;
   llvm::SmallVector<CounterMappingRegion> mapping;
-  for (mlir::Attribute element : regions) {
-    auto entry = llvm::dyn_cast<mlir::DictionaryAttr>(element);
-    auto span = entry ? entry.getAs<mlir::FileLineColRange>("span") : nullptr;
-    if (!span)
-      return fail("expected a 'span' location in each region");
-    unsigned startLine = span.getStartLine();
-    unsigned startColumn = span.getStartColumn();
-    unsigned endLine = span.getEndLine();
-    unsigned endColumn = span.getEndColumn();
-    if (std::pair(startLine, startColumn) > std::pair(endLine, endColumn))
-      return fail("a region ends before it starts");
+  mapping.reserve(map.getRegions().size());
+  auto addFile = [&](mlir::FileLineColRange span) {
     std::string filename = normalizePath(span.getFilename().getValue());
-    unsigned file = local.insert(files.insert(filename)) - 1;
-    if (entry.contains("counter")) {
-      std::optional<Counter> count = counter(entry, "counter");
-      if (!count)
-        return fail("a counter is not less than 'counters'");
-      mlir::Attribute kind = entry.get("kind");
-      auto kindStr = llvm::dyn_cast_if_present<mlir::StringAttr>(kind);
-      if (kind && (!kindStr || kindStr.getValue() != "gap"))
-        return fail("expected no 'kind', or the kind \"gap\"");
+    return local.insert(files.insert(filename)) - 1;
+  };
+  for (mlir::Attribute element : map.getRegions()) {
+    if (auto region = llvm::dyn_cast<CoverageRegionAttr>(element)) {
+      mlir::FileLineColRange span = region.getSpan();
+      unsigned file = addFile(span);
+      Counter count = Counter::getCounter(region.getCounter());
       mapping.push_back(
-          kind ? CounterMappingRegion::makeGapRegion(
-                     *count, file, startLine, startColumn, endLine, endColumn)
-               : CounterMappingRegion::makeRegion(
-                     *count, file, startLine, startColumn, endLine, endColumn));
-      continue;
+          region.getKind() == CoverageRegionKind::Gap
+              ? CounterMappingRegion::makeGapRegion(
+                    count, file, span.getStartLine(), span.getStartColumn(),
+                    span.getEndLine(), span.getEndColumn())
+              : CounterMappingRegion::makeRegion(
+                    count, file, span.getStartLine(), span.getStartColumn(),
+                    span.getEndLine(), span.getEndColumn()));
+    } else {
+      auto branch = llvm::cast<CoverageBranchAttr>(element);
+      mlir::FileLineColRange span = branch.getSpan();
+      unsigned file = addFile(span);
+      mapping.push_back(CounterMappingRegion::makeBranchRegion(
+          Counter::getCounter(branch.getTrueCounter()),
+          Counter::getCounter(branch.getFalseCounter()), file,
+          span.getStartLine(), span.getStartColumn(), span.getEndLine(),
+          span.getEndColumn()));
     }
-    if (entry.contains("kind"))
-      return fail("expected no 'kind' on a branch region");
-    std::optional<Counter> trueCount = counter(entry, "true_counter");
-    std::optional<Counter> falseCount = counter(entry, "false_counter");
-    if (!trueCount || !falseCount)
-      return fail("expected a 'counter', or a 'true_counter' and a "
-                  "'false_counter', less than 'counters'");
-    mapping.push_back(CounterMappingRegion::makeBranchRegion(
-        *trueCount, *falseCount, file, startLine, startColumn, endLine,
-        endColumn));
   }
 
-  FunctionRecord record{llvm::IndexedInstrProf::ComputeHash(name.getValue()),
-                        hash.getValue().getZExtValue(),
-                        {}};
+  FunctionRecord record{
+      llvm::IndexedInstrProf::ComputeHash(map.getName().getValue()),
+      map.getHash(),
+      {}};
   llvm::SmallVector<unsigned> virtualFiles(local.begin(), local.end());
   llvm::raw_string_ostream os(record.mapping);
   llvm::coverage::CoverageMappingWriter(virtualFiles, /*Expressions=*/{},
@@ -206,7 +186,7 @@ struct EmitCoverageMappingPass
     llvm::UniqueVector<std::string> files;
     llvm::SmallVector<std::pair<mlir::Location, FunctionRecord>> records;
     for (mlir::Operation &function : module.getBody()->getOperations()) {
-      mlir::Attribute map = function.removeDiscardableAttr(kCoverageMap);
+      mlir::Attribute map = function.removeDiscardableAttr(kCoverageMapAttr);
       if (!map)
         continue;
       mlir::FailureOr<FunctionRecord> record =

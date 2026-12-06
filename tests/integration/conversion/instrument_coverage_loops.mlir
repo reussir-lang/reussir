@@ -7,11 +7,11 @@
 
 module {
   // CHECK-LABEL: func.func @nested(
-  // CHECK-SAME: counters = 5 : i32
-  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("loops.rr":1:29 to 3:2)}, {counter = 1 : i32, span = loc("loops.rr":2:20 to :25)}, {counter = 2 : i32, span = loc("loops.rr":2:27 to :63)},
-  // CHECK-SAME: {counter = 1 : i32, kind = "gap", span = loc("loops.rr":2:17 to :20)}, {counter = 2 : i32, kind = "gap", span = loc("loops.rr":2:25 to :27)},
-  // CHECK-SAME: {counter = 3 : i32, span = loc("loops.rr":2:44 to :50)}, {counter = 4 : i32, span = loc("loops.rr":2:52 to :61)},
-  // CHECK-SAME: {counter = 3 : i32, kind = "gap", span = loc("loops.rr":2:30 to :44)}, {counter = 4 : i32, kind = "gap", span = loc("loops.rr":2:50 to :52)}]}
+  // CHECK-SAME: counters = 5,
+  // CHECK-SAME: regions = [#reussir.coverage_region<code, 0, loc("loops.rr":1:29 to 3:2)>, #reussir.coverage_region<code, 1, loc("loops.rr":2:20 to :25)>, #reussir.coverage_region<code, 2, loc("loops.rr":2:27 to :63)>,
+  // CHECK-SAME: #reussir.coverage_region<gap, 1, loc("loops.rr":2:17 to :20)>, #reussir.coverage_region<gap, 2, loc("loops.rr":2:25 to :27)>,
+  // CHECK-SAME: #reussir.coverage_region<code, 3, loc("loops.rr":2:44 to :50)>, #reussir.coverage_region<code, 4, loc("loops.rr":2:52 to :61)>,
+  // CHECK-SAME: #reussir.coverage_region<gap, 3, loc("loops.rr":2:30 to :44)>, #reussir.coverage_region<gap, 4, loc("loops.rr":2:50 to :52)>]>
   // CHECK: scf.while
   // CHECK: llvm.mlir.constant(1 : i32)
   // CHECK-NEXT: llvm.call_intrinsic "llvm.instrprof.increment"
@@ -51,8 +51,8 @@ module {
   // A loop with no state has no block arguments. A body with only the yield
   // gets a counter too, because the yield has the span of the body.
   // CHECK-LABEL: func.func @drain(
-  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("loops.rr":5:31 to 7:2)}, {counter = 1 : i32, span = loc("loops.rr":6:15 to :32)}, {counter = 2 : i32, span = loc("loops.rr":6:34 to :38)},
-  // CHECK-SAME: {counter = 1 : i32, kind = "gap", span = loc("loops.rr":6:6 to :15)}, {counter = 2 : i32, kind = "gap", span = loc("loops.rr":6:32 to :34)}]}
+  // CHECK-SAME: regions = [#reussir.coverage_region<code, 0, loc("loops.rr":5:31 to 7:2)>, #reussir.coverage_region<code, 1, loc("loops.rr":6:15 to :32)>, #reussir.coverage_region<code, 2, loc("loops.rr":6:34 to :38)>,
+  // CHECK-SAME: #reussir.coverage_region<gap, 1, loc("loops.rr":6:6 to :15)>, #reussir.coverage_region<gap, 2, loc("loops.rr":6:32 to :34)>]>
   // CHECK: scf.while : () -> () {
   // CHECK: llvm.mlir.constant(1 : i32)
   // CHECK-NEXT: llvm.call_intrinsic "llvm.instrprof.increment"
@@ -77,7 +77,7 @@ module {
   // of a builtin, such as `array::fold`, has only the span of the call. A
   // counter there counts the elements, not the calls.
   // CHECK-LABEL: func.func @sum(
-  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("loops.rr":9:35 to 11:2)}]}
+  // CHECK-SAME: regions = [#reussir.coverage_region<code, 0, loc("loops.rr":9:35 to 11:2)>]>
   // CHECK: scf.for
   // CHECK-NOT: llvm.call_intrinsic
   // CHECK: scf.yield
@@ -96,8 +96,8 @@ module {
 
   // A loop body with a span of its own gets a counter.
   // CHECK-LABEL: func.func @fill(
-  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("loops.rr":12:40 to 14:2)}, {counter = 1 : i32, span = loc("loops.rr":13:24 to :36)},
-  // CHECK-SAME: {counter = 1 : i32, kind = "gap", span = loc("loops.rr":13:6 to :24)}, {counter = 1 : i32, kind = "gap", span = loc("loops.rr":13:36 to :38)}]}
+  // CHECK-SAME: regions = [#reussir.coverage_region<code, 0, loc("loops.rr":12:40 to 14:2)>, #reussir.coverage_region<code, 1, loc("loops.rr":13:24 to :36)>,
+  // CHECK-SAME: #reussir.coverage_region<gap, 1, loc("loops.rr":13:6 to :24)>, #reussir.coverage_region<gap, 1, loc("loops.rr":13:36 to :38)>]>
   // CHECK: scf.for
   // CHECK: llvm.mlir.constant(1 : i32)
   // CHECK-NEXT: llvm.call_intrinsic "llvm.instrprof.increment"
