@@ -1,0 +1,46 @@
+// Each arm of a `match` gets a counter with the span of its arm body. When
+// the decision tree copies an arm into two regions, the two regions have the
+// same span. Then `llvm-cov` adds the counter values of regions with the same span.
+
+// RUN: %rrc %s --emit mlir --instrument-coverage -o %t.mlir
+// RUN: %reussir-opt %t.mlir --reussir-instrument-coverage --mlir-print-local-scope -o %t.cov.mlir
+// RUN: %FileCheck %s --check-prefix=SIZE < %t.cov.mlir
+// RUN: %FileCheck %s --check-prefix=BOTH < %t.cov.mlir
+
+pub enum Shape { Dot, Line(i64) }
+
+// SIZE: #reussir.coverage_map<name = "_RC4size", hash = {{[0-9]+}}, counters = 3,
+// SIZE-SAME: regions = [#reussir.coverage_region<code, 0, loc("{{[^"]*}}":[[#@LINE+7]]:5 to [[#@LINE+10]]:6)>,
+// SIZE-SAME: #reussir.coverage_region<code, 1, loc("{{[^"]*}}":[[#@LINE+7]]:23 to :24)>,
+// SIZE-SAME: #reussir.coverage_region<code, 2, loc("{{[^"]*}}":[[#@LINE+7]]:27 to :32)>,
+// SIZE-SAME: #reussir.coverage_region<gap, 1, loc("{{[^"]*}}":[[#@LINE+4]]:6 to [[#@LINE+5]]:23)>,
+// SIZE-SAME: #reussir.coverage_region<gap, 2, loc("{{[^"]*}}":[[#@LINE+4]]:24 to [[#@LINE+5]]:27)>,
+// SIZE-SAME: #reussir.coverage_region<gap, 2, loc("{{[^"]*}}":[[#@LINE+4]]:32 to [[#@LINE+5]]:6)>]>
+pub fn size(s: Shape) -> i64 {
+    match s {
+        Shape::Dot => 0,
+        Shape::Line(n) => n + 1
+    }
+}
+
+// Each region of `a` includes the arms in that branch. The arm `(_, false)`
+// is in the two regions of `a`.
+// BOTH: #reussir.coverage_map<name = "_RC4both", hash = {{[0-9]+}}, counters = 7,
+// BOTH-SAME: regions = [#reussir.coverage_region<code, 0, loc("{{[^"]*}}":[[#@LINE+12]]:5 to [[#@LINE+16]]:6)>,
+// BOTH-SAME: #reussir.coverage_region<code, 1, loc("{{[^"]*}}":[[#@LINE+12]]:25 to [[#@LINE+13]]:24)>,
+// BOTH-SAME: #reussir.coverage_region<code, 2, loc("{{[^"]*}}":[[#@LINE+12]]:23 to [[#@LINE+13]]:27)>,
+// BOTH-SAME: #reussir.coverage_region<gap, 1, loc("{{[^"]*}}":[[#@LINE+9]]:17 to [[#@LINE+10]]:25)>,
+// BOTH-SAME: #reussir.coverage_region<gap, 2, loc("{{[^"]*}}":[[#@LINE+11]]:27 to [[#@LINE+12]]:6)>,
+// BOTH-SAME: #reussir.coverage_region<code, 3, loc("{{[^"]*}}":[[#@LINE+8]]:25 to :26)>,
+// BOTH-SAME: #reussir.coverage_region<code, 4, loc("{{[^"]*}}":[[#@LINE+8]]:23 to :24)>,
+// BOTH-SAME: #reussir.coverage_region<gap, 4, loc("{{[^"]*}}":[[#@LINE+6]]:26 to [[#@LINE+7]]:23)>,
+// BOTH-SAME: #reussir.coverage_region<code, 5, loc("{{[^"]*}}":[[#@LINE+7]]:26 to :27)>,
+// BOTH-SAME: #reussir.coverage_region<code, 6, loc("{{[^"]*}}":[[#@LINE+5]]:23 to :24)>,
+// BOTH-SAME: #reussir.coverage_region<gap, 5, loc("{{[^"]*}}":[[#@LINE+4]]:24 to [[#@LINE+5]]:26)>]>
+pub fn both(a: bool, b: bool) -> i64 {
+    match (a, b) {
+        (true, true) => 1,
+        (_, false) => 2,
+        (false, true) => 3
+    }
+}
