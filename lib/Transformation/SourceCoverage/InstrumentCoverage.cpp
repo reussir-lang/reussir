@@ -126,6 +126,18 @@ public:
     regions.push_back({span, {{"counter", counter}}});
   }
 
+  /// Adds a branch region for the condition at `span`. `trueCounter` counts
+  /// the true results, and `falseCounter` counts the false results.
+  void addBranchRegion(uint32_t trueCounter, uint32_t falseCounter,
+                       mlir::FileLineColRange span) {
+    regions.push_back(
+        {span,
+         {{"true_counter", trueCounter}, {"false_counter", falseCounter}}});
+  }
+
+  /// Returns the source file of the function.
+  mlir::StringAttr getFile() const { return file; }
+
   /// Returns the precomputed span of `region` in `file`, or a null range. Ops
   /// with the span bounds of the parent op of `region` are excluded unless
   /// `withParentOps` is set.
@@ -315,11 +327,61 @@ void instrumentClosure(CoverageMap &map, ReussirClosureCreateOp op) {
   map.addRegion(op.getBody(), /*withParentOps=*/true);
 }
 
+/// Returns true when `outer` contains `inner`.
+bool contains(mlir::FileLineColRange outer, mlir::FileLineColRange inner) {
+  return outer.getFilename() == inner.getFilename() &&
+         std::pair(outer.getStartLine(), outer.getStartColumn()) <=
+             std::pair(inner.getStartLine(), inner.getStartColumn()) &&
+         std::pair(inner.getEndLine(), inner.getEndColumn()) <=
+             std::pair(outer.getEndLine(), outer.getEndColumn());
+}
+
+/// Returns the span of the condition of `op` in `file`, or a null range. The
+/// op that makes the condition must be strictly inside the span of `op`. If
+/// the condition is held in a variable, it has no span here.
+mlir::FileLineColRange conditionSpan(mlir::scf::IfOp op,
+                                     mlir::StringAttr file) {
+  mlir::FileLineColRange span = fileSpan(op.getLoc(), file);
+  mlir::Operation *condition = op.getCondition().getDefiningOp();
+  if (!span || !condition)
+    return {};
+  mlir::FileLineColRange result = fileSpan(condition->getLoc(), file);
+  if (!result || sameBounds(result, span) || !contains(span, result))
+    return {};
+  return result;
+}
+
+/// Gives a counter to each branch of `op`. When the condition has a span, a
+/// branch region counts it, and each branch gets a counter even when that
+/// branch has no code span of its own.
+void instrumentIf(CoverageMap &map, mlir::scf::IfOp op) {
+  mlir::FileLineColRange condition = conditionSpan(op, map.getFile());
+  if (!condition || op.getElseRegion().empty()) {
+    instrumentRegionBranch(map, op);
+    return;
+  }
+  auto addBranch = [&](mlir::Region &branch) {
+    mlir::FileLineColRange span = map.regionSpan(branch);
+    uint32_t counter = map.addCounter(
+        branch.front(), span ? mlir::Location(span) : op.getLoc());
+    if (span)
+      map.addCodeRegion(counter, span);
+    return counter;
+  };
+  uint32_t trueCounter = addBranch(op.getThenRegion());
+  uint32_t falseCounter = addBranch(op.getElseRegion());
+  map.addBranchRegion(trueCounter, falseCounter, condition);
+}
+
 /// Adds the counters of `op` to `map`. Add a case here for an op that needs
 /// different counters. A case returns `skip` to keep the walk out of the
 /// regions of the op.
 mlir::WalkResult instrumentOp(CoverageMap &map, mlir::Operation *op) {
   return llvm::TypeSwitch<mlir::Operation *, mlir::WalkResult>(op)
+      .Case<mlir::scf::IfOp>([&](auto ifOp) {
+        instrumentIf(map, ifOp);
+        return mlir::WalkResult::advance();
+      })
       .Case<mlir::RegionBranchOpInterface>([&](auto branch) {
         instrumentRegionBranch(map, branch);
         return mlir::WalkResult::advance();
