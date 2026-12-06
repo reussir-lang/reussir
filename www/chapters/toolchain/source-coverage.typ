@@ -1,0 +1,161 @@
+#import "/book.typ": book-page
+
+#show: book-page.with(title: "Source-Based Code Coverage")
+
+= Source-Based Code Coverage
+
+Source-based code coverage shows which parts of your `.rr` source files a
+program executes, and how many times. Reussir writes the coverage data in the
+LLVM format that clang (`-fprofile-instr-generate -fcoverage-mapping`) and
+rustc (`-C instrument-coverage`) also use. Thus you read the data with the
+LLVM tools `llvm-profdata` and `llvm-cov`.
+
+With `--fuzzer`, SanitizerCoverage guides `libFuzzer`. SanitizerCoverage does
+not show which source lines a corpus executes. Source-based code coverage
+shows these lines.
+
+== How It Works
+
+Source-based code coverage has these steps:
+
++ The compiler adds a counter at each function entry and at each branch.
++ The compiler writes a coverage mapping into the object file. The mapping
+  gives the source region of each counter.
++ At exit, the program writes its counters to a raw profile (a `.profraw`
+  file).
++ `llvm-profdata merge` merges the raw profiles into an indexed profile (a
+  `.profdata` file).
++ `llvm-cov` reads the indexed profile and the coverage mapping of the
+  executable. Then it writes the report.
+
+== Coverage with `rrc`
+
+Give `--instrument-coverage` to `rrc`. These commands compile a program,
+execute it, and write a summary:
+
+```sh
+rrc main.rr --emit executable --relocation-mode pic --instrument-coverage -o main
+LLVM_PROFILE_FILE=main.profraw ./main
+llvm-profdata merge -sparse main.profraw -o main.profdata
+llvm-cov report ./main -instr-profile=main.profdata -Xdemangler=llvm-cxxfilt
+```
+
+`LLVM_PROFILE_FILE` sets the path of the raw profile. If you do not set it,
+the program writes `default.profraw` in the current directory.
+
+The driver `rrc` links the profile runtime of the Rust toolchain,
+`profiler_builtins`, into the executable. The profile runtime writes the raw
+profile. Without this runtime, `rrc` stops with an error.
+
+Reussir symbols use the v0 symbol format of Rust. `-Xdemangler=llvm-cxxfilt`
+shows the function names in the report as Reussir paths.
+
+== Coverage with `rene`
+
+The command `rene build --instrument-coverage` compiles each package with
+`rrc --instrument-coverage`. The profile field `instrument_coverage = true` in
+`rene.ncl` has the same effect for that profile. With `--instrument-coverage`,
+`rene` puts the output files in `<build-dir>/<profile>/coverage/`. Thus it
+does not replace the usual output files of the same profile.
+
+== Coverage Report of a Fuzz Target
+
+The command `rene coverage` compiles a fuzz target with coverage, executes it
+on a corpus, and writes the report to `stdout`:
+
+```
+rene coverage [OPTIONS] <TARGET> [CORPUS]... -- [LLVM_COV_ARGS]...
+```
+
+The argument `TARGET` identifies a fuzz target: an executable target in the
+manifest with `fuzzer = true` in the target or profile. The argument `CORPUS`
+gives corpus directories or input files. The command does these steps:
+
++ It compiles the target as `rene build --instrument-coverage --bin <TARGET>`
+  does.
++ It executes the target one time on each corpus input (`-runs=0`). The
+  output of the target goes to `stderr`.
++ It merges the raw profiles with `llvm-profdata merge -sparse`.
++ It writes the report with `llvm-cov`.
+
+The options `--profile`, `--linker`, `-j`, `--manifest-path` and `--build-dir`
+have the same function as in `rene build`. The option `--llvm-cov` selects the
+`llvm-cov` command:
+
+/ `report`: A summary for each source file. This is the default.
+/ `show`: Each source line with its execution count.
+/ `export`: The coverage data as JSON.
+
+The arguments after `--` go to `llvm-cov`. For example:
+
+```sh
+rene coverage suite corpus
+rene coverage suite corpus --llvm-cov show -- -format=html -output-dir=coverage-html
+rene coverage suite corpus --llvm-cov export -- -format=lcov > suite.lcov
+```
+
+`rene coverage` writes the merged profile adjacent to the executable, as
+`<executable>.profdata` (for example `reussir-build/dev/coverage/suite.profdata`).
+You can give it to `llvm-cov` again with other options. Each execution removes
+the raw profiles from the previous execution. Thus the report shows only the
+corpus of the last execution.
+
+`rene` finds `llvm-profdata`, `llvm-cov` and `llvm-cxxfilt` on `PATH`. To use
+other tools, set `REUSSIR_LLVM_PROFDATA`, `REUSSIR_LLVM_COV` and
+`REUSSIR_LLVM_CXXFILT` to their paths. `rene` gives `llvm-cxxfilt` to
+`llvm-cov` as the demangler of the function names. If a tool is missing,
+`rene` stops before it compiles the target.
+
+== Read the Report
+
+`llvm-cov report` writes a table with one row for each source file and a
+`TOTAL` row. For regions, functions, lines and branches, the table gives the
+number, the number that did not execute (the `Missed` column), and the
+percentage that executed (the `Cover` column, or `Executed` for functions).
+
+`llvm-cov show` writes each source line with its execution count. In this
+part of a `show` report, the corpus executes `small_label` three times, and it
+does not execute `large_label`:
+
+```
+   11|      3|fn small_label(byte: u8) -> u64 {
+   12|      3|    (byte as u64) + 1
+   13|      3|}
+   14|       |
+   15|      0|fn large_label(byte: u8) -> u64 {
+   16|      0|    (byte as u64) * 2
+   17|      0|}
+```
+
+The first column is the line number. The second column is the execution
+count. A value of `0` shows a line that did not execute. An empty value shows
+a line with no code, for example an empty line or a comment.
+
+== Coverage Scope
+
+The `rrc` options `--sancov-include` and `--sancov-exclude` set the coverage
+scope. The scope applies to SanitizerCoverage and to source-based code
+coverage. A function that is not in the scope gets no counters, and the report
+does not show it. Each scope is a prefix of demangled paths: a package, a
+module or a function. With `--fuzzer`, `rrc` excludes the `test` package by
+default. An explicit `--sancov-include` replaces this default.
+
+In `rene.ncl`, give the scope to `rrc` with `extra_flags`:
+
+```
+profiles.fuzz = {
+  fuzzer = true,
+  extra_flags = ["--sancov-include", "my_package"],
+},
+```
+
+== Limits
+
+- A function with no source location gets no counters.
+- The counters make a coverage executable slower and larger than a usual
+  executable.
+- Use `llvm-profdata` and `llvm-cov` from the LLVM version that Reussir uses.
+  Tools from a different version cannot read the raw profile or the coverage
+  mapping.
+- If the fuzz target crashes on a corpus input, `rene coverage` stops before
+  it merges the profiles, and writes no report.
