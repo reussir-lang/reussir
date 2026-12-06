@@ -5,6 +5,8 @@
 
 namespace reussir {
 
+inline constexpr llvm::StringLiteral kCoverageMapAttr = "reussir.coverage.map";
+
 std::string coverageScopeKey(llvm::ArrayRef<llvm::StringRef> includes,
                              llvm::ArrayRef<llvm::StringRef> excludes);
 bool coverageEnabled(mlir::Operation *op);

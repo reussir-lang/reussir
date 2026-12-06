@@ -433,7 +433,10 @@ def ReussirInstrumentCoveragePass
     source span of each counter into the `reussir.coverage.map` attribute of
     the function. Run it on frontend IR, before inlining.
   }];
-  let dependentDialects = ["::mlir::LLVM::LLVMDialect"];
+  let dependentDialects = [
+    "::mlir::LLVM::LLVMDialect",
+    "::reussir::ReussirDialect"
+  ];
 }
 
 //===----------------------------------------------------------------------===//
@@ -456,7 +459,10 @@ def ReussirEmitCoverageMappingPass
                         /*default=*/"",
                         "The directory of relative file names (the default "
                         "is the current directory)">];
-  let dependentDialects = ["::mlir::LLVM::LLVMDialect"];
+  let dependentDialects = [
+    "::mlir::LLVM::LLVMDialect",
+    "::reussir::ReussirDialect"
+  ];
 }
 
 //===----------------------------------------------------------------------===//

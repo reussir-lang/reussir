@@ -29,7 +29,9 @@ def ReussirDialect : Dialect {
   let cppNamespace = "::reussir";
   let useDefaultTypePrinterParser = 0;
   let useDefaultAttributePrinterParser = 0;
-  // Checks where `#reussir.borrowed` may appear (`verifyRegionArgAttribute`).
+  // Checks `reussir.coverage.map` (`verifyOperationAttribute`) and where
+  // `#reussir.borrowed` may appear (`verifyRegionArgAttribute`).
+  let hasOperationAttrVerify = 1;
   let hasRegionArgAttrVerify = 1;
   let dependentDialects = [
       // arithmetic operations

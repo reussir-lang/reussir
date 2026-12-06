@@ -16,9 +16,9 @@
 // CHECK: section = "__LLVM_COV,__llvm_covmap"
 
 module attributes {llvm.target_triple = "arm64-apple-macosx14.0.0"} {
-  llvm.func @g() attributes {reussir.coverage.map = {
-      hash = 7 : i64, name = "g", counters = 1 : i32,
-      regions = [{counter = 0 : i32, span = loc("b.rr":1:1 to 2:2)}]}} {
+  llvm.func @g() attributes {reussir.coverage.map =
+      #reussir.coverage_map<name = "g", hash = 7, counters = 1, regions = [
+        #reussir.coverage_region<code, 0, loc("b.rr":1:1 to 2:2)>]>} {
     llvm.return
   }
   llvm.mlir.global appending @llvm.used() {section = "llvm.metadata"} : !llvm.array<1 x ptr> {
@@ -32,10 +32,10 @@ module attributes {llvm.target_triple = "arm64-apple-macosx14.0.0"} {
 // -----
 
 module {
-  // expected-error @+1 {{invalid 'reussir.coverage.map': a counter is not less than 'counters'}}
-  func.func @h() attributes {reussir.coverage.map = {
-      hash = 7 : i64, name = "h", counters = 1 : i32,
-      regions = [{counter = 1 : i32, span = loc("c.rr":1:1 to 2:2)}]}} {
+  // expected-error @+2 {{a counter is not less than 'counters'}}
+  func.func @h() attributes {reussir.coverage.map =
+      #reussir.coverage_map<name = "h", hash = 7, counters = 1, regions = [
+        #reussir.coverage_region<code, 1, loc("c.rr":1:1 to 2:2)>]>} {
     return
   }
 }
@@ -48,10 +48,10 @@ module {
 // CHECK: llvm.mlir.constant("\01\01\00\02\01\01\01\03\02\05\01\03\01\85\80\80\80\08")
 
 module {
-  func.func @gap() attributes {reussir.coverage.map = {
-      hash = 7 : i64, name = "gap", counters = 2 : i32,
-      regions = [{counter = 0 : i32, span = loc("d.rr":1:1 to 4:2)},
-                 {counter = 1 : i32, kind = "gap", span = loc("d.rr":2:3 to 3:5)}]}} {
+  func.func @gap() attributes {reussir.coverage.map =
+      #reussir.coverage_map<name = "gap", hash = 7, counters = 2, regions = [
+        #reussir.coverage_region<code, 0, loc("d.rr":1:1 to 4:2)>,
+        #reussir.coverage_region<gap, 1, loc("d.rr":2:3 to 3:5)>]>} {
     return
   }
 }
@@ -59,10 +59,24 @@ module {
 // -----
 
 module {
-  // expected-error @+1 {{invalid 'reussir.coverage.map': expected no 'kind', or the kind "gap"}}
-  func.func @skipped() attributes {reussir.coverage.map = {
-      hash = 7 : i64, name = "skipped", counters = 1 : i32,
-      regions = [{counter = 0 : i32, kind = "skipped", span = loc("e.rr":1:1 to 2:2)}]}} {
+  func.func @skipped() attributes {reussir.coverage.map =
+      #reussir.coverage_map<name = "skipped", hash = 7, counters = 1, regions = [
+        // expected-error @+3 {{expected ::reussir::CoverageRegionKind to be one of: code, gap}}
+        // expected-error @+2 {{failed to parse Reussir_CoverageRegion parameter 'kind'}}
+        // expected-error @+1 {{failed to parse Reussir_CoverageMap parameter 'regions'}}
+        #reussir.coverage_region<skipped, 0, loc("e.rr":1:1 to 2:2)>]>} {
+    return
+  }
+}
+
+// -----
+
+module {
+  func.func @inverted() attributes {reussir.coverage.map =
+      #reussir.coverage_map<name = "inverted", hash = 7, counters = 1, regions = [
+        // expected-error @+2 {{a region ends before it starts}}
+        // expected-error @+1 {{failed to parse Reussir_CoverageMap parameter 'regions'}}
+        #reussir.coverage_region<code, 0, loc("f.rr":3:1 to 2:1)>]>} {
     return
   }
 }
