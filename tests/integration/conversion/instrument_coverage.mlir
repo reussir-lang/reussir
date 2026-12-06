@@ -4,6 +4,7 @@
 // RUN:   | %FileCheck %s
 
 // CHECK-DAG: llvm.mlir.global private constant @__profn_choose("choose")
+// CHECK-DAG: llvm.mlir.global private constant @__profn_choose_moved("choose_moved")
 // CHECK-DAG: llvm.mlir.global private constant @__profn_count("count")
 // CHECK-DAG: llvm.mlir.global private constant @__profn_a.rr_helper("a.rr:helper")
 
@@ -35,6 +36,21 @@ module attributes {reussir.coverage.include = []} {
     } loc("a.rr":2:3 to 6:4)
     return %r : i64 loc("a.rr":2:3 to 6:4)
   } loc("a.rr":1:1 to 7:2)
+
+  // Identical structure at a different file and line keeps the same hash.
+  // CHECK-LABEL: func.func @choose_moved(
+  // CHECK-SAME: reussir.coverage.map = {counters = 3 : i32, hash = [[HASH]] : i64, name = "choose_moved",
+  // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("b.rr":101:1 to 107:2)}, {counter = 1 : i32, span = loc("b.rr":103:5 to :10)}, {counter = 2 : i32, span = loc("b.rr":105:5 to :10)}]}
+  func.func @choose_moved(%c: i1, %x: i64) -> i64 {
+    %r = scf.if %c -> (i64) {
+      %a = arith.addi %x, %x : i64 loc("b.rr":103:5 to 103:10)
+      scf.yield %a : i64 loc("b.rr":103:5 to 103:10)
+    } else {
+      %m = arith.muli %x, %x : i64 loc("b.rr":105:5 to 105:10)
+      scf.yield %m : i64 loc("b.rr":105:5 to 105:10)
+    } loc("b.rr":102:3 to 106:4)
+    return %r : i64 loc("b.rr":102:3 to 106:4)
+  } loc("b.rr":101:1 to 107:2)
 
   // CHECK-LABEL: func.func @count(
   // CHECK-SAME: regions = [{counter = 0 : i32, span = loc("a.rr":8:1 to 14:2)}, {counter = 1 : i32, span = loc("a.rr":10:9 to :14)}, {counter = 2 : i32, span = loc("a.rr":11:5 to :15)}]}
