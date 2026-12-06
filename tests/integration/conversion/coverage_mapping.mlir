@@ -31,13 +31,11 @@
 // OBJ-DAG: Name: __llvm_covmap
 
 module attributes {llvm.target_triple = "x86_64-unknown-linux-gnu"} {
-  func.func @f(%x: i64) -> i64 attributes {reussir.coverage.map = {
-      hash = 1234 : i64, name = "f", counters = 3 : i32,
-      regions = [
-        {counter = 0 : i32, span = loc("a.rr":1:1 to 9:2)},
-        {counter = 1 : i32, span = loc("a.rr":3:5 to 5:6)},
-        {true_counter = 1 : i32, false_counter = 2 : i32,
-         span = loc("a.rr":2:8 to 2:13)}]}} {
+  func.func @f(%x: i64) -> i64 attributes {reussir.coverage.map =
+      #reussir.coverage_map<name = "f", hash = 1234, counters = 3, regions = [
+        #reussir.coverage_region<code, 0, loc("a.rr":1:1 to 9:2)>,
+        #reussir.coverage_region<code, 1, loc("a.rr":3:5 to 5:6)>,
+        #reussir.coverage_branch<1, 2, loc("a.rr":2:8 to 2:13)>]>} {
     return %x : i64
   }
 }

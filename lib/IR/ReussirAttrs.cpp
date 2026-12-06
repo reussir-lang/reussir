@@ -26,6 +26,59 @@
 
 namespace reussir {
 
+namespace {
+mlir::LogicalResult
+verifyCoverageSpan(llvm::function_ref<mlir::InFlightDiagnostic()> emitError,
+                   mlir::FileLineColRange span) {
+  if (!span)
+    return emitError() << "expected a source span";
+  if (std::pair(span.getStartLine(), span.getStartColumn()) >
+      std::pair(span.getEndLine(), span.getEndColumn()))
+    return emitError() << "a region ends before it starts";
+  return mlir::success();
+}
+} // namespace
+
+mlir::LogicalResult CoverageRegionAttr::verify(
+    llvm::function_ref<mlir::InFlightDiagnostic()> emitError,
+    CoverageRegionKind /*kind*/, uint32_t /*counter*/,
+    mlir::FileLineColRange span) {
+  return verifyCoverageSpan(emitError, span);
+}
+
+mlir::LogicalResult CoverageBranchAttr::verify(
+    llvm::function_ref<mlir::InFlightDiagnostic()> emitError,
+    uint32_t /*trueCounter*/, uint32_t /*falseCounter*/,
+    mlir::FileLineColRange span) {
+  return verifyCoverageSpan(emitError, span);
+}
+
+mlir::LogicalResult CoverageMapAttr::verify(
+    llvm::function_ref<mlir::InFlightDiagnostic()> emitError,
+    mlir::StringAttr name, uint64_t /*hash*/, uint32_t counters,
+    mlir::ArrayAttr regions) {
+  if (!name)
+    return emitError() << "expected a function PGO name";
+  if (!regions)
+    return emitError() << "expected a regions array";
+  for (mlir::Attribute element : regions) {
+    if (auto region = llvm::dyn_cast<CoverageRegionAttr>(element)) {
+      if (region.getCounter() >= counters)
+        return emitError() << "a counter is not less than 'counters'";
+      continue;
+    }
+    if (auto branch = llvm::dyn_cast<CoverageBranchAttr>(element)) {
+      if (branch.getTrueCounter() >= counters ||
+          branch.getFalseCounter() >= counters)
+        return emitError() << "a counter is not less than 'counters'";
+      continue;
+    }
+    return emitError() << "expected '#reussir.coverage_region' or "
+                          "'#reussir.coverage_branch'";
+  }
+  return mlir::success();
+}
+
 //===----------------------------------------------------------------------===//
 // ReussirDialect Attributes Registration
 //===----------------------------------------------------------------------===//
