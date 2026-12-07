@@ -7,7 +7,7 @@ fn tensor(t: Ty<'_>) -> Result<Option<(Ty<'_>, &[u64])>, String> {
     match t.kind() {
         TyKind::Tensor { elem, dims } if dims.is_empty() && elem.is_open() => Ok(None),
         TyKind::Tensor { elem, dims } => {
-            if let Some(reason) = crate::semi::ty_eval::tensor_element_rejection(*elem) {
+            if let Some(reason) = crate::semi::ty_eval::kernel_type_rejection(t) {
                 return Err(reason.into());
             }
             Ok(Some((*elem, dims)))
@@ -27,6 +27,9 @@ fn shape(a: &[u64], b: &[u64]) -> bool {
 }
 fn numeric(t: Ty<'_>) -> bool {
     t.is_open() || matches!(t.kind(), TyKind::Int(_) | TyKind::Fp(_))
+}
+fn signed_numeric(t: Ty<'_>) -> bool {
+    t.is_open() || matches!(t.kind(), TyKind::Int(IntTy::Signed(_)) | TyKind::Fp(_))
 }
 fn scalar(t: Ty<'_>) -> Option<Ty<'_>> {
     match t.kind() {
@@ -112,7 +115,13 @@ pub fn operation(op: TensorFn, result: Ty<'_>, args: &[Ty<'_>]) -> Result<(), St
             let left = tensor(args[0])?;
             let right = tensor(args[1])?;
             if let (Some((le, ld)), Some((re, rd)), Some((oe, od))) = (left, right, output) {
-                if !numeric(le) || !same(le, re) || !same(le, oe) {
+                if !numeric(le)
+                    || !numeric(re)
+                    || !numeric(oe)
+                    || !same(le, re)
+                    || !same(le, oe)
+                    || !same(re, oe)
+                {
                     return Err("dot requires matching numeric element types".into());
                 }
                 if !(1..=2).contains(&ld.len()) || !(1..=2).contains(&rd.len()) {
@@ -165,29 +174,34 @@ pub fn operation(op: TensorFn, result: Ty<'_>, args: &[Ty<'_>]) -> Result<(), St
                     return Err("elementwise tensor result must preserve the operand shape".into());
                 }
                 if op.is_comparison() {
-                    if !matches!(oe.kind(), TyKind::Bool) {
+                    if !oe.is_open() && !matches!(oe.kind(), TyKind::Bool) {
                         return Err("tensor comparison result must have bool elements".into());
                     }
                 } else if !same(ie, oe) {
                     return Err("elementwise tensor result must preserve the element type".into());
                 }
+                if op == Abs && (!signed_numeric(ie) || !signed_numeric(oe)) {
+                    return Err("abs requires signed integer or floating-point elements".into());
+                }
                 // StableHLO permits boolean add/multiply/min/max and comparisons.
                 if !matches!(
                     op,
                     Add | Mul | Min | Max | Select | Eq | Ne | Lt | Le | Gt | Ge
-                ) && !numeric(ie)
+                ) && (!numeric(ie) || !numeric(oe))
                 {
                     return Err(format!("{} requires numeric elements", op.as_str()));
                 }
-                if op == Select {
-                    if let Some((pe, pd)) = tensor(args[0])? {
-                        if !matches!(pe.kind(), TyKind::Bool) || (!pd.is_empty() && pd != id) {
-                            return Err(
-                                "select predicate must be a scalar or same-shape Tensor<bool>"
-                                    .into(),
-                            );
-                        }
-                    }
+                if op == Select
+                    && !matches!(args[0].kind(), TyKind::Bool)
+                    && let Some((pe, pd)) = tensor(args[0]).map_err(
+                        |_| "select predicate must be a scalar or same-shape Tensor<bool>",
+                    )?
+                    && ((!pe.is_open() && !matches!(pe.kind(), TyKind::Bool))
+                        || (!pd.is_empty() && pd != id))
+                {
+                    return Err(
+                        "select predicate must be a scalar or same-shape Tensor<bool>".into(),
+                    );
                 }
             }
         }
@@ -326,6 +340,14 @@ mod tests {
                 "predicate",
             ),
             (
+                "#[kernel] pub fn bad(x:Tensor<[u32;2]>)->Tensor<[u32;2]> { core::intrinsic::tensor::abs(x) }",
+                "signed integer or floating-point",
+            ),
+            (
+                "#[kernel] fn helper<T>(x:Tensor<T>)->Tensor<T> { core::intrinsic::tensor::abs(x) } #[kernel] pub fn bad(x:Tensor<[u8;2]>)->Tensor<[u8;2]> { helper(x) }",
+                "signed integer or floating-point",
+            ),
+            (
                 "#[kernel] fn helper<T>(x:Tensor<T>)->Tensor<T> { core::intrinsic::tensor::div(x,x) } #[kernel] pub fn bad(x:Tensor<[bool;2]>)->Tensor<[bool;2]> { helper(x) }",
                 "numeric",
             ),
@@ -368,6 +390,23 @@ mod tests {
             assert!(operation(TensorFn::Add, a, &[a, b]).is_err());
             assert!(operation(TensorFn::Neg, a, &[]).is_err());
             assert!(operation(TensorFn::Fill, result, &[a]).is_err());
+            let b_ty = tcx.mk_bool();
+            let open = tcx.mk_generic(crate::semi::ty::GenericId(0));
+            let open_vec = tcx.mk_tensor(open, &[2]);
+            let f_vec = tcx.mk_tensor(f, &[2]);
+            let b_vec = tcx.mk_tensor(b_ty, &[2]);
+            let u_vec = tcx.mk_tensor(tcx.mk_int(IntTy::Unsigned(32)), &[2]);
+            assert!(operation(TensorFn::Abs, u_vec, &[u_vec]).is_err());
+            assert!(operation(TensorFn::Eq, open_vec, &[f_vec, f_vec]).is_ok());
+            assert!(operation(TensorFn::Select, f_vec, &[open_vec, f_vec, f_vec]).is_ok());
+            assert!(operation(TensorFn::Select, f_vec, &[b_ty, f_vec, f_vec]).is_ok());
+            assert!(operation(TensorFn::Select, f_vec, &[f, f_vec, f_vec]).is_err());
+            assert!(
+                operation(TensorFn::Dot, tcx.mk_tensor(b_ty, &[]), &[open_vec, b_vec]).is_err()
+            );
+            assert_eq!(TensorFn::Of.arity(), 1);
+            assert_eq!(TensorFn::Materialize.arity(), 1);
+            assert_eq!(TensorFn::AsyncDone.arity(), 1);
         });
     }
     #[test]

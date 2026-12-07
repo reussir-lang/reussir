@@ -182,3 +182,34 @@ fn rejects_future_while_state() {
         "{error}"
     );
 }
+
+#[test]
+fn scalar_bool_compare_is_unsigned_and_tensor_cmp_is_rejected() {
+    let result =
+        lower(r#"#[kernel] pub fn cmp(a: bool, b: bool) -> (bool, bool) { (a < b, a == b) }"#);
+    if !enabled() {
+        assert!(result.unwrap_err().contains("the `openxla` feature"));
+        return;
+    }
+    let text = result.unwrap();
+    assert_eq!(text.matches("stablehlo.compare").count(), 2, "{text}");
+    assert_eq!(text.matches(", UNSIGNED").count(), 2, "{text}");
+    assert!(!text.contains(", SIGNED"), "{text}");
+    let context = testing::context();
+    in_arena(|tcx| {
+        let mir = "#[kernel] pub fn @bad(v0 (x): Tensor<[i32; 2]>) -> bool { (v0 : Tensor<[i32; 2]> == v0 : Tensor<[i32; 2]>) : bool }";
+        let parsed = reussir_core::full::mir::build::parse_program(tcx, mir).unwrap();
+        let err = lower_program(
+            &context,
+            tcx,
+            &parsed.program,
+            None,
+            None,
+            LinkagePolicy::Jit,
+            &[],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("scalar operands"), "{err}");
+    });
+}
