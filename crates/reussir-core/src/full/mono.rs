@@ -615,7 +615,15 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
         if !func.is_kernel {
             driver.reject_kernel_escape(return_ty, func.span, "a host function result");
         }
+        let reports_before = driver.reports.len();
         let body = func.body.as_ref().map(|b| driver.lower_ref(b, &subst));
+        if func.is_kernel
+            && driver.reports.len() == reports_before
+            && let Some(body) = body
+            && let Err(reason) = crate::async_check::check_kernel_futures(&params, body, false)
+        {
+            driver.error(func.span, reason);
+        }
 
         let symbol = driver.instance_symbol(inst);
 

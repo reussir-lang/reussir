@@ -142,3 +142,27 @@ fn public_nongeneric_future_entry_is_still_rejected() {
         "{error}"
     );
 }
+
+#[test]
+fn enforces_linear_same_region_future_consumption() {
+    if enabled() {
+        let ok = "import core::intrinsic::tensor as t;\n#[kernel] pub fn f(c: bool, k: i32, x: Tensor<f32>) -> Tensor<f32> { let ((f, v), f3) = ((async { t::collective_permute(x, ((0, 0),)) }, x), async { t::collective_permute(x, ((0, 0),)) }); let f2 = f; let a = if c { let g = async { t::collective_permute(v, ((0, 0),)) }; t::async_done(g) } else { match k { 0 => { let h = async { t::collective_permute(v, ((0, 0),)) }; t::async_done(h) }, _ => v } }; t::async_done(f2) + t::async_done(f3) + a }";
+        lower(ok).unwrap();
+        in_arena(|tcx| {
+            let (c, l) = (testing::context(), LinkagePolicy::Jit);
+            let sig = "#[kernel] fn @bad(v0 (c): bool, v1 (f): Future<Tensor<f32>>, v2 (x): Tensor<f32>) -> Tensor<f32>";
+            let ad = "tensor#async_done(v1 : Future<Tensor<f32>>) : Tensor<f32>";
+            for (body, w) in [
+                ("v2 : $T", "dropped"),
+                ("($D + $D) : $T", "once"),
+                ("if v0 : bool then { $D } else { v2 : $T } : $T", "region"),
+            ] {
+                let b = body.replace("$D", ad).replace("$T", "Tensor<f32>");
+                let s = format!("{sig} {{ {b} }}");
+                let p = reussir_core::full::mir::build::parse_program(tcx, &s).unwrap();
+                let e = lower_program(&c, tcx, &p.program, None, None, l, &[]).unwrap_err();
+                assert!(e.to_string().contains(w), "{e}");
+            }
+        });
+    }
+}
