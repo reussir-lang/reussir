@@ -64,10 +64,18 @@ impl Output {
     }
 }
 
+pub(crate) fn slice_ptr<T>(slice: &[T]) -> *const T {
+    if slice.is_empty() {
+        std::ptr::null()
+    } else {
+        slice.as_ptr()
+    }
+}
+
 /// # Safety
 /// `data` is valid for `len` bytes and `output` is an [`Output::user_data`].
 unsafe extern "C" fn collect_bytes(data: *const u8, len: usize, output: *mut std::ffi::c_void) {
-    if len != 0 {
+    if len != 0 && !data.is_null() && !output.is_null() {
         let output = unsafe { &mut *output.cast::<Output>() };
         output
             .bytes
@@ -82,7 +90,7 @@ unsafe extern "C" fn collect_diagnostic(
     len: usize,
     output: *mut std::ffi::c_void,
 ) {
-    if len != 0 {
+    if len != 0 && !data.is_null() && !output.is_null() {
         let output = unsafe { &mut *output.cast::<Output>() };
         output
             .diagnostic
