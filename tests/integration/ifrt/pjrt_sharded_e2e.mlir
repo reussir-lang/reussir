@@ -3,7 +3,8 @@
 // RUN: %reussir-translate --mlir-to-llvmir %t.mlir | %opt -S -O2 -o %t.ll
 // RUN: %llc %t.ll -relocation-model=pic -filetype=obj -o %t.o
 // RUN: %cc %t.o %S/pjrt_sharded_e2e.c -o %t.exe %pjrt_runtime %extra_sys_libs
-// RUN: env XLA_FLAGS="--xla_force_host_platform_device_count=2" LD_LIBRARY_PATH="%pjrt_runtime_dir:$LD_LIBRARY_PATH" REUSSIR_CACHE_DIR="%t.cache" REUSSIR_CONFIG_DIR="%t.config" %t.exe
+// RUN: env XLA_FLAGS="--xla_force_host_platform_device_count=2" LD_LIBRARY_PATH="%pjrt_runtime_dir:$LD_LIBRARY_PATH" REUSSIR_CACHE_DIR="%t.cache" REUSSIR_CONFIG_DIR="%t.config" %t.exe 2>&1 | %FileCheck %s --implicit-check-not="GSPMD sharding propagation"
+// CHECK: Two-device reversal with device order [1, 0] passed
 
 #s = #ifrt.sharding_param<2 to [0] on 2>
 !I = !ifrt.array<tensor<8xf32>, #s, [1, 0]>
@@ -28,7 +29,8 @@ module {
     return
   }
   module @kernel attributes {sym_visibility = "private"} {
-    func.func @main(%x: tensor<8xf32> {mhlo.sharding = "{devices=[2]0,1}"}) -> (tensor<8xf32> {mhlo.sharding = "{devices=[2]0,1}"}) {
+    sdy.mesh @mesh = <["x"=2]>
+    func.func @main(%x: tensor<8xf32> {sdy.sharding = #sdy.sharding<@mesh, [{"x"}]>}) -> (tensor<8xf32> {sdy.sharding = #sdy.sharding<@mesh, [{"x"}]>}) {
       %out = stablehlo.reverse %x, dims = [0] : tensor<8xf32>
       return %out : tensor<8xf32>
     }
