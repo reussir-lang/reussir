@@ -97,6 +97,8 @@ fn optional_archives(manifest: &Path) -> Vec<(LinkMode, String)> {
 fn main() {
     let lib_dir = capi_lib_dir();
     let optional_manifest = lib_dir.join("reussir-backend-optional-archives.txt");
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=native_archive.rs");
     println!("cargo:rerun-if-changed={}", optional_manifest.display());
     let optional_archives = optional_archives(&optional_manifest);
     let mut archives: Vec<&str> = std::iter::once("ReussirCAPI")

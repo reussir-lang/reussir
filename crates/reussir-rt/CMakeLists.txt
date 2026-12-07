@@ -51,9 +51,12 @@ if(NOT rustc_libdir_result EQUAL 0)
 endif()
 set(REUSSIR_RUST_LIBDIR "${REUSSIR_RUST_LIBDIR}" PARENT_SCOPE)
 
+# Disable workspace ThinLTO here. Thus `libreussir_fuzzer` holds native object
+# files, not bitcode, as `rene` compiles the standalone runtime.
 add_custom_target(reussir-rt ALL
     COMMAND ${CMAKE_COMMAND} -E env
         CARGO_TARGET_DIR=${CMAKE_BINARY_DIR}/target-rt
+        CARGO_PROFILE_RELEASE_LTO=false
         RUSTFLAGS=-Awarnings
         ${REUSSIR_CARGO} build ${REUSSIR_CARGO_TARGET_ARGS} -p reussir-rt -p reussir-fuzzer --locked --profile ${CARGO_PROFILE} --quiet
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
