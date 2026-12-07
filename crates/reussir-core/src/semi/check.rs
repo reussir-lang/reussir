@@ -1765,31 +1765,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             self.error(span, "launch target must be a #[kernel] function");
             return self.poison(span);
         }
-        // The runtime reads constant arguments as 64-bit integers; whether a
-        // kernel needs one is only known when the backend refines it.
-        if let TyKind::Record { def: marker, .. } = placement.kind()
-            && let Some(config) = self.records.get(marker).and_then(|r| r.launch)
-        {
-            for position in config.constant_positions() {
-                let integer = proto.params.get(position as usize).is_some_and(|(_, ty)| {
-                    matches!(
-                        ty.kind(),
-                        TyKind::Int(
-                            crate::semi::ty::IntTy::Signed(64)
-                                | crate::semi::ty::IntTy::Unsigned(64)
-                        )
-                    )
-                });
-                if !integer {
-                    self.error(
-                        span,
-                        format!(
-                            "constant launch argument {position} must be an i64 or u64 kernel parameter"
-                        ),
-                    );
-                }
-            }
-        }
         if fc.args.len() != proto.params.len() {
             self.error(
                 span,
@@ -1804,13 +1779,39 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         self.record_use(fc.name.basename);
         let inst = self.instantiate(&proto.generics, &fc.ty_args, span);
         let mut args = Vec::new();
+        let mut expected_params = Vec::with_capacity(proto.params.len());
         for (arg, (_, param)) in fc.args.iter().zip(&proto.params) {
             let arg = self.infer_expr(arg);
             let expected = self.instantiate_ty(*param, &inst);
             if let Some(actual) = self.launch_argument_type(arg.ty, expected, span) {
                 self.expect(actual, expected, arg.span);
             }
+            expected_params.push(expected);
             args.push(arg);
+        }
+        // The runtime reads constant arguments as 64-bit integers.
+        // Monomorphization checks generic placements and open parameter types once ground.
+        if let TyKind::Record { def: marker, .. } = self.infer.resolve(placement).kind()
+            && let Some(config) = self.records.get(marker).and_then(|r| r.launch)
+        {
+            for pos in config.constant_positions() {
+                let ok = expected_params.get(pos as usize).is_some_and(|&ty| {
+                    matches!(
+                        self.infer.resolve(ty).kind(),
+                        TyKind::Int(IntTy::Signed(64) | IntTy::Unsigned(64))
+                            | TyKind::Generic(_)
+                            | TyKind::Assoc { .. }
+                            | TyKind::Hole(_)
+                            | TyKind::Bottom
+                    )
+                });
+                if !ok {
+                    let msg = format!(
+                        "constant launch argument {pos} must be an i64 or u64 kernel parameter"
+                    );
+                    self.error(span, msg);
+                }
+            }
         }
         let result = self.instantiate_ty(proto.return_ty, &inst);
         let result = self.infer.resolve(result);
