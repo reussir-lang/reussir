@@ -13,7 +13,10 @@
 ///
 //===----------------------------------------------------------------------===//
 
+#include "shardy/dialect/sdy/ir/dialect.h"
+#include "shardy/dialect/sdy/ir/utils.h"
 #include <llvm/ADT/DenseSet.h>
+#include <xla/hlo/ir/tile_assignment.h>
 #include <xla/layout_util.h>
 #include <xla/pjrt/layout_mode.h>
 #include <xla/pjrt/pjrt_executable.h>
@@ -64,6 +67,83 @@ mlir::StringAttr getIfrtHloSharding(mlir::Type type) {
   if (!hlo.ok())
     return {};
   return mlir::StringAttr::get(type.getContext(), hlo->ToString());
+}
+
+mlir::Attribute makeSdyMeshAttr(mlir::MLIRContext *ctx, int64_t numDevices) {
+  if (!ctx || numDevices <= 0)
+    return {};
+  ctx->getOrLoadDialect<mlir::sdy::SdyDialect>();
+  return mlir::sdy::MeshAttr::get(
+      ctx, {mlir::sdy::MeshAxisAttr::get(ctx, "d", numDevices)});
+}
+
+mlir::Attribute getIfrtSdySharding(mlir::Type type, llvm::StringRef meshName) {
+  namespace sdy = mlir::sdy;
+  auto array = mlir::dyn_cast_or_null<xla::ifrt::IfrtArrayType>(type);
+  auto sharding = array ? mlir::dyn_cast<xla::ifrt::IfrtShardingParamAttr>(
+                              array.getShardingAttr())
+                        : nullptr;
+  if (!sharding || meshName.empty())
+    return {};
+  auto hlo = xla::ifrt::support::ToHloSharding(sharding.getSharding());
+  int64_t numDevices = sharding.getSharding().NumDevices();
+  if (!hlo.ok() || numDevices <= 0 ||
+      static_cast<size_t>(numDevices) != array.getDevices().size())
+    return {};
+  auto *ctx = type.getContext();
+  auto mesh = mlir::cast<sdy::MeshAttr>(makeSdyMeshAttr(ctx, numDevices));
+  int64_t rank = array.getShape().getRank();
+  if (hlo->IsReplicated() || hlo->IsUnreduced()) {
+    auto base = sdy::TensorShardingAttr::getFullyClosed(ctx, rank, meshName);
+    if (!hlo->IsUnreduced() || numDevices == 1)
+      return base;
+    return sdy::TensorShardingAttr::get(ctx, meshName, base.getDimShardings(),
+                                        {}, {sdy::AxisRefAttr::get(ctx, "d")});
+  }
+  auto subDims = hlo->IsTiled() && hlo->tile_assignment().iota()
+                     ? xla::GetOrderedSubDimsFromIotaTileAssignment(
+                           *hlo->tile_assignment().iota())
+                     : std::nullopt;
+  if (!subDims)
+    return {};
+  llvm::SmallVector<sdy::AxisRefAttr> localAxes;
+  int64_t pre = 1;
+  for (const auto &s : *subDims) {
+    localAxes.push_back(pre == 1 && s.size == numDevices
+                            ? sdy::AxisRefAttr::get(ctx, "d")
+                            : sdy::AxisRefAttr::get(ctx, "d", pre, s.size));
+    pre *= s.size;
+  }
+  llvm::SmallVector<llvm::SmallVector<int64_t>> dimSubAxes(rank);
+  llvm::SmallVector<sdy::AxisRefAttr> unreduced;
+  auto subgroups = hlo->subgroup_types();
+  for (auto [idx, s] : llvm::enumerate(*subDims)) {
+    if (s.tile_dim_index < rank) {
+      auto &slots = dimSubAxes[s.tile_dim_index];
+      if (s.tile_sub_dim_index >= static_cast<int64_t>(slots.size()))
+        slots.resize(s.tile_sub_dim_index + 1, -1);
+      slots[s.tile_sub_dim_index] = static_cast<int64_t>(idx);
+    } else if (int64_t g = s.tile_dim_index - rank;
+               g >= 0 && g < static_cast<int64_t>(subgroups.size())) {
+      if (subgroups[g] == xla::OpSharding::UNREDUCED)
+        sdy::addAxisOrMerge(unreduced, localAxes[idx], mesh);
+      else if (subgroups[g] != xla::OpSharding::REPLICATED)
+        return {};
+    }
+  }
+  llvm::SmallVector<sdy::DimensionShardingAttr> dimShardings;
+  for (const auto &slots : dimSubAxes) {
+    llvm::SmallVector<sdy::AxisRefAttr> axes;
+    // Sub-dimensions are minor to major; Shardy uses major to minor.
+    for (int64_t idx : llvm::reverse(slots)) {
+      if (idx < 0)
+        return {};
+      sdy::addAxisOrMerge(axes, localAxes[idx], mesh);
+    }
+    dimShardings.push_back(sdy::DimensionShardingAttr::get(ctx, axes, true));
+  }
+  return sdy::TensorShardingAttr::get(ctx, meshName, dimShardings, {},
+                                      unreduced);
 }
 
 bool ifrtArrayRequiresGlobalExtents(mlir::Type type) {

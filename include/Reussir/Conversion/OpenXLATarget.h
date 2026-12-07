@@ -69,6 +69,9 @@ mlir::Type makeIfrtArrayType(mlir::RankedTensorType shape,
                              mlir::StringAttr layout);
 mlir::Attribute getIfrtDevicesAttr(mlir::Type type);
 mlir::StringAttr getIfrtHloSharding(mlir::Type type);
+mlir::Attribute makeSdyMeshAttr(mlir::MLIRContext *context, int64_t numDevices);
+mlir::Attribute getIfrtSdySharding(mlir::Type type,
+                                   llvm::StringRef meshName = "mesh");
 bool ifrtArrayRequiresGlobalExtents(mlir::Type type);
 bool isIfrtArrayType(mlir::Type type);
 bool isIfrtControlType(mlir::Type type);

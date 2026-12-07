@@ -20,6 +20,7 @@
 // forward declared.
 #include <mlir/Bytecode/BytecodeImplementation.h>
 #include <mlir/CAPI/IR.h>
+#include <mlir/CAPI/Support.h>
 #include <mlir/Dialect/Ptr/IR/PtrAttrs.h>
 #include <mlir/Dialect/Ptr/IR/PtrDialect.h>
 #include <mlir/Dialect/Ptr/IR/PtrTypes.h>
@@ -239,6 +240,24 @@ MlirAttribute reussirIfrtArrayGetHloSharding(MlirType type) {
   return {nullptr};
 #endif
 }
+
+#ifdef REUSSIR_ENABLE_OPENXLA
+MlirAttribute reussirSdyMeshAttrGet(MlirContext context, int64_t numDevices) {
+  return context.ptr ? wrap(makeSdyMeshAttr(unwrap(context), numDevices))
+                     : MlirAttribute{nullptr};
+}
+MlirAttribute reussirIfrtArrayGetSdySharding(MlirType type,
+                                             MlirStringRef meshName) {
+  return meshName.data && meshName.length
+             ? wrap(getIfrtSdySharding(unwrap(type), unwrap(meshName)))
+             : MlirAttribute{nullptr};
+}
+#else
+MlirAttribute reussirSdyMeshAttrGet(MlirContext, int64_t) { return {nullptr}; }
+MlirAttribute reussirIfrtArrayGetSdySharding(MlirType, MlirStringRef) {
+  return {nullptr};
+}
+#endif
 
 MlirType reussirArrayTypeGetWithTarget(intptr_t nDims, int64_t const *shape,
                                        MlirType elementType,

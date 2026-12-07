@@ -1,12 +1,17 @@
 #include "Reussir-c/Types.h"
 #include "Reussir/IR/ReussirOps.h"
 #include "Reussir/IR/ReussirTypes.h"
+#include <format>
 #include <gtest/gtest.h>
 #include <mlir/AsmParser/AsmParser.h>
 #include <mlir/CAPI/IR.h>
 #include <mlir/IR/Verifier.h>
 
 import reussir.test;
+
+#ifdef REUSSIR_ENABLE_OPENXLA
+void registerIfrtDialectsAndPasses(mlir::DialectRegistry &registry);
+#endif
 
 namespace reussir {
 TEST_F(ReussirTest, StablehloAsyncTypesAreCheckedAndDistinct) {
@@ -78,6 +83,71 @@ TEST_F(ReussirTest, DeviceArrayIfrtViewsPreserveMetadata) {
 
 #else
   EXPECT_EQ(view.ptr, nullptr);
+#endif
+}
+
+TEST_F(ReussirTest, IfrtShardyMeshAndShardingConversion) {
+  auto ctx = wrap(context.get());
+  MlirStringRef name{"mesh", 4};
+  EXPECT_EQ(reussirSdyMeshAttrGet({nullptr}, 2).ptr, nullptr);
+  EXPECT_EQ(reussirSdyMeshAttrGet(ctx, 0).ptr, nullptr);
+  EXPECT_EQ(reussirIfrtArrayGetSdySharding({nullptr}, name).ptr, nullptr);
+#ifdef REUSSIR_ENABLE_OPENXLA
+  mlir::DialectRegistry reg;
+  registerIfrtDialectsAndPasses(reg);
+  context->appendDialectRegistry(reg);
+  context->loadAllAvailableDialects();
+  auto str = [](mlir::Attribute a) {
+    std::string s;
+    llvm::raw_string_ostream(s) << a;
+    return s;
+  };
+  auto mesh = reussirSdyMeshAttrGet(ctx, 4);
+  ASSERT_NE(mesh.ptr, nullptr);
+  EXPECT_EQ(str(unwrap(mesh)), R"(#sdy.mesh<["d"=4]>)");
+  auto u = mlir::parseType(
+      "!ifrt.array<tensor<4xf32>, #ifrt.sharding_unspecified, [0]>",
+      context.get());
+  EXPECT_EQ(reussirIfrtArrayGetSdySharding(wrap(u), name).ptr, nullptr);
+  EXPECT_EQ(reussirIfrtArrayGetSdySharding(wrap(u), {"", 0}).ptr, nullptr);
+  std::tuple<const char *, const char *, const char *, int> cases[] = {
+      {"8xf32", "2 to [0] on 2", R"([{"d"}])", 2},
+      {"5xi32", "2 to [0] on 2", R"([{"d"}])", 2},
+      {"4x8xf32", "2x2 to [0,1] on 2x2", R"([{"d":(1)2}, {"d":(2)2}])", 4},
+      {"3x5xf32", "2x2 to [1,0] on 2x2", R"([{"d":(2)2}, {"d":(1)2}])", 4},
+      {"4x8xf32", "2x1 to [0,1] on 3x2", R"([{"d":(1)2}, {}])", 6},
+      {"4x8xf32", "1x1 to [0,1] on 2x2", R"([{}, {}])", 4},
+      {"8xf32", "4 to [1,0] on 2x2", R"([{"d":(2)2, "d":(1)2}])", 4},
+      {"4x8xf32", "1x1 to [0,1,2] on 2x2x2 unreduced [0,1]",
+       R"([{}, {}], unreduced={"d":(2)4})", 8},
+      {"f32", " to [0] on 2", "[]", 2},
+  };
+  mlir::Attribute uneven;
+  for (auto [shape, param, expect, devs] : cases) {
+    std::string spec = std::format(
+        "!ifrt.array<tensor<{}>, #ifrt.sharding_param<{}>, [0", shape, param);
+    for (int d = 1; d < devs; ++d)
+      spec += "," + std::to_string(d);
+    auto ty = wrap(mlir::parseType(spec + "]>", context.get()));
+    auto attr = reussirIfrtArrayGetSdySharding(ty, name);
+    ASSERT_NE(attr.ptr, nullptr) << spec;
+    EXPECT_EQ(str(unwrap(attr)),
+              std::format("#sdy.sharding<@mesh, {}>", expect));
+    if (std::string_view(shape) == "3x5xf32")
+      uneven = unwrap(attr);
+  }
+  auto mod = parse("module { func.func @f(%a: tensor<3x5xf32>) -> "
+                   "tensor<3x5xf32> { return %a : tensor<3x5xf32> } }");
+  mlir::OpBuilder b(mod->getBody(), mod->getBody()->begin());
+  mlir::OperationState st(b.getUnknownLoc(), "sdy.mesh");
+  st.addAttributes({b.getNamedAttr("sym_name", b.getStringAttr("mesh")),
+                    b.getNamedAttr("mesh", unwrap(mesh))});
+  b.create(st);
+  mod->lookupSymbol<mlir::func::FuncOp>("f").setArgAttr(0, "sdy.sharding",
+                                                        uneven);
+  EXPECT_TRUE(mlir::succeeded(mlir::verify(*mod)));
+#else
+  EXPECT_EQ(reussirSdyMeshAttrGet(ctx, 2).ptr, nullptr);
 #endif
 }
 

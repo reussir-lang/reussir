@@ -517,6 +517,11 @@ unsafe extern "C" {
     pub fn reussirArrayTypeGetIfrtType(array: MlirType) -> MlirType;
     pub fn reussirIfrtArrayGetDevices(array: MlirType) -> MlirAttribute;
     pub fn reussirIfrtArrayGetHloSharding(array: MlirType) -> MlirAttribute;
+    pub fn reussirSdyMeshAttrGet(context: MlirContext, num_devices: i64) -> MlirAttribute;
+    pub fn reussirIfrtArrayGetSdySharding(
+        array: MlirType,
+        mesh_name: MlirStringRef,
+    ) -> MlirAttribute;
     pub fn reussirIfrtArrayRequiresGlobalExtents(array: MlirType) -> bool;
     pub fn reussirArrayTypeGet(
         n_dims: isize,
