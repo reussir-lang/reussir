@@ -542,6 +542,84 @@ TEST_F(ReussirTest, IfrtJitCompileOptionsAreOptionalDefaults) {
       (*single.getOps<ReussirPJRTJitCallOp>().begin()).getCompileOptions());
 }
 
+TEST_F(ReussirTest, IfrtJitCompileOptionsEnableShardyWhenMeshPresent) {
+  mlir::DialectRegistry registry;
+  registerIfrtDialectsAndPasses(registry);
+  context->appendDialectRegistry(registry);
+  context->loadAllAvailableDialects();
+  auto module = parse(R"mlir(
+    #s = #ifrt.sharding_param<2 to [0] on 2>
+    #r = #ifrt.sharding_param<1 to [0] on 2>
+    !A = !ifrt.array<tensor<8xf32>, #s, [1, 0]>
+    !L = !ifrt.array<tensor<8xf32>, #r, [1, 0]>
+    module {
+      func.func @plain(%x: !A) -> !A attributes {ifrt.function} {
+        %out, %done = ifrt.Call @plain_kernel::@main(%x) on devices [1, 0] : (!A) -> !A
+        return %out : !A
+      }
+      func.func @shardy(%x: !A) -> !A attributes {ifrt.function} {
+        %out, %done = ifrt.Call @shardy_kernel::@main(%x) on devices [1, 0] : (!A) -> !A
+        return %out : !A
+      }
+      func.func @plain_local(%x: !L) -> !L attributes {ifrt.function} {
+        %out, %done = ifrt.Call @plain_kernel::@main(%x) on devices [1, 0] {ifrt.local_view} : (!L) -> !L
+        return %out : !L
+      }
+      func.func @shardy_local(%x: !L) -> !L attributes {ifrt.function} {
+        %out, %done = ifrt.Call @shardy_kernel::@main(%x) on devices [1, 0] {ifrt.local_view} : (!L) -> !L
+        return %out : !L
+      }
+      module @plain_kernel attributes {sym_visibility = "private"} {
+        func.func @main(%arg: tensor<8xf32>) -> tensor<8xf32> {
+          return %arg : tensor<8xf32>
+        }
+      }
+      module @shardy_kernel attributes {sym_visibility = "private"} {
+        sdy.mesh @mesh = <["x"=2]>
+        func.func @main(%arg: tensor<8xf32> {sdy.sharding = #sdy.sharding<@mesh, [{"x"}]>})
+            -> (tensor<8xf32> {sdy.sharding = #sdy.sharding<@mesh, [{"x"}]>}) {
+          return %arg : tensor<8xf32>
+        }
+      }
+    }
+  )mlir");
+  ASSERT_TRUE(module);
+  ASSERT_TRUE(mlir::succeeded(packageKernels(*module)));
+  ASSERT_EQ(llvm::range_size(module->getOps<ReussirIFRTBytecodeOp>()), 2u);
+  auto callOf = [&](llvm::StringRef name) {
+    auto fn = module->lookupSymbol<mlir::func::FuncOp>(name);
+    return *fn.getOps<ReussirPJRTJitCallOp>().begin();
+  };
+  auto plain = callOf("plain");
+  auto shardy = callOf("shardy");
+  auto plainLocal = callOf("plain_local");
+  auto shardyLocal = callOf("shardy_local");
+  for (auto call : {plain, shardy, plainLocal, shardyLocal}) {
+    ASSERT_TRUE(call.getCompileOptions());
+    EXPECT_TRUE(mlir::succeeded(
+        verifyPjrtCompileOptions(call, *call.getCompileOptions())));
+  }
+  EXPECT_NE(shardy.getCompileOptions(), plain.getCompileOptions());
+  EXPECT_EQ(shardyLocal.getCompileOptions(), plainLocal.getCompileOptions());
+  auto code =
+      module->lookupSymbol<ReussirIFRTBytecodeOp>(shardy.getCalleeAttr());
+  ASSERT_TRUE(code);
+  auto kernel = mlir::parseSourceString<mlir::ModuleOp>(code.getBytecode(),
+                                                        context.get());
+  ASSERT_TRUE(kernel);
+  EXPECT_TRUE(mlir::succeeded(mlir::verify(*kernel)));
+  EXPECT_TRUE(mlir::succeeded(verifyIfrtKernelModule(*kernel)));
+  bool hasMesh = false;
+  kernel->walk([&](mlir::Operation *op) {
+    hasMesh |= op->getName().getStringRef() == "sdy.mesh";
+  });
+  EXPECT_TRUE(hasMesh);
+  auto main = kernel->lookupSymbol<mlir::func::FuncOp>("main");
+  ASSERT_TRUE(main);
+  EXPECT_TRUE(main.getArgAttr(0, "sdy.sharding"));
+  EXPECT_TRUE(main.getResultAttr(0, "sdy.sharding"));
+}
+
 TEST_F(ReussirTest, IfrtJitFailureDoesNotPartiallyRewriteCalls) {
   mlir::DialectRegistry registry;
   registerIfrtDialectsAndPasses(registry);
