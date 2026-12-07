@@ -165,7 +165,10 @@ impl Buffer {
 
     /// Consume a live owned handle. No use of the handle may race with destruction.
     pub(super) unsafe fn deallocate(self) -> Result<()> {
-        let context = context::get()?;
+        // Do not destroy the buffer after exit teardown destroys the PJRT client.
+        let Some(context) = context::get_if_live()? else {
+            return Ok(());
+        };
         call!(
             context.api,
             PJRT_Buffer_Destroy {

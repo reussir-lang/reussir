@@ -6,6 +6,7 @@ use super::{
     artifact::Memory,
     cache_config::{self, Reussir},
     client::Client,
+    context,
     donation::DonationInputs,
     sys::*,
 };
@@ -15,7 +16,7 @@ use std::{
     path::Path,
     ptr::NonNull,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -105,10 +106,18 @@ impl Drop for Executable {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum BackendStep {
+    Compile,
+    Deserialize,
+}
+
 /// Shares client ownership with loaded executables; the plugin stays resident.
 pub(super) struct CompilationClient {
     pub api: Api,
     pub client: Client,
+    register_exit_hook: bool,
+    shutdown_hooks: [OnceLock<Result<()>>; 2],
 }
 
 // SAFETY: API table is immutable and resident; PJRT clients are thread-safe.
@@ -124,6 +133,25 @@ impl Drop for CompilationClient {
 }
 
 impl CompilationClient {
+    pub(super) fn new(api: Api, client: Client, register_exit_hook: bool) -> Self {
+        Self {
+            api,
+            client,
+            register_exit_hook,
+            shutdown_hooks: [OnceLock::new(), OnceLock::new()],
+        }
+    }
+
+    fn register_shutdown(&self, step: BackendStep) -> Result<()> {
+        self.shutdown_hooks[step as usize]
+            .get_or_init(|| {
+                self.register_exit_hook
+                    .then(context::register_shutdown)
+                    .unwrap_or(Ok(()))
+            })
+            .clone()
+    }
+
     fn compile(
         self: &Arc<Self>,
         code: &[u8],
@@ -146,21 +174,26 @@ impl CompilationClient {
                 compile_options: options.as_ptr().cast(),
                 compile_options_size: options.len(),
             }
-        )?;
-        self.loaded(compiled.executable, plan)
+        );
+        self.loaded(compiled.map(|c| c.executable), plan, BackendStep::Compile)
     }
 
     fn loaded(
         self: &Arc<Self>,
-        native: *mut PJRT_LoadedExecutable,
+        native: Result<*mut PJRT_LoadedExecutable>,
         plan: LaunchPlan,
+        step: BackendStep,
     ) -> Result<Arc<Executable>> {
-        Ok(Arc::new(Executable {
-            native: non_null(native, "loaded executable")?,
+        // Register on failure too, because the plugin can initialize globals first.
+        let hook = self.register_shutdown(step);
+        let executable = Arc::new(Executable {
+            native: non_null(native?, "loaded executable")?,
             owner: self.clone(),
             estimated_bytes: AtomicU64::new(128),
             plan,
-        }))
+        });
+        hook?;
+        Ok(executable)
     }
 
     pub(super) fn deserialize(
@@ -175,8 +208,12 @@ impl CompilationClient {
                 serialized_executable: bytes.as_ptr().cast(),
                 serialized_executable_size: bytes.len(),
             }
-        )?;
-        self.loaded(loaded.loaded_executable, plan)
+        );
+        self.loaded(
+            loaded.map(|l| l.loaded_executable),
+            plan,
+            BackendStep::Deserialize,
+        )
     }
 
     /// Backend compatibility is part of the key, not a cache/config version.

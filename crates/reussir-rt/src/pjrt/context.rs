@@ -1,7 +1,7 @@
 use std::{
     ffi::OsStr,
     mem,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, RwLock},
 };
 
 use super::{
@@ -20,49 +20,52 @@ pub(super) struct Context {
     pub(super) executables: CompilationCache,
 }
 
-// SAFETY: PjRtClient is thread-safe; the API table and device handles are
-// immutable after setup and owned by the resident plugin/client. The singleton
-// never destroys the client while generated code may still hold an array or
-// executable. The compilation cache synchronizes access to its entries.
+// SAFETY: PjRtClient is thread-safe. The API table and device handles stay
+// valid while Context lives. CompilationCache synchronizes access to its
+// entries.
 unsafe impl Send for Context {}
 unsafe impl Sync for Context {}
 
-static CONTEXT: OnceLock<Result<Context>> = OnceLock::new();
+static CONTEXT: OnceLock<Result<RwLock<Option<Arc<Context>>>>> = OnceLock::new();
 
-extern "C" fn close_cache() {
-    if let Some(Ok(context)) = CONTEXT.get() {
+extern "C" fn close_context() {
+    if let Some(context) = CONTEXT
+        .get()
+        .and_then(|slot| slot.as_ref().ok())
+        .and_then(|slot| slot.write().unwrap_or_else(|e| e.into_inner()).take())
+    {
         // C/C++ hosts may have already run this thread's TLS destructors.
-        // Native executable destruction may still need fresh plugin TLS.
+        // Drop Context on a new thread for fresh TLS and to join plugin workers.
         if let Ok(worker) = std::thread::Builder::new()
             .name("reussir-pjrt-shutdown".into())
-            .spawn(move || context.executables.shutdown())
+            .spawn(move || {
+                context.executables.shutdown();
+                drop(context);
+            })
         {
             let _ = worker.join();
         }
     }
 }
 
-// CPU plugins create lazy JIT listeners during their first compilation and
-// register those C++ destructors then, after the hook registered with the
-// client. Exit hooks run in reverse order, so register `close_cache` again
-// after compilation to stop the cache before those listeners are destroyed.
-pub(super) fn register_compiled_shutdown() -> Result<()> {
-    static REGISTERED: OnceLock<Result<()>> = OnceLock::new();
-    REGISTERED
-        .get_or_init(|| {
-            if unsafe { libc::atexit(close_cache) } == 0 {
-                Ok(())
-            } else {
-                Err(Error::local(
-                    "could not register compiled PJRT cache shutdown",
-                ))
-            }
-        })
-        .clone()
+// CPU plugins build lazy JIT listeners on first compile or load and register
+// their C++ destructors then. Exit hooks run in reverse order, so register
+// close_context again after each step completes.
+pub(super) fn register_shutdown() -> Result<()> {
+    if unsafe { libc::atexit(close_context) } == 0 {
+        Ok(())
+    } else {
+        Err(Error::local("could not register PJRT shutdown"))
+    }
 }
 
-pub(super) fn get() -> Result<&'static Context> {
-    CONTEXT
+pub(super) fn get() -> Result<Arc<Context>> {
+    get_if_live()?.ok_or_else(|| Error::local("PjRt runtime is shutting down"))
+}
+
+/// Return the live context, or `Ok(None)` after exit teardown starts.
+pub(super) fn get_if_live() -> Result<Option<Arc<Context>>> {
+    let slot = CONTEXT
         .get_or_init(|| {
             let path = std::env::var_os("REUSSIR_PJRT_PLUGIN").ok_or_else(|| {
                 Error::local("set REUSSIR_PJRT_PLUGIN to the runtime's PjRt plugin")
@@ -70,14 +73,13 @@ pub(super) fn get() -> Result<&'static Context> {
             // Plugin selection is runtime configuration, just like selecting a
             // native shared library through the platform loader's search path.
             let context = unsafe { Context::load(path) }?;
-            // The process-lifetime singleton is not dropped at exit.
-            if unsafe { libc::atexit(close_cache) } != 0 {
-                return Err(Error::local("could not register PJRT cache shutdown"));
-            }
-            Ok(context)
+            // Destroy cached executables and the client before plugin destructors run.
+            register_shutdown()?;
+            Ok(RwLock::new(Some(Arc::new(context))))
         })
         .as_ref()
-        .map_err(Clone::clone)
+        .map_err(Clone::clone)?;
+    Ok(slot.read().unwrap_or_else(|e| e.into_inner()).clone())
 }
 
 impl Context {
@@ -101,7 +103,7 @@ impl Context {
 
         call!(api, PJRT_Plugin_Initialize {})?;
         let client = Client::create(api)?;
-        let owner = Arc::new(CompilationClient { api, client });
+        let owner = Arc::new(CompilationClient::new(api, client, true));
         let namespace = owner.namespace(std::path::Path::new(path))?;
         let executables = CompilationCache::new(owner, namespace)?;
         let mut context = Self {
@@ -139,7 +141,7 @@ mod tests {
             .collect();
         let context = get().unwrap();
         for worker in workers {
-            assert!(std::ptr::eq(context, worker.join().unwrap()));
+            assert!(Arc::ptr_eq(&context, &worker.join().unwrap()));
         }
     }
 }

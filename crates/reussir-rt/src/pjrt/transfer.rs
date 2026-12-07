@@ -221,8 +221,9 @@ impl Shard {
         let total = Self::bytes(self.global.iter().copied(), element_bytes)?;
         let bytes = Self::bytes(self.dims.iter().map(|&dim| dim as usize), element_bytes)?;
         let mut actual = vec![0; self.dims.len()];
+        let context = context::get()?;
         unsafe {
-            buffer.dimensions(context::get()?.api, actual.as_mut_ptr(), actual.len())?;
+            buffer.dimensions(context.api, actual.as_mut_ptr(), actual.len())?;
         }
         if actual != self.dims {
             return Err(Error::local("array transfer shard shape mismatch"));
