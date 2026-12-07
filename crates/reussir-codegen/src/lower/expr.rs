@@ -91,6 +91,8 @@ mod bigint;
 ///   nearest already-materialized point. A dispatch arm pushes the narrowed case
 ///   reference at the switch's path, shadowing the enclosing entry there.
 struct Env<'c, 'b, 'tcx> {
+    /// Entry block of the enclosing isolated region (`func.func` or `reussir.closure.create`).
+    entry: &'b Block<'c>,
     vars: IndexMap<VarId, Value<'c, 'b>, rustc_hash::FxBuildHasher>,
     region: Option<Value<'c, 'b>>,
     /// Function execution context, preserved through nested control-flow scopes.
@@ -139,9 +141,11 @@ enum Anchor<'c, 'b, 'tcx> {
 }
 
 impl<'c, 'b, 'tcx> Env<'c, 'b, 'tcx> {
-    /// An empty environment carrying `region` as its enclosing region handle.
-    fn new(region: Option<Value<'c, 'b>>, is_kernel: bool) -> Self {
+    /// An empty environment carrying `entry` as its enclosing isolated entry block
+    /// and `region` as its enclosing region handle.
+    fn new(entry: &'b Block<'c>, region: Option<Value<'c, 'b>>, is_kernel: bool) -> Self {
         Self {
+            entry,
             vars: IndexMap::default(),
             region,
             is_kernel,
@@ -176,6 +180,7 @@ impl<'c, 'b, 'tcx> Env<'c, 'b, 'tcx> {
         let saved_arms = self.int_arms.clone();
         let saved_moved = self.moved_roots.clone();
         let deferred_mark = self.deferred.len();
+        let saved_entry = self.entry;
         let saved_region = self.region;
         let saved_kernel = self.is_kernel;
         // SAFETY: `'b: 's`, so viewing the stored `Value<'c, 'b>`s as
@@ -193,6 +198,7 @@ impl<'c, 'b, 'tcx> Env<'c, 'b, 'tcx> {
         self.int_arms = saved_arms;
         self.moved_roots = saved_moved;
         self.deferred.truncate(deferred_mark);
+        self.entry = saved_entry;
         self.region = saved_region;
         self.is_kernel = saved_kernel;
         r
@@ -470,7 +476,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             } else {
                 (None, 0)
             };
-            let mut env = Env::new(region_handle, func.is_kernel);
+            let mut env = Env::new(&block, region_handle, func.is_kernel);
             for (i, p) in func.params.iter().filter(|p| !is_unit(p.ty)).enumerate() {
                 let arg = block
                     .argument(param_base + i)
@@ -1288,7 +1294,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     let saved_file = self.cur_file.replace(function.file);
                     let saved_symbol = self.cur_symbol.replace(Some(function.symbol));
                     let result = (|| {
-                        let mut frame = Env::new(None, false);
+                        let mut frame = Env::new(env.entry, None, false);
                         for (parameter, argument) in function.params.iter().zip(arguments) {
                             self.bind_var_ty(parameter.var, parameter.ty);
                             match argument {
@@ -1870,7 +1876,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         let block_args: SmallVec<[(Type<'c>, Location<'c>); 8]> =
             arg_mlir.iter().map(|t| (*t, loc)).collect();
         let body_block = Block::new(&block_args);
-        let mut body_env = Env::new(None, false);
+        let mut body_env = Env::new(&body_block, None, false);
         for (i, &(var, ty)) in inputs.iter().enumerate() {
             let arg = body_block
                 .argument(i)
@@ -5117,6 +5123,30 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 .build()
                 .expect("valid device upload")
         };
+        // Place rank-zero transfer slots in the entry block so loops and tail
+        // recursion keep static stack frames.
+        let scalar_slot = |elem_ty: Ty<'tcx>, env: &Env<'c, 'b, 'tcx>| -> Result<Value<'c, 'b>> {
+            let memref_ty = MemRefType::new(self.tys.mlir_ty(elem_ty)?, &[], None, None);
+            let op = env.entry.insert_operation(
+                0,
+                memref::alloca(self.context, memref_ty, &[], &[], None, loc),
+            );
+            Ok(op.result(0).expect("scalar alloca result").into())
+        };
+        let upload_scalar = |value_expr: &'tcx Expr<'tcx>,
+                             elem: Ty<'tcx>,
+                             device_ty: Ty<'tcx>,
+                             env: &mut Env<'c, 'b, 'tcx>|
+         -> Result<Option<Value<'c, 'b>>> {
+            let value = self
+                .expr(block, env, value_expr)?
+                .ok_or_else(|| LoweringError("transfer operand is unit".into()))?;
+            let slot = scalar_slot(elem, env)?;
+            block.append_operation(memref::store(value, slot, &[], loc));
+            Ok(Some(
+                self.append(block, upload(slot, self.tys.mlir_ty(device_ty)?)),
+            ))
+        };
         if op == PjrtFn::Alloc {
             let TyKind::DevArray { elem, dims, .. } = *e.ty.kind() else {
                 return err("device allocation requires a DevArray result");
@@ -5127,6 +5157,9 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 .count();
             if args.len() != count + 1 || args[count].ty != elem {
                 return err("invalid device allocation extent or element types");
+            }
+            if dims.is_empty() {
+                return upload_scalar(&args[0], elem, e.ty, env);
             }
             let host_ty = self.tcx.mk_array(elem, dims);
             let host_expr = Expr { ty: host_ty, ..*e };
@@ -5153,12 +5186,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             return err("device transfer shape and scalar type must match");
         }
         if op == PjrtFn::Upload && scalar {
-            let host_expr = Expr { ty: host_ty, ..*e };
-            let host = self.array_splat(block, env, &host_expr, args)?;
-            let view = self.array_view_of(block, host, host_ty)?;
-            let result = self.append(block, upload(view, self.tys.mlir_ty(device_ty)?));
-            self.emit_dec(block, host, host_ty)?;
-            return Ok(Some(result));
+            return upload_scalar(base, elem, device_ty, env);
         }
         let array = self
             .expr(block, env, base)?
@@ -5167,6 +5195,15 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         let result = if op == PjrtFn::Upload {
             let view = self.array_view_of(block, array, host_ty)?;
             self.append(block, upload(view, self.tys.mlir_ty(device_ty)?))
+        } else if scalar {
+            let slot = scalar_slot(elem, env)?;
+            block.append_operation(
+                OperationBuilder::new("reussir.array.to_host", loc)
+                    .add_operands(&[array, slot])
+                    .build()
+                    .expect("valid device download"),
+            );
+            self.append(block, memref::load(slot, &[], loc))
         } else {
             let extents: Vec<_> = dims
                 .iter()
@@ -5193,13 +5230,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     .build()
                     .expect("valid device download"),
             );
-            if scalar {
-                let value = self.append(block, memref::load(view, &[], loc));
-                self.emit_dec(block, host, host_ty)?;
-                value
-            } else {
-                host
-            }
+            host
         };
         Ok(Some(result))
     }
