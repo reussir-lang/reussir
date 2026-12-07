@@ -165,9 +165,24 @@ ifrt.LoadedExecutable @kernel on devices [0] : (!I) -> !I
 func.func @adopt_in_region(%input: !I, %cond: i1) attributes {ifrt.function} {
   %out, %done = ifrt.CallLoadedExecutable @kernel(%input) : (!I) -> !I
   scf.if %cond {
-    // expected-error @+1 {{IFRT result must be adopted in its defining region}}
+    // expected-error @+1 {{IFRT result must be adopted in its defining block}}
     %result = reussir.array.from_ifrt %out : !I -> !R
   }
+  return
+}
+// -----
+#S = #ifrt.sharding_param<1 to [0] on 1>
+!I = !ifrt.array<tensor<8xf32>, #S, [0], memory_kind = "device", layout = "{0}">
+!R = !reussir.rc<!reussir.array<8 x f32, #reussir.target<devices = [0], sharding = #S, memory_kind = "device", layout = "{0}">>>
+ifrt.LoadedExecutable @kernel on devices [0] : (!I) -> !I
+func.func @adopt_in_other_block(%input: !I, %cond: i1) attributes {ifrt.function} {
+  %out, %done = ifrt.CallLoadedExecutable @kernel(%input) : (!I) -> !I
+  cf.cond_br %cond, ^adopt, ^exit
+^adopt:
+  // expected-error @+1 {{IFRT result must be adopted in its defining block}}
+  %result = reussir.array.from_ifrt %out : !I -> !R
+  cf.br ^exit
+^exit:
   return
 }
 // -----
