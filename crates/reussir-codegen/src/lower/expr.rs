@@ -521,7 +521,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 StringAttribute::new(self.context, "private").into(),
             ));
         }
-        if func.body.is_some_and(super::launch::contains_launch) {
+        if emit_body && func.body.is_some_and(super::launch::contains_launch) {
             attributes.push((
                 Identifier::new(self.context, "ifrt.function"),
                 Attribute::unit(self.context),
@@ -3054,10 +3054,19 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 ));
             }
             if config.constants != 0 {
-                let inputs: Vec<i32> = config
+                let inputs = config
                     .constant_positions()
-                    .map(|position| starts[position as usize])
-                    .collect();
+                    .map(|pos| {
+                        let i = pos as usize;
+                        let ok = args.get(i).is_some_and(|a| {
+                            matches!(a.ty.kind(), TyKind::DevArray { elem, dims, .. }
+                                if dims.is_empty() && matches!(elem.kind(), TyKind::Int(IntTy::Signed(64) | IntTy::Unsigned(64))))
+                        });
+                        starts.get(i).copied().filter(|_| ok).ok_or_else(|| {
+                            LoweringError("constant launch argument must be a rank-zero i64 or u64 DevArray".into())
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
                 attrs.push((
                     Identifier::new(self.context, "reussir.constant_inputs"),
                     DenseI32ArrayAttribute::new(self.context, &inputs).into(),

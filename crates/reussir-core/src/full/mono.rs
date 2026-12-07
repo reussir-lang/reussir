@@ -444,6 +444,7 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
             .map(|f| f.def)
             .collect(),
         lifted: lifted_methods(input, &by_def),
+        func_defs: by_def,
     };
 
     // Seed roots: every *local* non-generic function, then every trampoline
@@ -517,7 +518,7 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
         }
         driver.queue.pop_front()
     } {
-        let Some(func) = by_def.get(&inst.def) else {
+        let Some(&func) = driver.func_defs.get(&inst.def) else {
             // Neither a local definition nor an imported body/prototype: with
             // externs in play a silent skip would manufacture an undefined
             // symbol at link time, so report at the discovering call site. A
@@ -1264,6 +1265,8 @@ struct Driver<'a, 'tcx> {
     kernel_functions: FxHashSet<DefId>,
     /// The built-in integer methods that have atomic instances.
     lifted: FxHashSet<DefId>,
+    /// All local and imported elaborated functions for ground launch checks.
+    func_defs: FxHashMap<DefId, &'a Function<'tcx>>,
 }
 
 /// A built-in operator applied to its lowered operands.
@@ -2683,6 +2686,41 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         false
     }
 
+    /// Checks ground launch constant positions against kernel parameters.
+    fn check_launch_constants(
+        &mut self,
+        target: DefId,
+        ty_args: &'tcx [Ty<'tcx>],
+        result_ty: Ty<'tcx>,
+        span: Option<Span>,
+    ) {
+        if let TyKind::DevArray { placement, .. } = result_ty.kind()
+            && let TyKind::Record { def, .. } = placement.kind()
+            && let Some(cfg) = self.record_defs.get(def).and_then(|r| r.launch)
+            && cfg.constants != 0
+            && let Some(&callee) = self.func_defs.get(&target)
+        {
+            let mut sub = Subst::default();
+            for ((_, gid), &ty) in callee.generics.iter().zip(ty_args) {
+                sub.insert(*gid, ty);
+            }
+            for pos in cfg.constant_positions() {
+                let ok = callee.params.get(pos as usize).is_some_and(|(_, _, ty)| {
+                    matches!(
+                        self.ground.ty(*ty, &sub).kind(),
+                        TyKind::Int(IntTy::Signed(64) | IntTy::Unsigned(64))
+                    )
+                });
+                if !ok {
+                    let msg = format!(
+                        "constant launch argument {pos} must be an i64 or u64 kernel parameter"
+                    );
+                    self.error(span, msg);
+                }
+            }
+        }
+    }
+
     fn lower_expr(&mut self, e: &Expr<'tcx>, subst: &Subst<'tcx>) -> mir::Expr<'tcx> {
         let ty = self.ground.ty(e.ty, subst);
         if self.inside_kernel {
@@ -3073,6 +3111,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                 args,
             } => {
                 let ty_args = self.ground_args(ty_args, subst);
+                self.check_launch_constants(*target, ty_args, result_ty, span);
                 self.enqueue(*target, ty_args, false, span);
                 let callee = self.symbol_of(*target, ty_args);
                 M::Launch {
