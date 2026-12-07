@@ -4,6 +4,7 @@
 // RUN: %llc %t.ll -relocation-model=pic -filetype=obj -o %t.o
 // RUN: %cc %t.o %S/target_array_e2e.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
 // RUN: %t.exe
+// RUN: %not --crash %t.exe bad
 
 #device = #reussir.target<devices = [0]>
 !array = !reussir.array<? x 4 x f32, #device>

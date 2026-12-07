@@ -122,6 +122,11 @@ struct JitCall : mlir::ConvertOpToLLVMPattern<ReussirPJRTJitCallOp> {
       if (getIfrtArrayDevices(type) != op.getDevices())
         return op.emitOpError(
             "runtime arrays must use all call devices in call order");
+    for (auto input : op.getInputs())
+      if (!getIfrtArrayShape(input.getType()).hasStaticShape() &&
+          !input.getDefiningOp<ReussirArrayToIfrtOp>())
+        return op.emitOpError(
+            "dynamic runtime inputs must come from array.to_ifrt");
     for (auto output : op.getOutputs())
       if (!output.hasOneUse() ||
           !llvm::isa<ReussirArrayFromIfrtOp>(*output.getUsers().begin()))

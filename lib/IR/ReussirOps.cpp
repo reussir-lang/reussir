@@ -1614,8 +1614,8 @@ mlir::LogicalResult ReussirArrayFromIfrtOp::verify() {
   if (!isIfrtCall(producer) &&
       !llvm::isa_and_nonnull<ReussirPJRTJitCallOp>(producer))
     return emitOpError("requires an owned IFRT call result");
-  if (producer->getParentRegion() != getOperation()->getParentRegion())
-    return emitOpError("IFRT result must be adopted in its defining region");
+  if (producer->getBlock() != getOperation()->getBlock())
+    return emitOpError("IFRT result must be adopted in its defining block");
   if (!getSource().hasOneUse())
     return emitOpError("adopted IFRT result must have exactly one use");
   if (array.hasDynamicShape() && getExtents().empty() &&
