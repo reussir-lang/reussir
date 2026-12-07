@@ -1,4 +1,4 @@
-; REQUIRES: profile-runtime
+; REQUIRES: profile-runtime, reussir-fuzzer
 ; `rrc --instrument-coverage` links the profile runtime of the Rust toolchain
 ; into executables and fuzzer executables. The runtime writes the counters to
 ; a `.profraw` file at exit.
@@ -18,11 +18,20 @@
 
 @__profn___reussir_main = private constant [14 x i8] c"__reussir_main"
 @__profn_reussir_fuzz_init = private constant [17 x i8] c"reussir_fuzz_init"
+; Keep `reussir_fuzz_init` reachable from `__reussir_main`. Thus
+; `ld64 -dead_strip` keeps its zero counter in `%t.exe`.
+@run_fuzz = private global i1 false
 
 declare void @exit(i32)
 
 define void @__reussir_main() {
   call void @llvm.instrprof.increment(ptr @__profn___reussir_main, i64 1, i32 1, i32 0)
+  %cond = load volatile i1, ptr @run_fuzz
+  br i1 %cond, label %fuzz, label %done
+fuzz:
+  call void @reussir_fuzz_init()
+  br label %done
+done:
   ret void
 }
 

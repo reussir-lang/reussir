@@ -7,6 +7,7 @@ add_mlir_library(MLIRReussirSourceCoverage
 
   LINK_COMPONENTS
   Core
+  Coverage
   ProfileData
   Support
   TargetParser

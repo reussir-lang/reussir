@@ -499,15 +499,20 @@ fn add_profile_runtime(
         .ok_or_else(|| format!("cannot get the target libdir of `{rustc}`"))?;
     let (runtime, _) = find_rlib_in_libdirs(&[libdir], "profiler_builtins")
         .map_err(|e| format!("--instrument-coverage needs the Rust profile runtime: {e}"))?;
-    // The archive goes after the objects and the Rust libraries, so that each
-    // of them can use the runtime.
-    cmd.arg(format!("-Clink-arg={}", runtime.display()));
     // On Linux, the lowered code has no reference to the runtime. LLVM
     // expects the linker to get `-u __llvm_profile_runtime`. clang and rustc
     // also give this option.
     if triple.contains("-linux") {
         cmd.arg("-Clink-arg=-u")
             .arg("-Clink-arg=__llvm_profile_runtime");
+    }
+    // The archive goes after the objects and the Rust libraries, so that each
+    // of them can use the runtime.
+    cmd.arg(format!("-Clink-arg={}", runtime.display()));
+    // On Linux, `rustc` puts `-lc` before raw link arguments. Add `-lc` after
+    // the archive. Thus GNU BFD finds `atexit` in `libc_nonshared.a`.
+    if triple.contains("-linux") {
+        cmd.arg("-Clink-arg=-lc");
     }
     Ok(())
 }

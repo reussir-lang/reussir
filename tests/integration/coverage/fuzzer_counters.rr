@@ -4,9 +4,9 @@
 // RUN: %rrc %s --package-name fuzzcov --emit llvm-ir --fuzzer --instrument-coverage -o %t.ll
 // RUN: %FileCheck %s --implicit-check-not="call void @llvm.instrprof" < %t.ll
 
-// CHECK-DAG: @__profc__RNvC7fuzzcov4pick = private global [3 x i64] zeroinitializer, section "__llvm_prf_cnts"
-// CHECK-DAG: @__sancov_gen_{{[.0-9]*}} = private global [3 x i8] zeroinitializer, section "__sancov_cntrs"
-// CHECK-DAG: section "__sancov_pcs"
+// CHECK-DAG: @__profc__RNvC7fuzzcov4pick = private global [3 x i64] zeroinitializer, section "{{((__DATA,)?__llvm_prf_cnts|\.lprfc\$M)}}"
+// CHECK-DAG: @__sancov_gen_{{[.0-9]*}} = private global [3 x i8] zeroinitializer, section "{{((__DATA,)?__sancov_cntrs|\.SCOV\$CM)}}"
+// CHECK-DAG: section "{{((__DATA,)?__sancov_pcs|\.SCOVP\$M)}}"
 // CHECK-LABEL: define i64 @_RNvC7fuzzcov4pick(
 // CHECK-SAME: #[[ATTRS:[0-9]+]]
 // CHECK: load i8, ptr @__sancov_gen_{{[.0-9]*}},

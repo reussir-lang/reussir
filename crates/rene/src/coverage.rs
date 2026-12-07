@@ -218,15 +218,17 @@ mod tests {
     #[test]
     fn the_merge_reads_the_raw_profiles_of_the_run() {
         let profiles = Profiles::new(Path::new("/b/fuzz/coverage/list"));
+        let raw = Path::new("/b/fuzz/coverage").join("list.profraw");
+        let merged = Path::new("/b/fuzz/coverage").join("list.profdata");
         assert_eq!(
             argv(&merge_command(&tools(), &profiles)),
             [
-                "/llvm/llvm-profdata",
-                "merge",
-                "-sparse",
-                "/b/fuzz/coverage/list.profraw",
-                "-o",
-                "/b/fuzz/coverage/list.profdata",
+                std::ffi::OsStr::new("/llvm/llvm-profdata"),
+                std::ffi::OsStr::new("merge"),
+                std::ffi::OsStr::new("-sparse"),
+                raw.as_os_str(),
+                std::ffi::OsStr::new("-o"),
+                merged.as_os_str(),
             ]
         );
     }
@@ -234,6 +236,7 @@ mod tests {
     #[test]
     fn the_report_demangles_and_ends_with_the_extra_arguments() {
         let profiles = Profiles::new(Path::new("/b/fuzz/coverage/list"));
+        let merged = Path::new("/b/fuzz/coverage").join("list.profdata");
         for (llvm_cov, name) in [
             (LlvmCov::Report, "report"),
             (LlvmCov::Show, "show"),
@@ -249,14 +252,14 @@ mod tests {
             assert_eq!(
                 argv(&command),
                 [
-                    "/llvm/llvm-cov",
-                    name,
-                    "/b/fuzz/coverage/list",
-                    "-instr-profile",
-                    "/b/fuzz/coverage/list.profdata",
-                    "-Xdemangler",
-                    "/llvm/llvm-cxxfilt",
-                    "-format=lcov",
+                    std::ffi::OsStr::new("/llvm/llvm-cov"),
+                    std::ffi::OsStr::new(name),
+                    std::ffi::OsStr::new("/b/fuzz/coverage/list"),
+                    std::ffi::OsStr::new("-instr-profile"),
+                    merged.as_os_str(),
+                    std::ffi::OsStr::new("-Xdemangler"),
+                    std::ffi::OsStr::new("/llvm/llvm-cxxfilt"),
+                    std::ffi::OsStr::new("-format=lcov"),
                 ]
             );
         }
