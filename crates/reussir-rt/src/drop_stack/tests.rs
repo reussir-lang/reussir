@@ -1,11 +1,9 @@
 use super::*;
 
-// Miri does not obey native thread stack limits, and 1,000,000 interpreted
-// steps use more than an hour.
-#[cfg(not(miri))]
 const TEST_STACK_SIZE: usize = 64 * 1024;
-#[cfg(not(miri))]
-const DEEP_CHAIN_LENGTH: usize = 1_000_000;
+// 1,000,000 interpreted steps use more than an hour in Miri. 1,024 steps are
+// 16 times `RETAINED_BUFFER_CAPACITY` and complete in seconds.
+const DEEP_CHAIN_LENGTH: usize = if cfg!(miri) { 1_024 } else { 1_000_000 };
 
 struct Chain {
     remaining: usize,
@@ -19,7 +17,6 @@ unsafe extern "C" fn chain(object: *mut u8) {
 }
 
 #[test]
-#[cfg(not(miri))]
 fn deep_work_uses_a_bounded_native_stack() {
     std::thread::Builder::new()
         .stack_size(TEST_STACK_SIZE)
@@ -293,19 +290,15 @@ fn callback_symbols_are_exported() {
     }
 }
 
-#[cfg(not(miri))]
 unsafe extern "C" fn record_drop(object: *mut u8) {
     unsafe { join_or_run(object, record_walk) };
 }
-#[cfg(not(miri))]
 unsafe extern "C" fn record_walk(object: *mut u8) {
     unsafe { defer(object, host_drop) };
 }
-#[cfg(not(miri))]
 unsafe extern "C" fn host_drop(object: *mut u8) {
     unsafe { join_or_run_step(object.cast(), host_step) };
 }
-#[cfg(not(miri))]
 unsafe extern "C" fn host_step(object: *mut c_void) -> StepStatus {
     let chain = unsafe { &mut *object.cast::<Chain>() };
     if chain.remaining != 0 {
@@ -315,7 +308,6 @@ unsafe extern "C" fn host_step(object: *mut c_void) -> StepStatus {
     StepStatus::Complete
 }
 #[test]
-#[cfg(not(miri))]
 fn alternating_foreign_and_record_drops_remain_iterative() {
     std::thread::Builder::new()
         .stack_size(TEST_STACK_SIZE)
