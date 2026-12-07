@@ -3,20 +3,33 @@
 use super::{CodegenUnit, LoweringError, Result, err, kernel::KernelLowerer, ty::TypeCtx};
 use reussir_backend::dialect::ty::{ifrt_array, ifrt_devices, ifrt_hlo_sharding};
 use reussir_backend::melior::ir::attribute::{
-    ArrayAttribute, DictionaryAttribute, StringAttribute, TypeAttribute,
+    ArrayAttribute, AttributeLike, DictionaryAttribute, StringAttribute, TypeAttribute,
 };
 use reussir_backend::melior::ir::operation::OperationBuilder;
 use reussir_backend::melior::ir::r#type::FunctionType;
 use reussir_backend::melior::ir::{
-    Attribute, Block, BlockLike, Identifier, Operation, Region, RegionLike, Type,
+    Attribute, Block, BlockLike, Identifier, Location, Operation, Region, RegionLike, Type,
 };
 use reussir_backend::melior::{Context, dialect::func};
 use reussir_core::full::mir::{self, ExprKind};
 use reussir_core::semi::ty::{Ty, TyKind};
 use reussir_core::surface::Visibility;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-pub(super) fn name(expr: &mir::Expr<'_>) -> String {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct LaunchKey {
+    callee: mir::Symbol,
+    arg_attrs: usize,
+    res_attrs: usize,
+}
+
+/// Stores outlined launch module names for one codegen unit.
+#[derive(Default)]
+pub(super) struct OutlinedLaunches {
+    modules: FxHashMap<LaunchKey, String>,
+}
+
+fn name(expr: &mir::Expr<'_>) -> String {
     format!("_reussir_launch_{}", expr.id.0)
 }
 
@@ -54,7 +67,8 @@ pub(super) fn outline<'c, 'p, 'tcx>(
     kernel: &KernelLowerer<'c, 'p, 'tcx>,
     tys: &TypeCtx<'c, 'p, 'tcx>,
     expr: &mir::Expr<'tcx>,
-) -> Result<Operation<'c>> {
+    outlined: &mut OutlinedLaunches,
+) -> Result<(String, Option<Operation<'c>>)> {
     let ExprKind::Launch { callee, args } = expr.kind else {
         return err("expected a launch expression");
     };
@@ -104,17 +118,31 @@ pub(super) fn outline<'c, 'p, 'tcx>(
     {
         return err("launch input and output placements must use the same ordered devices");
     }
+    let arg_attrs = sharding_attrs(context, &input_buffers);
+    let res_attrs = sharding_attrs(context, &[output]);
+    // MLIR stores unique attributes in one context, so raw pointers identify sharding layouts.
+    let key = LaunchKey {
+        callee,
+        arg_attrs: arg_attrs.to_raw().ptr as usize,
+        res_attrs: res_attrs.to_raw().ptr as usize,
+    };
+    if let Some(existing) = outlined.modules.get(&key) {
+        return Ok((existing.clone(), None));
+    }
     let mut seen = FxHashSet::default();
     let mut active = FxHashSet::default();
     let mut closure = Vec::new();
     reachable(kernel.program, callee, &mut seen, &mut active, &mut closure)?;
-    let loc = kernel.loc(expr.span);
     let region = Region::new();
     let block = Block::new(&[]);
+    let mut loc = Location::unknown(context);
     for function in closure {
         let mut helper = function.clone();
         helper.visibility = Visibility::Private;
         block.append_operation(kernel.function(&helper, CodegenUnit { index: 0, count: 1 })?);
+        if helper.symbol == callee {
+            loc = kernel.loc(helper.body.and_then(|b| b.span));
+        }
     }
     let inputs = function
         .params
@@ -154,8 +182,6 @@ pub(super) fn outline<'c, 'p, 'tcx>(
         .collect::<Result<Vec<_>>>()?;
     entry.append_operation(func::r#return(&values, loc));
     entry_region.append_block(entry);
-    let arg_attrs = sharding_attrs(context, &input_buffers);
-    let res_attrs = sharding_attrs(context, &[output]);
     block.append_operation(func::func(
         context,
         StringAttribute::new(context, "main"),
@@ -172,11 +198,12 @@ pub(super) fn outline<'c, 'p, 'tcx>(
         loc,
     ));
     region.append_block(block);
-    OperationBuilder::new("builtin.module", loc)
+    let module_name = name(expr);
+    let module = OperationBuilder::new("builtin.module", loc)
         .add_attributes(&[
             (
                 Identifier::new(context, "sym_name"),
-                StringAttribute::new(context, &name(expr)).into(),
+                StringAttribute::new(context, &module_name).into(),
             ),
             (
                 Identifier::new(context, "sym_visibility"),
@@ -185,7 +212,9 @@ pub(super) fn outline<'c, 'p, 'tcx>(
         ])
         .add_regions([region])
         .build()
-        .map_err(|e| LoweringError(e.to_string().into()))
+        .map_err(|e| LoweringError(e.to_string().into()))?;
+    outlined.modules.insert(key, module_name.clone());
+    Ok((module_name, Some(module)))
 }
 
 fn sharding_attrs<'c>(context: &'c Context, types: &[Type<'c>]) -> Attribute<'c> {

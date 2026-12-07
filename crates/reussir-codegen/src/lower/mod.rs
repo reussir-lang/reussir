@@ -415,7 +415,7 @@ pub fn lower_unit<'c, 'tcx>(
         );
     }
     let sanitize_attrs = sanitizer_attr_strings(sanitizers);
-    let lowerer = Lowerer::new(context, tcx, program, source, names, linkage)
+    let mut lowerer = Lowerer::new(context, tcx, program, source, names, linkage)
         .with_unit(unit)
         .with_sanitize_attrs(sanitize_attrs.clone());
     lowerer.set_module_debug_attrs(&mut module);
@@ -480,19 +480,27 @@ pub fn lower_unit<'c, 'tcx>(
             });
         }
     }
+    let mut outlined_launches = launch::OutlinedLaunches::default();
+    let mut launch_symbols = rustc_hash::FxHashMap::default();
     for (function, expr) in &launches {
         if function.is_kernel {
             return err("launch is a host-only operation");
         }
         if unit.is_home(program.symbol(function.symbol)) {
-            body.append_operation(launch::outline(
+            let (symbol, outlined) = launch::outline(
                 context,
                 &kernel_lowerer,
                 &lowerer.tys,
                 expr,
-            )?);
+                &mut outlined_launches,
+            )?;
+            if let Some(outlined) = outlined {
+                body.append_operation(outlined);
+            }
+            launch_symbols.insert(expr.id, symbol);
         }
     }
+    lowerer.set_launch_symbols(launch_symbols);
     for func in &program.functions {
         if func.is_kernel {
             // A host launch owns a self-contained device compilation unit.
