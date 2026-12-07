@@ -28,30 +28,35 @@ extern "C" uint32_t reussir_stablehlo_apply_donation(
     ReussirStablehloBytes diagnostic, void *userData) {
   Program program(diagnostic, userData);
   if ((!mapping && argumentCount) || (!donors && donorCount) ||
-      (!aliases && aliasCount)) {
-    program.report("null donation array with nonzero count");
+      (!aliases && aliasCount) || !rewritten) {
+    program.report("null donation array or required callback");
     return REUSSIR_STABLEHLO_INVALID_INPUT;
   }
   if (auto status = program.parse(programData, programSize, argumentCount))
     return status;
   auto entry = program.getEntry();
 
+  // Remove earlier donation markers before comparing argument attributes.
+  for (size_t i = 0; i < argumentCount; ++i) {
+    entry.removeArgAttr(i, "jax.buffer_donor");
+    entry.removeArgAttr(i, "tf.aliasing_output");
+  }
+  auto normalizeAttrs = [](mlir::DictionaryAttr attrs) {
+    return attrs && !attrs.empty() ? attrs : mlir::DictionaryAttr{};
+  };
+
   llvm::BitVector erased(argumentCount);
   for (size_t i = 0; i < argumentCount; ++i) {
     uint32_t rep = mapping[i];
     if (rep > i || mapping[rep] != rep ||
         entry.getArgument(i).getType() != entry.getArgument(rep).getType() ||
-        entry.getArgAttrDict(i) != entry.getArgAttrDict(rep)) {
+        normalizeAttrs(entry.getArgAttrDict(i)) !=
+            normalizeAttrs(entry.getArgAttrDict(rep))) {
       program.report("each argument must map to itself or to an earlier "
                      "equivalent argument that maps to itself");
       return REUSSIR_STABLEHLO_INVALID_INPUT;
     }
     erased[i] = rep != i;
-  }
-  // Only this choice decides donation; drop any earlier markers.
-  for (size_t i = 0; i < argumentCount; ++i) {
-    entry.removeArgAttr(i, "jax.buffer_donor");
-    entry.removeArgAttr(i, "tf.aliasing_output");
   }
 
   mlir::Builder builder(&program.getContext());

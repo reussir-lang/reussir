@@ -61,9 +61,9 @@ ReussirStablehloStatus Program::parse(const uint8_t *data, size_t size,
   if (!module || mlir::failed(mlir::verify(*module)))
     return REUSSIR_STABLEHLO_INVALID_INPUT;
   auto entry = getEntry();
-  if (!entry || entry.isExternal() ||
+  if (!entry || entry.isExternal() || !entry.isPublic() ||
       entry.getNumArguments() != argumentCount) {
-    report("program must define @main with one argument per descriptor");
+    report("program must define public @main with one argument per descriptor");
     return REUSSIR_STABLEHLO_INVALID_INPUT;
   }
   return REUSSIR_STABLEHLO_OK;
@@ -74,11 +74,16 @@ mlir::func::FuncOp Program::getEntry() {
 }
 
 void Program::report(llvm::StringRef message) const {
-  diagnostic(reinterpret_cast<const uint8_t *>(message.data()), message.size(),
-             userData);
+  if (diagnostic)
+    diagnostic(reinterpret_cast<const uint8_t *>(message.data()),
+               message.size(), userData);
 }
 
 ReussirStablehloStatus Program::write(ReussirStablehloBytes output) {
+  if (!output) {
+    report("output callback must not be null");
+    return REUSSIR_STABLEHLO_INVALID_INPUT;
+  }
   std::string bytes;
   llvm::raw_string_ostream stream(bytes);
   if (mlir::failed(mlir::writeBytecodeToFile(*module, stream)))
