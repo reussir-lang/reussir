@@ -371,7 +371,14 @@ impl TensorFn {
     }
     pub fn arity(self) -> usize {
         match self {
-            Self::Fill | Self::Iota | Self::Neg | Self::Abs | Self::Transpose => 1,
+            Self::Of
+            | Self::Materialize
+            | Self::AsyncDone
+            | Self::Fill
+            | Self::Iota
+            | Self::Neg
+            | Self::Abs
+            | Self::Transpose => 1,
             Self::Select => 3,
             _ => 2,
         }

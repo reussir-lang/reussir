@@ -375,10 +375,7 @@ pub(super) fn apply<'tcx>(
     phase: Phase,
 ) -> Result<RuleStatus, RuleError> {
     use TensorFn::*;
-    let count = match op {
-        Of | Materialize | AsyncDone => 1,
-        _ => op.arity(),
-    };
+    let count = op.arity();
     if args.len() != count {
         return Err(RuleError::OperandCount {
             operation: op.as_str(),
@@ -567,7 +564,7 @@ pub(super) fn apply<'tcx>(
                         }
                     }
                 }
-                if op == Select {
+                if op == Select && !matches!(i.shallow_resolve(args[0].ty).kind(), TyKind::Bool) {
                     if let Some(p) = tensor(i, args[0].ty)? {
                         equal(i, p.elem, tcx.mk_bool())?;
                         status = select_predicate(i, p.shape, a.shape)?;
