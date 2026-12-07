@@ -261,6 +261,7 @@ pub(super) struct Lowerer<'c, 'p, 'tcx> {
     pub(super) tys: TypeCtx<'c, 'p, 'tcx>,
     records: RecordTable<'tcx>,
     kernel_functions: FxHashSet<mir::Symbol>,
+    launch_symbols: FxHashMap<ExprId, String>,
     /// Resolves MIR byte spans to file/line/column; `None` lowers to `unknown`
     /// locations.
     pub(super) source: Option<&'p SourceCache>,
@@ -322,6 +323,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 .filter(|f| f.is_kernel)
                 .map(|f| f.symbol)
                 .collect(),
+            launch_symbols: FxHashMap::default(),
             source,
             names,
             ownership: RefCell::new(OwnershipTable::default()),
@@ -352,6 +354,11 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     pub(super) fn with_sanitize_attrs(mut self, attrs: Vec<&'static str>) -> Self {
         self.sanitize_attrs = attrs;
         self
+    }
+
+    /// Stores the outlined module name for each home launch expression.
+    pub(super) fn set_launch_symbols(&mut self, symbols: FxHashMap<ExprId, String>) {
+        self.launch_symbols = symbols;
     }
 
     /// Whether debug info should be emitted (both a source map and a name
@@ -3016,11 +3023,12 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             starts.push(operands.len() as i32);
             self.launch_operand(block, value, arg.ty, &mut operands)?;
         }
-        let callee = Attribute::parse(
-            self.context,
-            &format!("@{}::@main", super::launch::name(expr)),
-        )
-        .ok_or_else(|| LoweringError("invalid outlined kernel symbol".into()))?;
+        let module_name = self
+            .launch_symbols
+            .get(&expr.id)
+            .ok_or_else(|| LoweringError("missing outlined kernel symbol".into()))?;
+        let callee = Attribute::parse(self.context, &format!("@{module_name}::@main"))
+            .ok_or_else(|| LoweringError("invalid outlined kernel symbol".into()))?;
         let mut attrs = vec![
             (Identifier::new(self.context, "callee"), callee),
             (Identifier::new(self.context, "devices"), devices),
