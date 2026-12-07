@@ -440,7 +440,6 @@ pub(super) unsafe fn launch(
         .map(|&j| inputs[runtime.inputs[j]])
         .collect();
     let denied = plan.non_donatable.clone();
-    context::register_compiled_shutdown()?;
     executable.validate_devices(&expected)?;
     unsafe { executable.execute(&remapped, output_count, &denied) }
 }

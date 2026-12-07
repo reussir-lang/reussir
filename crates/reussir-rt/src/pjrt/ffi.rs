@@ -288,8 +288,8 @@ pub unsafe extern "C" fn __reussir_pjrt_array_dimensions(
     dims: *mut i64,
     rank: usize,
 ) {
-    let api = checked(super::context::get()).api;
-    checked(unsafe { buffer.dimensions(api, dims, rank) });
+    let context = checked(super::context::get());
+    checked(unsafe { buffer.dimensions(context.api, dims, rank) });
 }
 
 /// Return an owned buffer after PJRT finishes borrowing initialized host data.

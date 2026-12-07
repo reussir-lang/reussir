@@ -170,10 +170,11 @@ fn cache(api: &PJRT_Api, config: &CacheConfig, namespace: [u8; 32]) -> (TestCach
     let native = Box::into_raw(Box::new(state.clone())).cast::<PJRT_Client>();
     // SAFETY: Client is repr(transparent) over a non-null PJRT_Client pointer.
     let client: Client = unsafe { std::mem::transmute(NonNull::new(native).unwrap()) };
-    let owner = Arc::new(CompilationClient {
-        api: Api(NonNull::from(api)),
+    let owner = Arc::new(CompilationClient::new(
+        Api(NonNull::from(api)),
         client,
-    });
+        false,
+    ));
     let builder = StoreBuilder::new()
         .path(&config.directory)
         .config(config.config.clone());
@@ -325,6 +326,23 @@ fn disk_restores_across_clients_and_namespaces_isolate() {
     let (third, state) = cache(&api, &config, [2; 32]);
     request(&third, b"kernel", b"opts").unwrap();
     assert_eq!(state.compiles.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn restores_and_compiles_each_register_exit_shutdown() {
+    let (api, dir) = (api(), tempfile::tempdir().unwrap());
+    let config = disk_config(dir.path());
+    let (first, _) = cache(&api, &config, [3; 32]);
+    request(&first, b"restored", b"opts").unwrap();
+    let (second, state) = cache(&api, &config, [3; 32]);
+    let hooks = &second.owner.shutdown_hooks;
+    let hooked = |s: BackendStep| hooks[s as usize].get().is_some_and(Result::is_ok);
+    request(&second, b"restored", b"opts").unwrap();
+    assert_eq!(state.loads.load(Ordering::SeqCst), 1);
+    assert!(hooked(BackendStep::Deserialize) && !hooked(BackendStep::Compile));
+    request(&second, b"compiled", b"opts").unwrap();
+    assert_eq!(state.compiles.load(Ordering::SeqCst), 1);
+    assert!(hooked(BackendStep::Compile));
 }
 
 #[test]
@@ -492,7 +510,7 @@ fn real_plugin_persists_across_processes() {
             env!("CARGO_MANIFEST_DIR"),
             "/../reussir-pjrt-sys/tests/fixtures/compile_options.pb"
         ));
-        let input = if phase == "warm" {
+        let input = if phase == "warm" || phase == "mixed" {
             &b"must load the persisted executable"[..]
         } else {
             &code[..]
@@ -510,10 +528,22 @@ fn real_plugin_persists_across_processes() {
                 1,
             )
             .unwrap();
+        if phase == "mixed" {
+            let other = b"module { func.func @main() -> tensor<i32> { %v = stablehlo.constant dense<43> : tensor<i32> return %v : tensor<i32> }}";
+            let empty = donation_inputs(&[], &[], &[], 0);
+            let exe = context
+                .executables
+                .get_or_compile(other, blake3::hash(other), options, &[], &empty, 1)
+                .unwrap();
+            let outputs = unsafe { exe.execute(&[], 1, &[]) }.unwrap();
+            for buf in outputs.into_iter().flatten() {
+                unsafe { crate::pjrt::Buffer::new(buf).unwrap().deallocate() }.unwrap();
+            }
+        }
         return;
     }
     let directory = tempfile::tempdir().unwrap();
-    for phase in ["cold", "warm"] {
+    for phase in ["cold", "warm", "mixed"] {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",

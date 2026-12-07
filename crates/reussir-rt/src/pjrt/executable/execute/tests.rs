@@ -201,11 +201,12 @@ impl Fixture {
             ..Default::default()
         });
         let native = NonNull::from(&mut *state);
-        let owner = Arc::new(CompilationClient {
-            api: Api(NonNull::from(&*api)),
+        let owner = Arc::new(CompilationClient::new(
+            Api(NonNull::from(&*api)),
             // Client is repr(transparent) over a non-null native pointer.
-            client: unsafe { std::mem::transmute::<NonNull<PJRT_Client>, Client>(native.cast()) },
-        });
+            unsafe { std::mem::transmute::<NonNull<PJRT_Client>, Client>(native.cast()) },
+            false,
+        ));
         Self {
             executable: Arc::new(Executable {
                 native: native.cast(),
