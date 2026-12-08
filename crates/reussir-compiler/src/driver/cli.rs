@@ -284,6 +284,7 @@ pub(crate) struct Cli {
     /// Instrument only these demangled package, module, or function prefixes
     /// (repeatable), for SanitizerCoverage and for `--instrument-coverage`.
     /// Explicit includes replace the default test-package exclusion of fuzzing.
+    /// Without coverage, the scope options have no effect.
     #[arg(long = "sancov-include", value_name = "PATH")]
     pub(crate) sancov_include: Vec<String>,
 
