@@ -1,12 +1,12 @@
-// The SanitizerCoverage scope flags also select the functions that
-// `--instrument-coverage` instruments, without `--sancov` or `--fuzzer`. An
-// included function gets counters, and an excluded function gets none. A
-// `.mlir` dump keeps the scope for the compile that resumes it.
-// RUN: %rrc %s --package-name scope --emit llvm-ir --instrument-coverage --sancov-exclude scope::harness -o %t.ll
+// The coverage scope flags select the functions that `--instrument-coverage`
+// instruments, without `--sancov` or `--fuzzer`. An included function gets
+// counters, and an excluded function gets none. A `.mlir` dump keeps the
+// scope for the compile that resumes it.
+// RUN: %rrc %s --package-name scope --emit llvm-ir --instrument-coverage --coverage-exclude scope::harness -o %t.ll
 // RUN: %FileCheck %s --implicit-check-not='__profc_{{[^ ]*}}7harness' --implicit-check-not=__sanitizer_cov --implicit-check-not=optforfuzzing < %t.ll
-// RUN: %rrc %s --package-name scope --emit llvm-ir --instrument-coverage --sancov-include scope::drive -o %t.include.ll
+// RUN: %rrc %s --package-name scope --emit llvm-ir --instrument-coverage --coverage-include scope::drive -o %t.include.ll
 // RUN: %FileCheck %s --implicit-check-not='__profc_{{[^ ]*}}7harness' --implicit-check-not=__sanitizer_cov --implicit-check-not=optforfuzzing < %t.include.ll
-// RUN: %rrc %s --package-name scope --emit mlir --instrument-coverage --sancov-exclude scope::harness -o %t.mlir
+// RUN: %rrc %s --package-name scope --emit mlir --instrument-coverage --coverage-exclude scope::harness -o %t.mlir
 // RUN: %rrc %t.mlir --emit llvm-ir --instrument-coverage -o %t.resumed.ll
 // RUN: %FileCheck %s --implicit-check-not='__profc_{{[^ ]*}}7harness' --implicit-check-not=__sanitizer_cov --implicit-check-not=optforfuzzing < %t.resumed.ll
 // With no coverage, a scope selects nothing. The compile gives no counters.

@@ -146,22 +146,34 @@ a line with no code, for example an empty line or a comment.
 
 == Coverage Scope
 
-The `rrc` options `--sancov-include` and `--sancov-exclude` set the coverage
-scope. The scope applies to SanitizerCoverage and to source-based code
-coverage. A function that is not in the scope gets no counters, and the report
-does not show it. Each scope is a prefix of demangled paths: a package, a
-module or a function. With `--fuzzer`, `rrc` excludes the `test` package by
-default. An explicit `--sancov-include` replaces this default. If a compile
-has no coverage, the scope options have no effect.
+The coverage scope selects the functions that get counters. The scope applies
+to SanitizerCoverage and to source-based code coverage. A function that is not
+in the scope gets no counters, and the report does not show it. Each scope is
+a prefix of demangled paths: a package, a module or a function.
 
-In `rene.ncl`, give the scope to `rrc` with `extra_flags`:
+With `rene`, the default scope of a coverage build is the package of the
+manifest. Thus the report shows your source files, and it does not show the
+files of the dependencies. The profile fields `coverage_include` and
+`coverage_exclude` in `rene.ncl` give a different scope:
 
 ```
-profiles.fuzz = {
-  fuzzer = true,
-  extra_flags = ["--sancov-include", "my_package"],
+profiles.dev = {
+  coverage_include = ["my_package", "std::collections"],
+  coverage_exclude = ["my_package::generated"],
 },
 ```
+
+A `coverage_include` field replaces the default scope. Thus include your
+package also when you add a dependency. The fields apply to each compile of
+the profile that has coverage: a fuzz build (`fuzzer = true`), a
+SanitizerCoverage build (`sancov`) and a coverage build.
+
+`rene` gives the fields to `rrc` as the options `--coverage-include` and
+`--coverage-exclude`. The names `--sancov-include` and `--sancov-exclude`
+select the same options. `rrc` has no default scope for source-based code
+coverage. With `--fuzzer`, `rrc` excludes the `test` package by default. An
+explicit `--coverage-include` replaces this default. If a compile has no
+coverage, the scope options have no effect.
 
 == Limits
 

@@ -197,6 +197,14 @@ pub struct Profile {
     /// --instrument-coverage` sets it. A coverage build keeps its products
     /// in `<build-dir>/<profile>/coverage/`.
     pub instrument_coverage: Option<bool>,
+    /// `rrc --coverage-include`, one per element: the package, module or
+    /// function prefixes that get coverage. A coverage build with no element
+    /// here has the package of the manifest as its scope.
+    #[serde(default)]
+    pub coverage_include: Vec<String>,
+    /// `rrc --coverage-exclude`, one per element.
+    #[serde(default)]
+    pub coverage_exclude: Vec<String>,
     /// `rrc --nullary-variant-encoding`.
     pub nullary_variant_encoding: Option<String>,
     /// Default machine target when `rene build --target` is absent.
@@ -257,8 +265,20 @@ impl Profile {
         self.link_args.extend(over.link_args.iter().cloned());
         self.sanitizers.extend(over.sanitizers.iter().cloned());
         self.sancov.extend(over.sancov.iter().cloned());
+        self.coverage_include
+            .extend(over.coverage_include.iter().cloned());
+        self.coverage_exclude
+            .extend(over.coverage_exclude.iter().cloned());
         self.extra_flags.extend(over.extra_flags.iter().cloned());
         self
+    }
+
+    /// The compiles of this profile get SanitizerCoverage or source coverage.
+    /// A coverage scope applies only to these compiles.
+    pub fn has_coverage(&self) -> bool {
+        self.fuzzer == Some(true)
+            || !self.sancov.is_empty()
+            || self.instrument_coverage == Some(true)
     }
 
     /// The variant of the build records that this profile writes.

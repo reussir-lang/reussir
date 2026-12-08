@@ -143,8 +143,8 @@ pub(crate) fn backend_module<'c>(
         // Source coverage alone uses the same scope flags, with no fuzzing default.
         // A `.mlir` dump keeps the scope for the compile that resumes it.
         let scope = SanCovOptions {
-            include: cli.sancov_include.clone(),
-            exclude: cli.sancov_exclude.clone(),
+            include: cli.coverage_include.clone(),
+            exclude: cli.coverage_exclude.clone(),
             ..SanCovOptions::default()
         };
         reussir_backend::sancov::prepare_module_scope(context, &mut module, &scope)?;

@@ -284,13 +284,23 @@ pub(crate) struct Cli {
     /// Instrument only these demangled package, module, or function prefixes
     /// (repeatable), for SanitizerCoverage and for `--instrument-coverage`.
     /// Explicit includes replace the default test-package exclusion of fuzzing.
-    /// Without coverage, the scope options have no effect.
-    #[arg(long = "sancov-include", value_name = "PATH")]
-    pub(crate) sancov_include: Vec<String>,
+    /// `--sancov-include` is the same option. Without coverage, the scope
+    /// options have no effect.
+    #[arg(
+        long = "coverage-include",
+        alias = "sancov-include",
+        value_name = "PATH"
+    )]
+    pub(crate) coverage_include: Vec<String>,
 
     /// Exclude these demangled prefixes from coverage (repeatable).
-    #[arg(long = "sancov-exclude", value_name = "PATH")]
-    pub(crate) sancov_exclude: Vec<String>,
+    /// `--sancov-exclude` is the same option.
+    #[arg(
+        long = "coverage-exclude",
+        alias = "sancov-exclude",
+        value_name = "PATH"
+    )]
+    pub(crate) coverage_exclude: Vec<String>,
 
     /// Instrument for libFuzzer (`--sancov fuzzer`), and when emitting an
     /// `executable`, link the `reussir-fuzzer` harness around the program's

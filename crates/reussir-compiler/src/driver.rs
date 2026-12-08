@@ -210,18 +210,18 @@ fn run(cli: &Cli) -> Result<bool, String> {
     };
     // A scope selects from the functions that get coverage. With no coverage
     // it selects nothing, as a clang `-fprofile-list` does.
-    if !cli.sancov_include.is_empty() || !cli.sancov_exclude.is_empty() {
+    if !cli.coverage_include.is_empty() || !cli.coverage_exclude.is_empty() {
         if cli
-            .sancov_include
+            .coverage_include
             .iter()
-            .chain(&cli.sancov_exclude)
+            .chain(&cli.coverage_exclude)
             .any(|s| s.is_empty() || s.contains('\0'))
         {
             return Err("coverage scope paths must be nonempty and contain no NUL".into());
         }
         if let Some(options) = sancov.as_mut() {
-            options.include.clone_from(&cli.sancov_include);
-            options.exclude.clone_from(&cli.sancov_exclude);
+            options.include.clone_from(&cli.coverage_include);
+            options.exclude.clone_from(&cli.coverage_exclude);
         }
     }
     // Only the text dumps stream to stdout; the file-emitting and linked

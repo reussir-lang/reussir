@@ -1035,6 +1035,59 @@ fn build_keeps_coverage_products_apart_from_the_normal_build() {
     assert_eq!(fakes.compiles().len(), normal_compiles + 5);
 }
 
+/// A coverage build has the package of the manifest as its scope. The profile
+/// fields give a different scope, and a build with no coverage gets none.
+#[cfg(unix)]
+#[test]
+fn a_coverage_build_gives_the_scope_to_rrc() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let tmp = tmp_dir.path().canonicalize().unwrap();
+    let root = tmp.join("reussir-build");
+    package(&tmp, "demo");
+    let manifest = tmp.join("rene.ncl");
+    std::fs::write(
+        &manifest,
+        r#"{
+          package = { name = "demo", version = "0.1.0" },
+          targets.demo = { kind = 'executable },
+          profiles.scoped = {
+            coverage_include = ["demo::math", "std"],
+            coverage_exclude = ["demo::math::add"],
+          },
+        }"#,
+    )
+    .unwrap();
+    let fakes = Fakes::new(&tmp);
+    // The compiles of one build that have code.
+    let compiles = |args: &[&str]| -> Vec<String> {
+        let before = fakes.compiles().len();
+        let out = fakes.rene(args, &manifest, &root);
+        assert!(out.status.success(), "stderr: {}", stderr(&out));
+        let compiles: Vec<_> = fakes
+            .compiles()
+            .split_off(before)
+            .into_iter()
+            .filter(|l| !l.contains("--emit rri"))
+            .collect();
+        assert!(!compiles.is_empty());
+        compiles
+    };
+
+    for line in compiles(&["build", "--instrument-coverage"]) {
+        assert!(line.contains("--coverage-include demo "), "{line}");
+        assert!(!line.contains("--coverage-exclude"), "{line}");
+    }
+    let scoped = "--coverage-include demo::math --coverage-include std \
+                  --coverage-exclude demo::math::add ";
+    for line in compiles(&["build", "--profile", "scoped", "--instrument-coverage"]) {
+        assert!(line.contains(scoped), "{line}");
+        assert!(!line.contains("--coverage-include demo "), "{line}");
+    }
+    for line in compiles(&["build", "--profile", "scoped"]) {
+        assert!(!line.contains("--coverage-"), "{line}");
+    }
+}
+
 /// A `rene coverage` run of the target `demo`, with fakes for the executable
 /// and the LLVM tools. Each fake logs its arguments.
 #[cfg(unix)]
