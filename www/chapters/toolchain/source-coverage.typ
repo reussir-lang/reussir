@@ -43,7 +43,7 @@ counts.
 
 == Terms and Steps
 
-Four terms are sufficient for this chapter:
+Four terms are enough for this chapter:
 
 / Region: A continuous part of the source that executes as one unit. The body
   of a function is a region. Each branch of an `if` is a region.
@@ -132,7 +132,7 @@ the coverage mapping.
 rene build --instrument-coverage
 ```
 
-`rene` prints the path of the executable. The path ends with
+`rene` prints the path of the executable. In the package, the path is
 `reussir-build/dev/coverage/grades`. The directory `coverage/` keeps this
 executable apart from the usual executable of the profile.
 
