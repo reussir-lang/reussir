@@ -1,0 +1,28 @@
+// A `Sync` bound that a generic blocks in the elaborator is decided on the
+// ground instance. A function instance reports at the call that demands it;
+// a record instance reports at the record.
+
+// RUN: %not %rrc %s --emit mir -o - 2>&1 | %FileCheck %s --implicit-check-not=Error:
+
+pub struct Plain { value: i64 }
+pub struct [value] Wrap<U> { u: U }
+fn need_sync<T: Sync>(x: T) -> T { x }
+
+// CHECK: Error: this instantiation of `need_sync` binds `T` to a type that is not `Sync`: member `u` is a plain `[shared]` rc box whose refcount is not atomic
+// CHECK-NEXT: sync_bound_errors.rr:[[#@LINE+1]]:
+fn relay<U>(x: Wrap<U>) -> Wrap<U> { need_sync(x) }
+pub fn value_record(p: Plain) -> Plain { relay(Wrap<Plain>{u: p}).u }
+
+// CHECK: Error: this instantiation of `need_sync` binds `T` to a type that is not `Sync`: member `tuple field 0` is a plain `[shared]` rc box whose refcount is not atomic
+// CHECK-NEXT: sync_bound_errors.rr:[[#@LINE+1]]:
+fn pair<U>(x: U) -> (U, i64) { need_sync((x, 1)) }
+pub fn tuple(p: Plain) -> (Plain, i64) { pair(p) }
+
+// CHECK: Error: this instantiation of `Guard` binds `T` to a type that is not `Sync`: member `u` is a plain `[shared]` rc box whose refcount is not atomic
+// CHECK-NEXT: sync_bound_errors.rr:[[#@LINE+1]]:
+pub struct [value] Guard<T: Sync> { v: T }
+fn guard<U>(u: U) -> Guard<Wrap<U>> { Guard<Wrap<U>> { v: Wrap<U>{ u: u } } }
+pub fn record_parameter(p: Plain) -> Plain { guard(p).v.u }
+
+// Instances at a `Sync` type have no report.
+pub fn accepted(n: i64) -> i64 { relay(Wrap<i64>{u: n}).u + pair(n).0 + guard(n).v.u }
