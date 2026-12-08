@@ -58,25 +58,38 @@ The command `rene build --instrument-coverage` compiles each package with
 `rene` puts the output files in `<build-dir>/<profile>/coverage/`. Thus it
 does not replace the usual output files of the same profile.
 
-== Coverage Report of a Fuzz Target
+== Coverage Report of an Executable Target
 
-The command `rene coverage` compiles a fuzz target with coverage, executes it
-on a corpus, and writes the report to `stdout`:
+The command `rene coverage` compiles an executable target with coverage,
+executes it, and writes the report to `stdout`:
 
 ```
-rene coverage [OPTIONS] <TARGET> [CORPUS]... -- [LLVM_COV_ARGS]...
+rene coverage [OPTIONS] <TARGET> [ARGS]... -- [LLVM_COV_ARGS]...
 ```
 
-The argument `TARGET` identifies a fuzz target: an executable target in the
-manifest with `fuzzer = true` in the target or profile. The argument `CORPUS`
-gives corpus directories or input files. The command does these steps:
+The argument `TARGET` identifies an executable target in the manifest. The
+arguments `ARGS` go to the executable. The command does these steps:
 
 + It compiles the target as `rene build --instrument-coverage --bin <TARGET>`
   does.
-+ It executes the target one time on each corpus input (`-runs=0`). The
-  output of the target goes to `stderr`.
++ It executes the target with `ARGS`. The output of the target goes to
+  `stderr`.
 + It merges the raw profiles with `llvm-profdata merge -sparse`.
 + It writes the report with `llvm-cov`.
+
+A fuzz target is an executable target with `fuzzer = true` in the target or
+profile. For a fuzz target, `ARGS` gives corpus directories or input files.
+`rene coverage` executes a fuzz target one time on each corpus input
+(`-runs=0`).
+
+An argument for the executable that starts with `-` needs the option
+`--run-arg`. You can give this option more than one time. These arguments go
+before `ARGS`. For example, this command gives `--match list/len` to a test
+suite:
+
+```sh
+rene coverage tests --run-arg=--match list/len
+```
 
 The options `--profile`, `--linker`, `-j`, `--manifest-path` and `--build-dir`
 have the same function as in `rene build`. The option `--llvm-cov` selects the
@@ -98,7 +111,7 @@ rene coverage suite corpus --llvm-cov export -- -format=lcov > suite.lcov
 `<executable>.profdata` (for example `reussir-build/dev/coverage/suite.profdata`).
 You can give it to `llvm-cov` again with other options. Each execution removes
 the raw profiles from the previous execution. Thus the report shows only the
-corpus of the last execution.
+last execution.
 
 `rene` finds `llvm-profdata`, `llvm-cov` and `llvm-cxxfilt` on `PATH`. To use
 other tools, set `REUSSIR_LLVM_PROFDATA`, `REUSSIR_LLVM_COV` and
@@ -157,5 +170,6 @@ profiles.fuzz = {
 - Use `llvm-profdata` and `llvm-cov` from the LLVM version that Reussir uses.
   Tools from a different version cannot read the raw profile or the coverage
   mapping.
-- If the fuzz target crashes on a corpus input, `rene coverage` stops before
-  it merges the profiles, and writes no report.
+- If the target stops with a failure status, `rene coverage` stops before it
+  merges the profiles, and writes no report. A fuzz target that crashes on a
+  corpus input is an example.

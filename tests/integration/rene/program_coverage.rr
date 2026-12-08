@@ -1,0 +1,17 @@
+// `rene coverage` also reports an executable target that is not a fuzz
+// target. Here the target is a test suite. The command gives the suite its
+// arguments, and `--run-arg` gives an argument that starts with `-`.
+//
+// UNSUPPORTED: windows
+// REQUIRES: profile-runtime
+// RUN: rm -rf %t.bdir
+// RUN: env REUSSIR_LLVM_PROFDATA=%llvm-profdata REUSSIR_LLVM_COV=%llvm-cov %rene coverage --manifest-path %S/source_coverage/rene.ncl --build-dir %t.bdir %rrc_linker --llvm-cov show tests | %FileCheck %s
+// RUN: env REUSSIR_LLVM_PROFDATA=%llvm-profdata REUSSIR_LLVM_COV=%llvm-cov %rene coverage --manifest-path %S/source_coverage/rene.ncl --build-dir %t.bdir %rrc_linker --llvm-cov show tests --run-arg=--match grade/top | %FileCheck %s --check-prefix=TOP
+//
+// The two cases execute. Each case executes one branch of `grade`.
+// CHECK: {{^ *[0-9]+\| *1\|}} 4
+// CHECK: {{^ *[0-9]+\| *1\|}} 0
+//
+// Only the case `top` executes. Thus the `else` branch does not execute.
+// TOP: {{^ *[0-9]+\| *1\|}} 4
+// TOP: {{^ *[0-9]+\| *0\|}} 0

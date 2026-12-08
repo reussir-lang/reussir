@@ -1,7 +1,9 @@
-//! Source-based code coverage reports of fuzz targets (`rene coverage`).
+//! Source-based code coverage reports of executable targets (`rene
+//! coverage`).
 //!
-//! The coverage build of a fuzz target runs each input of its corpus once
-//! (`-runs=0`). At exit, the LLVM profile runtime writes a raw profile.
+//! The coverage build of the target runs with the arguments of the command.
+//! A fuzz target also gets `-runs=0`, so it runs each input of its corpus
+//! once. At exit, the LLVM profile runtime writes a raw profile.
 //! `llvm-profdata` merges the raw profiles, and `llvm-cov` writes the report
 //! from the merged profile and the coverage mapping of the executable.
 //! Reussir symbols use the Rust v0 mangling, so `llvm-cxxfilt` demangles
@@ -86,18 +88,26 @@ impl Profiles {
     }
 }
 
-/// Run `executable` over `corpus`, merge its raw profiles, and let `llvm-cov`
-/// write the report to stdout. `llvm_cov_args` go to `llvm-cov` last.
+/// The run of the executable that gives the profile.
+pub struct Run<'a> {
+    pub executable: &'a Path,
+    /// The executable is a libFuzzer harness. It runs each input one time.
+    pub fuzzer: bool,
+    /// The arguments of the executable: the corpus of a fuzz target.
+    pub args: &'a [OsString],
+}
+
+/// Run the executable, merge its raw profiles, and let `llvm-cov` write the
+/// report to stdout. `llvm_cov_args` go to `llvm-cov` last.
 pub async fn report(
     tools: &Tools,
-    executable: &Path,
-    corpus: &[PathBuf],
+    run: &Run<'_>,
     profiles: &Profiles,
     llvm_cov: LlvmCov,
     llvm_cov_args: &[OsString],
 ) -> Result<(), Error> {
     // Remove the raw profiles of an earlier run, so that the report shows
-    // this corpus only.
+    // this run only.
     match std::fs::remove_dir_all(&profiles.raw) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             return Err(Error::file("remove", &profiles.raw, error));
@@ -106,13 +116,13 @@ pub async fn report(
     }
     std::fs::create_dir_all(&profiles.raw)
         .map_err(|source| Error::file("create", &profiles.raw, source))?;
-    tracing::info!(executable = %executable.display(), "running the corpus");
-    status(&mut run_command(executable, corpus, profiles)).await?;
+    tracing::info!(executable = %run.executable.display(), "running the target");
+    status(&mut run_command(run, profiles)).await?;
     status(&mut merge_command(tools, profiles)).await?;
     status(&mut report_command(
         tools,
         llvm_cov,
-        executable,
+        run.executable,
         profiles,
         llvm_cov_args,
     ))
@@ -131,14 +141,15 @@ async fn status(command: &mut Command) -> Result<(), Error> {
     Ok(())
 }
 
-fn run_command(executable: &Path, corpus: &[PathBuf], profiles: &Profiles) -> Command {
-    let mut command = Command::new(executable);
+fn run_command(run: &Run<'_>, profiles: &Profiles) -> Command {
+    let mut command = Command::new(run.executable);
     // `%m` names the binary and `%p` the process, so each process writes
     // its own file.
-    command
-        .env("LLVM_PROFILE_FILE", profiles.raw.join("%m-%p.profraw"))
-        .arg("-runs=0")
-        .args(corpus);
+    command.env("LLVM_PROFILE_FILE", profiles.raw.join("%m-%p.profraw"));
+    if run.fuzzer {
+        command.arg("-runs=0");
+    }
+    command.args(run.args);
     // Only the report goes to the stdout of rene.
     command
         .stdout(std::io::stderr())
@@ -194,11 +205,14 @@ mod tests {
     }
 
     #[test]
-    fn the_run_executes_each_corpus_input_once() {
+    fn the_run_of_a_fuzz_target_executes_each_corpus_input_once() {
         let profiles = Profiles::new(Path::new("/b/fuzz/coverage/list"));
         let command = run_command(
-            Path::new("/b/fuzz/coverage/list"),
-            &["seeds".into(), "crashes".into()],
+            &Run {
+                executable: Path::new("/b/fuzz/coverage/list"),
+                fuzzer: true,
+                args: &["seeds".into(), "crashes".into()],
+            },
             &profiles,
         );
         assert_eq!(
@@ -212,6 +226,23 @@ mod tests {
                 std::ffi::OsStr::new("LLVM_PROFILE_FILE"),
                 Some(profile_file.as_os_str())
             )]
+        );
+    }
+
+    #[test]
+    fn the_run_of_a_program_gets_only_its_arguments() {
+        let profiles = Profiles::new(Path::new("/b/dev/coverage/tests"));
+        let command = run_command(
+            &Run {
+                executable: Path::new("/b/dev/coverage/tests"),
+                fuzzer: false,
+                args: &["--match".into(), "list/len".into()],
+            },
+            &profiles,
+        );
+        assert_eq!(
+            argv(&command),
+            ["/b/dev/coverage/tests", "--match", "list/len"]
         );
     }
 

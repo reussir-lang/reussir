@@ -1,0 +1,17 @@
+import test::expect::should_be;
+import test::tree::TestTree;
+
+fn grade(score: u64) -> u64 {
+    if score >= 90 {
+        4
+    } else {
+        0
+    }
+}
+
+#[main]
+pub fn main() {
+    test::runner::run_main(TestTree::group("grade")
+        .with_case("top", || should_be(grade(95), 4))
+        .with_case("low", || should_be(grade(10), 0)))
+}

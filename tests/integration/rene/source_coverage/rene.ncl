@@ -9,5 +9,8 @@
     fuzzer = true,
     extra_flags = ["--sancov-include", "source_coverage"],
   },
-  targets.suite = { kind = 'executable, path = "suite.rr", fuzzer = true },
+  targets = {
+    suite = { kind = 'executable, path = "suite.rr", fuzzer = true },
+    tests = { kind = 'executable, path = "tests.rr" },
+  },
 }
