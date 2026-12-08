@@ -77,6 +77,8 @@ pub struct Execution<'a> {
 pub struct Product {
     pub name: String,
     pub path: PathBuf,
+    /// The product is a libFuzzer harness (`rrc --fuzzer`).
+    pub fuzzer: bool,
 }
 
 /// One product's recorded build (JSON under [`tables::product_key`]).
@@ -282,6 +284,7 @@ pub async fn build(
         products.push(Product {
             name: name.to_owned(),
             path,
+            fuzzer: opts.profile.fuzzer == Some(true),
         });
     }
     Ok(products)

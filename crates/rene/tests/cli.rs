@@ -1035,90 +1035,140 @@ fn build_keeps_coverage_products_apart_from_the_normal_build() {
     assert_eq!(fakes.compiles().len(), normal_compiles + 5);
 }
 
-/// `rene coverage` builds the target with coverage, runs it over the corpus,
-/// merges the raw profiles, and prints only the `llvm-cov` report on stdout.
+/// A `rene coverage` run of the target `demo`, with fakes for the executable
+/// and the LLVM tools. Each fake logs its arguments.
+#[cfg(unix)]
+struct CoverageRun {
+    tmp: tempfile::TempDir,
+    out: std::process::Output,
+    compiles: Vec<String>,
+}
+
+#[cfg(unix)]
+impl CoverageRun {
+    /// Runs `rene coverage demo <args>` in a package whose target `demo` has
+    /// the fields `target`.
+    fn new(target: &str, args: &[&str]) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let tmp = tmp_dir.path().canonicalize().unwrap();
+        package(&tmp, "demo");
+        let manifest = tmp.join("rene.ncl");
+        std::fs::write(
+            &manifest,
+            format!(
+                r#"{{
+                  package = {{ name = "demo", version = "0.1.0" }},
+                  targets.demo = {{ {target} }},
+                }}"#
+            ),
+        )
+        .unwrap();
+        let fakes = Fakes::new(&tmp);
+        let fake = |name: &str, body: &str| -> PathBuf {
+            let path = tmp.join(name);
+            let log = tmp.join(format!("{name}.log"));
+            let script = format!("#!/bin/sh\necho \"$*\" > '{}'\n{body}", log.display());
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let executable = fake(
+            "target",
+            "echo \"$LLVM_PROFILE_FILE\" > \"$LLVM_PROFILE_FILE\"\necho TARGET OUTPUT",
+        );
+        let out = run(rene(&["coverage", "--manifest-path"])
+            .arg(&manifest)
+            .arg("--build-dir")
+            .arg(tmp.join("reussir-build"))
+            .arg("demo")
+            .args(args)
+            .env("REUSSIR_RRC", &fakes.rrc)
+            .env("RENE_CACHE_DIR", tmp.join("cache"))
+            .env("REUSSIR_CARGO", &fakes.cargo)
+            .env("REUSSIR_RUSTC", &fakes.rustc)
+            .env("FAKE_RRC_EXECUTABLE", &executable)
+            .env("REUSSIR_LLVM_PROFDATA", fake("llvm-profdata", ""))
+            .env("REUSSIR_LLVM_COV", fake("llvm-cov", "echo REPORT"))
+            .env("REUSSIR_LLVM_CXXFILT", fake("llvm-cxxfilt", "")));
+        assert!(out.status.success(), "stderr: {}", stderr(&out));
+        Self {
+            compiles: fakes.package_compiles(),
+            tmp: tmp_dir,
+            out,
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.tmp.path().canonicalize().unwrap().join(name)
+    }
+
+    /// The arguments that the fake `name` got.
+    fn log(&self, name: &str) -> String {
+        std::fs::read_to_string(self.path(&format!("{name}.log"))).unwrap()
+    }
+}
+
+/// `rene coverage` builds the fuzz target with coverage, runs it over the
+/// corpus, merges the raw profiles, and prints only the `llvm-cov` report on
+/// stdout.
 #[cfg(unix)]
 #[test]
 fn coverage_runs_the_coverage_build_and_reports_with_llvm_cov() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let tmp_dir = tempfile::tempdir().unwrap();
-    let tmp = tmp_dir.path().canonicalize().unwrap();
-    let root = tmp.join("reussir-build");
-    package(&tmp, "demo");
-    let manifest = write_targets_manifest(&tmp);
-    let fakes = Fakes::new(&tmp);
-    let corpus = tmp.join("corpus");
-    std::fs::create_dir(&corpus).unwrap();
-    // Each fake logs its arguments to `<name>.log`.
-    let fake = |name: &str, body: &str| -> PathBuf {
-        let path = tmp.join(name);
-        let log = tmp.join(format!("{name}.log"));
-        let script = format!("#!/bin/sh\necho \"$*\" > '{}'\n{body}", log.display());
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    };
-    let log = |name: &str| std::fs::read_to_string(tmp.join(format!("{name}.log"))).unwrap();
-    let executable = fake(
-        "fuzz-target",
-        "echo \"$LLVM_PROFILE_FILE\" > \"$LLVM_PROFILE_FILE\"\necho TARGET OUTPUT",
+    let run = CoverageRun::new(
+        "kind = 'executable, fuzzer = true",
+        &["corpus", "--llvm-cov", "show", "--", "-format=text"],
     );
-    let profdata = fake("llvm-profdata", "");
-    let cov = fake("llvm-cov", "echo REPORT");
-    let cxxfilt = fake("llvm-cxxfilt", "");
-
-    let out = run(rene(&["coverage", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--build-dir")
-        .arg(&root)
-        .arg("demo")
-        .arg(&corpus)
-        .args(["--llvm-cov", "show", "--", "-format=text"])
-        .env("REUSSIR_RRC", &fakes.rrc)
-        .env("RENE_CACHE_DIR", tmp.join("cache"))
-        .env("REUSSIR_CARGO", &fakes.cargo)
-        .env("REUSSIR_RUSTC", &fakes.rustc)
-        .env("FAKE_RRC_EXECUTABLE", &executable)
-        .env("REUSSIR_LLVM_PROFDATA", &profdata)
-        .env("REUSSIR_LLVM_COV", &cov)
-        .env("REUSSIR_LLVM_CXXFILT", &cxxfilt));
-    assert!(out.status.success(), "stderr: {}", stderr(&out));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "REPORT\n");
-    assert!(stderr(&out).contains("TARGET OUTPUT"), "{}", stderr(&out));
-    // Only the selected target compiles, and it compiles with coverage.
-    let compiles = fakes.package_compiles();
-    assert_eq!(compiles.len(), 1, "{compiles:#?}");
+    assert_eq!(String::from_utf8_lossy(&run.out.stdout), "REPORT\n");
     assert!(
-        compiles[0].contains("--emit executable") && compiles[0].contains("--instrument-coverage"),
-        "{compiles:#?}"
+        stderr(&run.out).contains("TARGET OUTPUT"),
+        "{}",
+        stderr(&run.out)
+    );
+    // Only the selected target compiles, and it compiles with coverage.
+    assert_eq!(run.compiles.len(), 1, "{:#?}", run.compiles);
+    assert!(
+        run.compiles[0].contains("--emit executable")
+            && run.compiles[0].contains("--instrument-coverage"),
+        "{:#?}",
+        run.compiles
     );
 
-    let target = root.join("dev").join("coverage").join("demo");
-    let raw = root.join("dev").join("coverage").join("demo.profraw");
+    let dir = run.path("reussir-build").join("dev").join("coverage");
+    let raw = dir.join("demo.profraw");
     let profile_file = raw.join("%m-%p.profraw");
     assert_eq!(
         std::fs::read_to_string(&profile_file).unwrap(),
         format!("{}\n", profile_file.display())
     );
+    assert_eq!(run.log("target"), "-runs=0 corpus\n");
+    let merged = dir.join("demo.profdata");
     assert_eq!(
-        log("fuzz-target"),
-        format!("-runs=0 {}\n", corpus.display())
-    );
-    let merged = root.join("dev").join("coverage").join("demo.profdata");
-    assert_eq!(
-        log("llvm-profdata"),
+        run.log("llvm-profdata"),
         format!("merge -sparse {} -o {}\n", raw.display(), merged.display())
     );
     assert_eq!(
-        log("llvm-cov"),
+        run.log("llvm-cov"),
         format!(
             "show {} -instr-profile {} -Xdemangler {} -format=text\n",
-            target.display(),
+            dir.join("demo").display(),
             merged.display(),
-            cxxfilt.display()
+            run.path("llvm-cxxfilt").display()
         )
     );
+}
+
+/// A target that is not a fuzz target runs with its own arguments only.
+#[cfg(unix)]
+#[test]
+fn coverage_runs_a_program_with_its_arguments() {
+    let run = CoverageRun::new(
+        "kind = 'executable",
+        &["--run-arg=--match", "list/len", "--run-arg", "--list"],
+    );
+    assert_eq!(String::from_utf8_lossy(&run.out.stdout), "REPORT\n");
+    assert_eq!(run.log("target"), "--match --list list/len\n");
 }
 
 /// Target paths give independent executables in one package their own crate

@@ -15,8 +15,8 @@
 //! stops after the bake and prints the library directories to pass to
 //! `rrc --polyffi-libdir` by hand. `rene inspect` reports the source graph as
 //! JSON; `rene clean` deletes the build directory unless another instance
-//! holds it. `rene coverage` builds a fuzz target with coverage, runs it over
-//! a corpus, and reports the source coverage with `llvm-cov`.
+//! holds it. `rene coverage` builds an executable target with coverage, runs
+//! it, and reports the source coverage with `llvm-cov`.
 //!
 //! Progress goes to stderr via `tracing`; stdout carries only the final
 //! machine-readable listing. Exit 0 on success, 1 on a failed command, 2 on
@@ -193,22 +193,29 @@ struct BuildArgs {
     instrument_coverage: bool,
 }
 
-/// Report the source coverage of a fuzz target: build it with coverage, run
-/// it one time over each corpus input (`-runs=0`), merge the raw profiles
-/// with `llvm-profdata`, and write the `llvm-cov` report to stdout. The
-/// merged profile stays beside the executable as `<executable>.profdata`.
-/// `REUSSIR_LLVM_PROFDATA`, `REUSSIR_LLVM_COV` and `REUSSIR_LLVM_CXXFILT`
-/// select the LLVM tools; otherwise rene finds them on `PATH`.
+/// Report the source coverage of an executable target: build it with
+/// coverage, run it, merge the raw profiles with `llvm-profdata`, and write
+/// the `llvm-cov` report to stdout. A fuzz target runs one time over each
+/// corpus input (`-runs=0`). The merged profile stays beside the executable
+/// as `<executable>.profdata`. `REUSSIR_LLVM_PROFDATA`, `REUSSIR_LLVM_COV`
+/// and `REUSSIR_LLVM_CXXFILT` select the LLVM tools; otherwise rene finds
+/// them on `PATH`.
 #[derive(palc::Args)]
 struct CoverageArgs {
     #[command(flatten)]
     location: Location,
 
-    /// The fuzz target: an executable target of the manifest.
+    /// An executable target of the manifest.
     target: String,
 
-    /// The corpus directories or input files.
-    corpus: Vec<PathBuf>,
+    /// The arguments of the executable. For a fuzz target, these are the
+    /// corpus directories or input files.
+    args: Vec<OsString>,
+
+    /// An argument of the executable that starts with `-` (repeatable), as
+    /// `--run-arg=--list`. These arguments go before `ARGS`.
+    #[arg(long = "run-arg", value_name = "ARG", allow_hyphen_values = true)]
+    run_args: Vec<OsString>,
 
     /// The build profile, as for `rene build`.
     #[arg(long, default_value = "dev")]
@@ -599,8 +606,8 @@ async fn build_products(args: &BuildArgs, color: bool) -> Result<Vec<compile::Pr
     Ok(products)
 }
 
-/// `rene coverage`: the coverage build of one fuzz target, then its run,
-/// merge, and report.
+/// `rene coverage`: the coverage build of one executable target, then its
+/// run, merge, and report.
 async fn run_coverage(args: CoverageArgs, color: bool) -> Result<(), Error> {
     // Find the tools first. Thus a missing tool stops the command before the build.
     let tools = coverage::Tools::find()?;
@@ -615,17 +622,21 @@ async fn run_coverage(args: CoverageArgs, color: bool) -> Result<(), Error> {
         token_reuse_remarks: false,
         instrument_coverage: true,
     };
-    let executable = build_products(&build, color)
+    let product = build_products(&build, color)
         .await?
         .into_iter()
         .find(|product| product.name == args.target)
-        .ok_or(Error::MissingPlannedTarget { name: args.target })?
-        .path;
+        .ok_or(Error::MissingPlannedTarget { name: args.target })?;
+    let mut run_args = args.run_args;
+    run_args.extend(args.args);
     coverage::report(
         &tools,
-        &executable,
-        &args.corpus,
-        &coverage::Profiles::new(&executable),
+        &coverage::Run {
+            executable: &product.path,
+            fuzzer: product.fuzzer,
+            args: &run_args,
+        },
+        &coverage::Profiles::new(&product.path),
         args.llvm_cov,
         &args.llvm_cov_args,
     )
