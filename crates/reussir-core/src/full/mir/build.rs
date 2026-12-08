@@ -361,6 +361,9 @@ impl<'tcx> Builder<'_, 'tcx> {
             file: f.file.map_or(reussir_syntax::source::FileId::ROOT, |i| {
                 reussir_syntax::source::FileId::from_index(i)
             }),
+            span: f
+                .span
+                .map(|(start, end)| crate::surface::Span { start, end }),
         }
     }
 
@@ -1018,6 +1021,17 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             assert_eq!(tramp_locs(&parsed.program), tramp_locs(&full));
+            let fn_locs = |p: &crate::full::mir::Program<'_>| {
+                p.functions
+                    .iter()
+                    .map(|f| (p.symbol(f.symbol).to_owned(), f.file, f.span))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(fn_locs(&parsed.program), fn_locs(&full));
+            assert!(
+                full.functions.iter().any(|f| f.span.is_some()),
+                "fn declaration span missing:\n{text}"
+            );
             let mut cache2 = SourceCache::new();
             for name in &parsed.files {
                 cache2.add_unavailable(name);

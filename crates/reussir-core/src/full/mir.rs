@@ -168,6 +168,10 @@ pub struct Function<'tcx> {
     /// `in <id>` against the dump's source-file table, so the association
     /// survives a dump/re-parse round trip.
     pub file: FileId,
+    /// The span of the declaration in [`file`](Self::file), with its
+    /// attributes. `None` for a function that the compiler makes. Serialized
+    /// in the textual MIR after `in <id>`.
+    pub span: Option<Span>,
 }
 
 /// A function parameter: source name, local variable, and ground type.

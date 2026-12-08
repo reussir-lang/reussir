@@ -762,6 +762,7 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
             return_ty,
             body,
             file: func.file,
+            span: func.span,
         });
     }
 
@@ -1563,6 +1564,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             return_ty: ret,
             body: Some(self.tcx.alloc(body)),
             file: self.cur_file,
+            span: None,
         });
     }
 
@@ -1916,6 +1918,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             return_ty: ret,
             body: Some(self.tcx.alloc(body)),
             file: FileId::ROOT,
+            span: None,
         });
         self.synthetic_cmps.insert(scalar, callee);
         Some(callee)

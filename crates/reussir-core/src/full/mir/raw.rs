@@ -196,6 +196,8 @@ pub struct Func {
     /// The file-table id the function's spans index (`in <id>`); absent in a
     /// hand-written dump (defaults to the table's first entry / ROOT).
     pub file: Option<u32>,
+    /// The span of the declaration (`[start..end]` after `in <id>`).
+    pub span: Option<Span>,
     pub body: Option<Expr>,
 }
 

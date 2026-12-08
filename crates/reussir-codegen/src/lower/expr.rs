@@ -415,8 +415,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 func.body.and_then(|b| b.span),
             ));
         }
-        // The function and its entry-level ops (block args, return) take the
-        // body's source position; nested nodes refine it as they are walked.
+        // The entry-level ops (block args, return) take the body's source
+        // position; nested nodes refine it as they are walked.
         let loc = self.location(func.body.and_then(|b| b.span));
         self.cur_loc.replace(loc);
         // A `regional` function takes the region it allocates into as an implicit

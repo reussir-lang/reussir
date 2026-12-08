@@ -424,6 +424,7 @@ impl<'a, 'tcx> MirBuilder<'a, 'tcx> {
             return_ty: ret,
             body: Some(body),
             file: reussir_syntax::source::FileId::ROOT,
+            span: None,
         }
     }
 }

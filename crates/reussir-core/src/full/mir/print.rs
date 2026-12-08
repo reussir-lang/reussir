@@ -38,7 +38,7 @@ pub struct Printer<'a> {
     defs: &'a DefTable,
     resolver: &'a dyn Resolver<TokenKey>,
     /// When present, the dump carries source locations: the file table
-    /// (`0 = "path";`), each function's `in <file>`, and every node's
+    /// (`0 = "path";`), each function's `in <file> [span]`, and every node's
     /// `[start..end]` span — the lossless round-trip form (`rrc --emit mir`).
     /// Without it the dump is the bare program (human display).
     sources: Option<&'a SourceCache>,
@@ -301,12 +301,11 @@ impl Render<'_> {
                 )) + self.ty(p.ty)
             })
             .collect();
-        let loc = if self.sources.is_some() {
-            text(format!(" in {}", func.file.index()))
-        } else {
-            Doc::Null
-        };
-        let sig = text(head) + comma_sep(params) + text(") -> ") + self.ty(func.return_ty) + loc;
+        let sig = text(head)
+            + comma_sep(params)
+            + text(") -> ")
+            + self.ty(func.return_ty)
+            + text(self.item_loc(func.file, func.span));
 
         match func.body {
             Some(body) => {
