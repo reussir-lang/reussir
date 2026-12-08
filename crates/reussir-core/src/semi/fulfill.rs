@@ -344,10 +344,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                             w.describe()
                         )),
                         // The verdict depends on a generic nested under a
-                        // constructor: everything grounds at monomorphization
-                        // (where the `Arc` wf backstop re-checks), so be
-                        // optimistic here rather than reporting a spurious
-                        // ambiguity.
+                        // constructor. Monomorphization checks the bound
+                        // again on each ground instance, so do not report an
+                        // ambiguity here.
                         SyncVerdict::Blocked => Discharge::Solved,
                     };
                 }
