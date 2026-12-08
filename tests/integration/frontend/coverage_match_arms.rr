@@ -1,3 +1,4 @@
+// The entry counter has the span of the `fn` item.
 // Each arm of a `match` gets a counter with the span of its arm body. When
 // the decision tree copies an arm into two regions, the two regions have the
 // same span. Then `llvm-cov` adds the counter values of regions with the same span.
@@ -10,7 +11,7 @@
 pub enum Shape { Dot, Line(i64) }
 
 // SIZE: #reussir.coverage_map<name = "_RC4size", hash = {{[0-9]+}}, counters = 3,
-// SIZE-SAME: regions = [#reussir.coverage_region<code, 0, loc("{{[^"]*}}":[[#@LINE+7]]:5 to [[#@LINE+10]]:6)>,
+// SIZE-SAME: regions = [#reussir.coverage_region<code, 0, loc("{{[^"]*}}":[[#@LINE+6]]:1 to [[#@LINE+11]]:2)>,
 // SIZE-SAME: #reussir.coverage_region<code, 1, loc("{{[^"]*}}":[[#@LINE+7]]:23 to :24)>,
 // SIZE-SAME: #reussir.coverage_region<code, 2, loc("{{[^"]*}}":[[#@LINE+7]]:27 to :32)>,
 // SIZE-SAME: #reussir.coverage_region<gap, 1, loc("{{[^"]*}}":[[#@LINE+4]]:6 to [[#@LINE+5]]:23)>,
@@ -26,7 +27,7 @@ pub fn size(s: Shape) -> i64 {
 // Each region of `a` includes the arms in that branch. The arm `(_, false)`
 // is in the two regions of `a`.
 // BOTH: #reussir.coverage_map<name = "_RC4both", hash = {{[0-9]+}}, counters = 7,
-// BOTH-SAME: regions = [#reussir.coverage_region<code, 0, loc("{{[^"]*}}":[[#@LINE+12]]:5 to [[#@LINE+16]]:6)>,
+// BOTH-SAME: regions = [#reussir.coverage_region<code, 0, loc("{{[^"]*}}":[[#@LINE+11]]:1 to [[#@LINE+17]]:2)>,
 // BOTH-SAME: #reussir.coverage_region<code, 1, loc("{{[^"]*}}":[[#@LINE+12]]:25 to [[#@LINE+13]]:24)>,
 // BOTH-SAME: #reussir.coverage_region<code, 2, loc("{{[^"]*}}":[[#@LINE+12]]:23 to [[#@LINE+13]]:27)>,
 // BOTH-SAME: #reussir.coverage_region<gap, 1, loc("{{[^"]*}}":[[#@LINE+9]]:17 to [[#@LINE+10]]:25)>,

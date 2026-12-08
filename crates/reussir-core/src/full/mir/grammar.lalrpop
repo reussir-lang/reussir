@@ -231,7 +231,7 @@ DebugName: Cow<'input, str> = {
 Func: raw::Func =
     <kernel:KernelAttr?> <a:("#" "[" "transform_anchor" "]")?> <p:"pub"?> <r:"regional"?>
     "fn" "@" <symbol:Sym>
-    "(" <params:Comma<Param>> ")" "->" <ret:Ty> <file:("in" <"int">)?> <body:Body>
+    "(" <params:Comma<Param>> ")" "->" <ret:Ty> <loc:ItemLoc?> <body:Body>
     => raw::Func {
         transform_anchor: a.is_some(),
         kernel: kernel.is_some(),
@@ -240,7 +240,8 @@ Func: raw::Func =
         symbol,
         params,
         ret,
-        file: file.as_ref().map(raw::small_u32),
+        file: loc.map(|l| l.0),
+        span: loc.and_then(|l| l.1),
         body,
     };
 
