@@ -188,7 +188,8 @@ struct BuildArgs {
     /// Compile every package with source-based code coverage (`rrc
     /// --instrument-coverage`), as the profile field `instrument_coverage`
     /// does. Artifacts land in `<build-dir>/<profile>/coverage/`, apart from
-    /// those of the normal build.
+    /// those of the normal build. The coverage scope is this package, unless
+    /// the profile field `coverage_include` gives a different scope.
     #[arg(long)]
     instrument_coverage: bool,
 }
@@ -409,6 +410,13 @@ fn selected_profile(
     let mut profile = manifest::resolve_profile(&loaded.manifest, name)?;
     if instrument_coverage {
         profile.instrument_coverage = Some(true);
+    }
+    // A coverage report shows the package of the manifest, unless the
+    // profile selects a different scope.
+    if profile.instrument_coverage == Some(true) && profile.coverage_include.is_empty() {
+        profile
+            .coverage_include
+            .push(loaded.manifest.package.name.clone());
     }
     Ok(profile)
 }

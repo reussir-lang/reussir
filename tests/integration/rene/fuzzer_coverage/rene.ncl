@@ -7,7 +7,7 @@
   profiles.fuzz = {
     opt = "aggressive",
     fuzzer = true,
-    extra_flags = ["--sancov-include", "fuzzer_coverage"],
+    coverage_include = ["fuzzer_coverage"],
   },
   targets.suite = { kind = 'executable, path = "suite.rr", fuzzer = true },
 }

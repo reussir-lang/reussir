@@ -524,6 +524,14 @@ pub(crate) fn profile_flags(
     if profile.instrument_coverage == Some(true) {
         args.push("--instrument-coverage".to_owned());
     }
+    if profile.has_coverage() {
+        for include in &profile.coverage_include {
+            push(&mut args, "--coverage-include", include);
+        }
+        for exclude in &profile.coverage_exclude {
+            push(&mut args, "--coverage-exclude", exclude);
+        }
+    }
     if let Some(encoding) = &profile.nullary_variant_encoding {
         push(&mut args, "--nullary-variant-encoding", encoding);
     }

@@ -8,7 +8,7 @@
 // Each seed selects target 1 (the `label` fuzz target) and gives it a byte less than 128.
 // RUN: %python -c "import struct; [open(r'%t.corpus/byte-%%d' %% b, 'wb').write(struct.pack('<QB', 1, b)) for b in (7, 42, 99)]"
 // RUN: env REUSSIR_LLVM_PROFDATA=%llvm-profdata REUSSIR_LLVM_COV=%llvm-cov %rene coverage --manifest-path %S/source_coverage/rene.ncl --build-dir %t.bdir --profile fuzz %rrc_linker --llvm-cov show suite %t.corpus | %FileCheck %s
-// RUN: env REUSSIR_LLVM_PROFDATA=%llvm-profdata REUSSIR_LLVM_COV=%llvm-cov %rene coverage --manifest-path %S/source_coverage/rene.ncl --build-dir %t.bdir --profile fuzz %rrc_linker suite %t.corpus | %FileCheck %s --check-prefix=REPORT
+// RUN: env REUSSIR_LLVM_PROFDATA=%llvm-profdata REUSSIR_LLVM_COV=%llvm-cov %rene coverage --manifest-path %S/source_coverage/rene.ncl --build-dir %t.bdir --profile fuzz %rrc_linker suite %t.corpus | %FileCheck %s --check-prefix=REPORT --implicit-check-not=library
 //
 // The unit test executes one time. The fuzz target executes one time for each
 // seed. No seed has a large byte. Thus `large_label` does not execute.
@@ -19,5 +19,7 @@
 //
 // The summary has two regions that do not execute: the body of `large_label`
 // and the `else` branch of `label`. It has one function that does not execute.
+// The profile gives no scope. Thus the summary shows only the package, and
+// no file of the `std` or `test` library.
 // REPORT: {{^}}Filename {{.*}} Missed Regions {{.*}} Missed Functions
 // REPORT: {{^.*}}suite.rr{{ +[0-9]+ +2 +[^ ]+ +[0-9]+ +1 }}

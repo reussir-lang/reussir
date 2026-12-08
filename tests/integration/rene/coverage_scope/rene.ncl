@@ -7,7 +7,7 @@
   profiles.fuzz = {
     opt = "aggressive",
     fuzzer = true,
-    extra_flags = ["--sancov-include", "coverage_scope"],
+    coverage_include = ["coverage_scope"],
   },
   targets.noop = { kind = 'executable, path = "noop.rr", fuzzer = true },
 }
