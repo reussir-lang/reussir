@@ -79,9 +79,9 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     }
 
     /// The location for a function's `func.func`: the position of its
-    /// declaration fused with a debug subprogram attribute, or only the
-    /// position when debug info is off. A function with no declaration span
-    /// takes the position of its body.
+    /// declaration. With debug info, the location also has a debug subprogram
+    /// attribute. A function with no declaration span takes the position of
+    /// its body.
     pub(super) fn subprogram_location(&self, func: &mir::Function<'tcx>) -> Location<'c> {
         let base = self.location(func.span.or(func.body.and_then(|b| b.span)));
         if !self.debug_enabled() {
