@@ -236,7 +236,11 @@ mlir::Operation *findPostDominantAliasedRelease(
 // A counted word's retain cancels with a release of the same word under the
 // rules `rc.inc` follows: a release in the unique branch of an expanded
 // decrement moves the retain into the shared branch, and a directly
-// following release cancels it outright.
+// following release cancels it outright. The scan to that release also
+// passes `reussir.ref.spilled`, which only fills a fresh stack slot: the
+// expanded drop of a by-value record reads the members back through the
+// record's spill, so a member retained on its extract meets its release
+// there, as an rc member does.
 void cancelCountedWordRetains(mlir::func::FuncOp func,
                               mlir::AliasAnalysis &aliasAnalysis,
                               mlir::PostDominanceInfo &postDominanceInfo) {
@@ -275,7 +279,7 @@ void cancelCountedWordRetains(mlir::func::FuncOp func,
         }
         break;
       }
-      if (!leavesCountsAlone(next))
+      if (!leavesCountsAlone(next) && !llvm::isa<ReussirRefSpilledOp>(next))
         break;
     }
   }
