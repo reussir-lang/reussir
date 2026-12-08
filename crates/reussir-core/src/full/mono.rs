@@ -3296,10 +3296,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                         _ => None,
                     }),
                     // Everything else operates on an array base.
-                    _ => arg0.and_then(|t| match t.kind() {
-                        TyKind::Array { elem, .. } => Some(*elem),
-                        _ => None,
-                    }),
+                    _ => arg0.and_then(|t| t.array().map(|(elem, ..)| elem)),
                 };
                 if let Some(elem) = elem {
                     if let Some(why) = array_element_rejection(

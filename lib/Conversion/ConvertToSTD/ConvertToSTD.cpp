@@ -918,7 +918,9 @@ struct ReussirArrayCreateOpRewritePattern
       rewriter.replaceOp(op, created.getRcPtr());
       return mlir::success();
     }
-    auto refType = RefType::get(rewriter.getContext(), arrayType);
+    auto refType =
+        RefType::get(rewriter.getContext(), arrayType, Capability::unspecified,
+                     op.getRcPtr().getType().getAtomicKind());
     auto ref =
         ReussirRcBorrowOp::create(rewriter, loc, refType, created.getRcPtr());
     auto zero = rewriter.createOrFold<mlir::arith::ConstantIndexOp>(loc, 0);
@@ -1051,9 +1053,11 @@ struct ReussirArrayWithUniqueViewOpRewritePattern
     RcType rcType = op.getArray().getType();
     ArrayType arrayType = llvm::cast<ArrayType>(rcType.getElementType());
     mlir::Type viewType = op.getBody().front().getArgument(0).getType();
+    const AtomicKind atomicKind = rcType.getAtomicKind();
+    auto borrowedType = RefType::get(rewriter.getContext(), arrayType,
+                                     Capability::unspecified, atomicKind);
 
     auto makeBorrowedView = [&](mlir::Value array) -> mlir::Value {
-      auto borrowedType = RefType::get(rewriter.getContext(), arrayType);
       auto borrowed =
           ReussirRcBorrowOp::create(rewriter, loc, borrowedType, array);
       return materializeArrayViewValue(loc, rewriter, arrayType,
@@ -1062,7 +1066,6 @@ struct ReussirArrayWithUniqueViewOpRewritePattern
     };
 
     auto makeClonedArray = [&]() -> std::pair<mlir::Value, mlir::Value> {
-      auto borrowedType = RefType::get(rewriter.getContext(), arrayType);
       auto srcRef =
           ReussirRcBorrowOp::create(rewriter, loc, borrowedType, op.getArray());
       llvm::SmallVector<mlir::Value> extents;
@@ -1116,7 +1119,8 @@ struct ReussirArrayWithUniqueViewOpRewritePattern
               rewriter, loc, elementViewType, srcView, offsets, ones, ones);
           auto elementRef = ReussirRefFromMemrefOp::create(
               rewriter, loc,
-              RefType::get(rewriter.getContext(), arrayType.getElementType()),
+              RefType::get(rewriter.getContext(), arrayType.getElementType(),
+                           Capability::unspecified, atomicKind),
               elementView);
           ReussirRefAcquireOp::create(rewriter, loc, elementRef);
         }
@@ -1128,12 +1132,35 @@ struct ReussirArrayWithUniqueViewOpRewritePattern
       auto dstRef = ReussirRcBorrowOp::create(rewriter, loc, borrowedType,
                                               cloned.getResult());
 
-      auto refCount = ReussirRcFetchOp::create(rewriter, loc, op.getArray());
-      auto decremented = mlir::arith::SubIOp::create(
-          rewriter, loc, refCount.getRefCount(),
-          mlir::arith::ConstantIndexOp::create(rewriter, loc, 1));
-      ReussirRcSetOp::create(rewriter, loc, op.getArray(),
-                             decremented.getResult());
+      auto one = mlir::arith::ConstantIndexOp::create(rewriter, loc, 1);
+      if (atomicKind == AtomicKind::atomic) {
+        // Other threads can release the source after the uniqueness test.
+        // This thread is then the last owner and releases the source.
+        auto previous =
+            ReussirRcFetchSubOp::create(rewriter, loc, op.getArray());
+        auto isLast = mlir::arith::CmpIOp::create(
+            rewriter, loc, mlir::arith::CmpIPredicate::eq,
+            previous.getRefCount(), one);
+        auto release =
+            mlir::scf::IfOp::create(rewriter, loc, mlir::TypeRange{}, isLast,
+                                    /*addThenRegion=*/true,
+                                    /*addElseRegion=*/false);
+        {
+          mlir::OpBuilder::InsertionGuard guard(rewriter);
+          rewriter.setInsertionPointToStart(release.thenBlock());
+          ReussirRefDropOp::create(rewriter, loc, srcRef);
+          mlir::Value token = ReussirRcReinterpretOp::create(
+              rewriter, loc, cloned.getTokenType(), op.getArray());
+          ReussirTokenFreeOp::create(rewriter, loc, token);
+          mlir::scf::YieldOp::create(rewriter, loc);
+        }
+      } else {
+        auto refCount = ReussirRcFetchOp::create(rewriter, loc, op.getArray());
+        auto decremented = mlir::arith::SubIOp::create(
+            rewriter, loc, refCount.getRefCount(), one);
+        ReussirRcSetOp::create(rewriter, loc, op.getArray(),
+                               decremented.getResult());
+      }
       return {cloned.getResult(), dstRef.getResult()};
     };
 

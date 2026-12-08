@@ -1,0 +1,29 @@
+// An `Arc` array is the same array behind an atomically counted box: the
+// constructors take the `Arc` type argument, and each borrow takes the
+// atomic kind of the box. An `Arc` record is also an element of a plain
+// array; its slot spells the atomic link.
+
+// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
+// RUN: %rrc %s --emit mlir -o - | %FileCheck %s --check-prefix=MLIR
+
+import core::intrinsic::array;
+
+pub struct Leaf { v: i64 }
+
+// HIR: pub fn #make(v0 (v): i64) -> Arc<[i64; 4]>
+// MLIR-LABEL: func.func @_RC4make
+// MLIR: reussir.array.create extents() : !reussir.rc<!reussir.array<4 x i64> atomic>
+pub fn make(v: i64) -> Arc<[i64; 4]> { array::splat<Arc<[i64; 4]>>(v) }
+
+// MLIR-LABEL: func.func @_RC4read
+// MLIR: reussir.rc.borrow(%arg0 : !reussir.rc<!reussir.array<4 x i64> atomic>) : !reussir.ref<!reussir.array<4 x i64> atomic>
+pub fn read(a: Arc<[i64; 4]>, i: i64) -> i64 { array::get(a, i) }
+
+// MLIR-LABEL: func.func @_RC5write
+// MLIR: reussir.array.with_unique_view(%arg0 : !reussir.rc<!reussir.array<4 x i64> atomic>) -> !reussir.rc<!reussir.array<4 x i64> atomic>
+pub fn write(a: Arc<[i64; 4]>, i: i64) -> Arc<[i64; 4]> { array::set(a, i, 7) }
+
+// HIR: pub fn #leaves(v0 (l): Arc<#Leaf>) -> [Arc<#Leaf>; 3]
+// MLIR-LABEL: func.func @_RC6leaves
+// MLIR: reussir.array.create extents() : !reussir.rc<!reussir.array<3 x !reussir.rc<!reussir.record<compound "_RC4Leaf" {i64}> atomic>>>
+pub fn leaves(l: Arc<Leaf>) -> [Arc<Leaf>; 3] { array::splat<[Arc<Leaf>; 3]>(l) }

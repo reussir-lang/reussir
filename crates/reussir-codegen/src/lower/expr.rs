@@ -5035,9 +5035,10 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         if args.len() != 2 {
             return err("array dim expects an array and an axis");
         }
-        let rank = match args[0].ty.kind() {
-            TyKind::Array { dims, .. } | TyKind::DevArray { dims, .. } => dims.len(),
-            _ => return err("array dim expects an array"),
+        let rank = match (args[0].ty.array(), args[0].ty.kind()) {
+            (Some((_, dims, _)), _) => dims.len(),
+            (None, TyKind::DevArray { dims, .. }) => dims.len(),
+            (None, _) => return err("array dim expects an array"),
         };
         let array = self
             .expr(block, env, &args[0])?
@@ -5206,15 +5207,15 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
 
     /// The extents of an array-typed MIR type.
     fn array_dims(ty: Ty<'tcx>) -> Result<&'tcx [u64]> {
-        match *ty.kind() {
-            TyKind::Array { dims, .. } => Ok(dims),
-            _ => err("array operation on a non-array type"),
+        match ty.array() {
+            Some((_, dims, _)) => Ok(dims),
+            None => err("array operation on a non-array type"),
         }
     }
 
     /// The `memref<dims x elem>` view type of an array-typed `ty`.
     fn memref_of(&self, ty: Ty<'tcx>) -> Result<Type<'c>> {
-        let TyKind::Array { elem, dims } = *ty.kind() else {
+        let Some((elem, dims, _)) = ty.array() else {
             return err("array view requested for a non-array type");
         };
         let elem = self.tys.mlir_ty(elem)?;
@@ -5261,7 +5262,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     ) -> Result<Value<'c, 'b>> {
         let loc = self.loc();
         let inner = self.tys.array_inner_of(arr_ty)?;
-        let ref_ty = self.tys.unspecified_ref_type(inner);
+        let atomic = arr_ty.array().is_some_and(|(.., atomic)| atomic);
+        let ref_ty = self.tys.unspecified_ref_type_in(inner, atomic);
         let borrowed = self.append(
             block,
             dialect::rc_borrow(self.context, ref_ty, rc_val, loc).into(),

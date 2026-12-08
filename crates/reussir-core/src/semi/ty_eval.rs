@@ -949,9 +949,10 @@ pub(crate) fn is_plain_scalar_or_deferred(t: Ty<'_>) -> bool {
 /// scalar, a shared rc box — a `[shared]` record (struct or enum), whose
 /// payload slot is one pointer the acquire/drop expansions already walk — or
 /// a `Nat`/`Int`, whose slot is one integer handle they retain and release.
-/// Value records (member-wise rc traffic through a view), regional records
-/// (region lifetimes), cells, closures, and `Arc` (atomic context through a
-/// plain view) stay rejected. Generic/hole/bottom defer to the
+/// The `Arc` coloring of a shared record or of a `Nat`/`Int` is the same
+/// slot with an atomic count. Value records (member-wise rc traffic through
+/// a view), regional records (region lifetimes), cells, closures, and nested
+/// arrays stay rejected. Generic/hole/bottom defer to the
 /// monomorphization-time check, exactly like [`arc_inner_rejection`].
 pub fn array_element_rejection<'tcx>(
     cap_of: impl FnOnce(DefId) -> Option<DefaultCap>,
@@ -970,7 +971,15 @@ pub fn array_element_rejection<'tcx>(
                 Some(DefaultCap::Regional) => Some("a `[regional]` record"),
             },
         },
-        TyKind::Arc(_) => Some("an `Arc`"),
+        TyKind::Arc(inner) => match inner.kind() {
+            TyKind::BigInt(_) => None,
+            TyKind::Record { def, .. }
+                if matches!(cap_of(*def), Some(DefaultCap::Shared) | None) =>
+            {
+                None
+            }
+            _ => Some("an `Arc` of an array or a closure"),
+        },
         TyKind::Cell { .. } => Some("a cell"),
         TyKind::Tuple(_) => {
             Some("an inline tuple (arrays currently require scalar or shared-record elements)")

@@ -5943,10 +5943,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     return self.poison(span);
                 }
                 let base = self.infer_expr(&fc.args[0]);
-                if !matches!(
-                    self.infer.shallow_resolve(base.ty).kind(),
-                    TyKind::Array { .. }
-                ) {
+                if self.infer.resolve(base.ty).array().is_none() {
                     let shown = self.infer.resolve(base.ty);
                     self.error(
                         span,
@@ -5991,7 +5988,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return self.poison(span);
         };
         let arr = self.eval_type(targ);
-        let TyKind::Array { elem, dims } = *arr.kind() else {
+        let Some((elem, dims, _)) = arr.array() else {
             if !matches!(arr.kind(), TyKind::Bottom) {
                 self.error(
                     Some(targ.span()),
@@ -6079,8 +6076,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         span: Option<Span>,
     ) -> Expr<'tcx> {
         use crate::intrinsic::ArrayFn;
-        let bty = self.infer.shallow_resolve(base.ty);
-        let TyKind::Array { elem, dims } = *bty.kind() else {
+        let bty = self.infer.resolve(base.ty);
+        let Some((elem, dims, _)) = bty.array() else {
             unreachable!("routed here only for array bases");
         };
         // `fold` runs the payload through a borrowed view with no
