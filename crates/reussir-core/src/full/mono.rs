@@ -430,6 +430,17 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
         records: FxHashSet::default(),
         record_defs: input.records,
         reported_arcs: FxHashSet::default(),
+        sync_traits: [
+            Some(crate::semi::traits::builtins::Builtins::IDS.sync),
+            input.traits.db.and_then(|db| {
+                input.lang.iter().find_map(|(&def, &item)| {
+                    (item == crate::semi::lang::LangItem::Sync)
+                        .then(|| db.trait_by_def(def))
+                        .flatten()
+                })
+            }),
+        ],
+        sync_checked_records: FxHashSet::default(),
         reports: Vec::new(),
         cur_file: FileId::ROOT,
         ids: mir::ExprIdGen::default(),
@@ -559,6 +570,16 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
             driver.error(func.span, "a kernel function cannot be a host trampoline, foreign function, intrinsic anchor, or transform anchor");
         }
         driver.reported_arcs.clear();
+
+        // The call that first demanded the instance is the site to correct.
+        let (origin_file, origin_span) = driver
+            .origins
+            .get(&inst)
+            .copied()
+            .unwrap_or((func.file, func.span));
+        driver.cur_file = origin_file;
+        driver.check_sync_bounds(func.def, &func.generics, inst.ty_args, origin_span);
+        driver.cur_file = func.file;
 
         // Bind this instance's generics, then ground the signature and lower the
         // body into the MIR.
@@ -1242,6 +1263,11 @@ struct Driver<'a, 'tcx> {
     /// function instance so an offending instantiation reports once, not once
     /// per mention in the body.
     reported_arcs: FxHashSet<Ty<'tcx>>,
+    /// The `Sync` trait: the built-in one, and the `#[lang("sync")]`
+    /// declaration that stands for it when `core` is loaded.
+    sync_traits: [Option<crate::semi::traits::TraitId>; 2],
+    /// Record instances whose `Sync` bounds are checked.
+    sync_checked_records: FxHashSet<(DefId, &'tcx [Ty<'tcx>])>,
     reports: Vec<Report>,
     /// The declaration file of the item currently being instantiated; stamped
     /// onto reports so multi-file diagnostics point into the right source.
@@ -2203,6 +2229,55 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         }
     }
 
+    /// Report each argument of one binder that breaks a `Sync` bound of its
+    /// generic. The elaborator solves a `Sync` goal that a generic blocks, so
+    /// a ground instance is the first point that can decide the bound
+    /// (*agentic-note*: design-thread-safety-s2-2).
+    fn check_sync_bounds(
+        &mut self,
+        owner: DefId,
+        generics: &[(TokenKey, crate::semi::ty::GenericId)],
+        args: &[Ty<'tcx>],
+        span: Option<Span>,
+    ) {
+        let (Some(db), Some(bounds)) = (self.traits.db, self.traits.env) else {
+            return;
+        };
+        let sync_traits = self.sync_traits;
+        for (&(name, gid), &ty) in generics.iter().zip(args) {
+            let needs_sync = bounds.get(gid.0 as usize).is_some_and(|info| {
+                info.bounds.iter().any(|&bound| {
+                    sync_traits
+                        .iter()
+                        .flatten()
+                        .any(|&sync| db.implies(bound, sync))
+                })
+            });
+            if !needs_sync {
+                continue;
+            }
+            let env = MonoSyncEnv {
+                ground: &self.ground,
+                record_defs: self.record_defs,
+                resolver: self.resolver,
+            };
+            let SyncVerdict::NotSync(witness) = crate::semi::traits::sync::sync_verdict(&env, ty)
+            else {
+                continue;
+            };
+            let path = self.defs.path(owner).display(self.resolver);
+            let name = self.resolver.resolve(name);
+            self.error(
+                span,
+                format!(
+                    "this instantiation of `{path}` binds `{name}` to a type that is \
+                     not `Sync`: {}",
+                    witness.describe()
+                ),
+            );
+        }
+    }
+
     /// Collect every record instance reachable from a ground type.
     fn note_records(&mut self, ty: Ty<'tcx>) {
         match *ty.kind() {
@@ -2511,6 +2586,11 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             let Some(record) = records.get(&def) else {
                 continue;
             };
+            if self.sync_checked_records.insert((def, args)) {
+                let file = std::mem::replace(&mut self.cur_file, record.file);
+                self.check_sync_bounds(def, &record.ty_params, args, record.span);
+                self.cur_file = file;
+            }
             let mut subst = Subst::default();
             for ((_, gid), &ty) in record.ty_params.iter().zip(args.iter()) {
                 subst.insert(*gid, ty);
@@ -5123,6 +5203,105 @@ mod tests {
             "{reports:#?}"
         );
         assert_eq!(reports.len(), 2, "{reports:#?}");
+    }
+
+    #[test]
+    fn ground_sync_bounds_are_rechecked() {
+        // Semi solves a `Sync` goal that a generic blocks. Each kind of
+        // binder must reject the instance that is not `Sync` and accept the
+        // one that is. `(source, binder named in the report, report count)`.
+        let prelude = r#"
+            struct Plain { value: i64 }
+            struct [value] Wrap<U> { u: U }
+            fn need_sync<T: Sync>(x: T) -> T { x }
+        "#;
+        let cases = [
+            // A function generic, behind a value record.
+            (
+                r#"
+                fn relay<U>(x: Wrap<U>) -> Wrap<U> { need_sync(x) }
+                fn bad(p: Plain) -> Plain { relay(Wrap<Plain>{u: p}).u }
+                fn good(n: i64) -> i64 { relay(Wrap<i64>{u: n}).u }
+                "#,
+                "`need_sync` binds `T`",
+                1,
+            ),
+            // A function generic, behind an associated type.
+            (
+                r#"
+                trait Fam { type Out; fn make(self: Self) -> Self::Out; }
+                impl Fam for i64 { type Out = Plain; fn make(self: Self) -> Plain { Plain { value: self } } }
+                impl Fam for i32 { type Out = i32; fn make(self: Self) -> i32 { self } }
+                fn relay<F: Fam>(f: F) -> F::Out { need_sync(f.make()) }
+                fn bad(x: i64) -> Plain { relay(x) }
+                fn good(x: i32) -> i32 { relay(x) }
+                "#,
+                "`need_sync` binds `T`",
+                1,
+            ),
+            // A record parameter.
+            (
+                r#"
+                struct [value] Guard<T: Sync> { v: T }
+                fn mk<U>(u: U) -> Guard<Wrap<U>> { Guard<Wrap<U>> { v: Wrap<U>{ u: u } } }
+                fn bad(p: Plain) -> Plain { mk(p).v.u }
+                fn good(n: i64) -> i64 { mk(n).v.u }
+                "#,
+                "`Guard` binds `T`",
+                1,
+            ),
+            // An impl generic.
+            (
+                r#"
+                struct [value] Holder<T> { v: T }
+                impl<T: Sync> Holder<T> { fn get(self: Self) -> T { self.v } }
+                fn relay<U>(u: U) -> U { Holder<Wrap<U>>{ v: Wrap<U>{ u: u } }.get().u }
+                fn bad(p: Plain) -> Plain { relay(p) }
+                fn good(n: i64) -> i64 { relay(n) }
+                "#,
+                "get` binds `T`",
+                1,
+            ),
+            // A generic of a trait method.
+            (
+                r#"
+                trait Tr { fn m<T: Sync>(self: Self, x: T) -> T; }
+                impl Tr for i64 { fn m<T: Sync>(self: Self, x: T) -> T { x } }
+                fn relay<U>(u: U) -> U { let k: i64 = 1; k.m(Wrap<U>{ u: u }).u }
+                fn bad(p: Plain) -> Plain { relay(p) }
+                fn good(n: i64) -> i64 { relay(n) }
+                "#,
+                "m` binds `T`",
+                1,
+            ),
+            // A bound that has `Sync` as a supertrait. The instance of `g`
+            // and the instance of `need_sync` in its body both report.
+            (
+                r#"
+                trait Shareable: Sync { }
+                impl<U> Shareable for Wrap<U> { }
+                fn g<T: Shareable>(x: T) -> T { need_sync(x) }
+                fn bad(p: Plain) -> Plain { g(Wrap<Plain>{ u: p }).u }
+                fn good(n: i64) -> i64 { g(Wrap<i64>{ u: n }).u }
+                "#,
+                "`g` binds `T`",
+                2,
+            ),
+        ];
+        for (body, binder, count) in cases {
+            let reports = mono_reports(&format!("{prelude}{body}"));
+            assert!(
+                reports.iter().any(|m| m.contains(binder)),
+                "{body}: {reports:#?}"
+            );
+            assert!(
+                reports
+                    .iter()
+                    .all(|m| m.contains("to a type that is not `Sync`")),
+                "{body}: {reports:#?}"
+            );
+            assert_eq!(reports.len(), count, "{body}: {reports:#?}");
+        }
     }
 
     #[test]
