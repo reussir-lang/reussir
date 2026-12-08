@@ -3255,7 +3255,13 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                 target: self.lower_ref(target, subst),
                 args: self.lower_slice(args, subst),
             },
-            ExprKind::Closure(c) => M::Closure(self.lower_closure(c, subst)),
+            ExprKind::Closure(c) => {
+                let closure = self.lower_closure(c, subst);
+                if result_ty.closure().is_some_and(|(.., atomic)| atomic) {
+                    self.check_arc_closure_captures(closure.captures, span);
+                }
+                M::Closure(closure)
+            }
             ExprKind::Async(c) => {
                 if !self.inside_kernel {
                     self.error(
@@ -3590,6 +3596,35 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             captures,
             params,
             body,
+        }
+    }
+
+    /// The ground half of the creation-site check of an `Arc` closure: the
+    /// elaborator defers a capture type that a generic blocks
+    /// (*agentic-note*: design-thread-safety-s3-2).
+    fn check_arc_closure_captures(
+        &mut self,
+        captures: &[(hir::VarId, Ty<'tcx>)],
+        span: Option<Span>,
+    ) {
+        for &(_, ty) in captures {
+            let env = MonoSyncEnv {
+                ground: &self.ground,
+                record_defs: self.record_defs,
+                resolver: self.resolver,
+            };
+            let SyncVerdict::NotSync(witness) = crate::semi::traits::sync::sync_verdict(&env, ty)
+            else {
+                continue;
+            };
+            self.error(
+                span,
+                format!(
+                    "this instantiation grounds an `Arc` closure whose capture is not \
+                     `Sync`: {}",
+                    witness.describe()
+                ),
+            );
         }
     }
 
@@ -5299,6 +5334,26 @@ mod tests {
             );
             assert_eq!(reports.len(), count, "{body}: {reports:#?}");
         }
+    }
+
+    #[test]
+    fn ground_arc_closure_captures_are_rechecked() {
+        // Semi defers a capture type that a generic blocks. The instance
+        // that grounds it to a plain box reports; the `Sync` one does not.
+        let src = r#"
+            struct Plain { value: i64 }
+            fn hold<T>(t: T) -> Arc<() -> T> { || t }
+            fn bad(p: Plain) -> i64 { hold(p); 0 }
+            fn good(n: i64) -> i64 { hold(n); 0 }
+        "#;
+        let reports = mono_reports(src);
+        assert!(
+            reports
+                .iter()
+                .any(|m| m.contains("grounds an `Arc` closure whose capture is not `Sync`")),
+            "{reports:#?}"
+        );
+        assert_eq!(reports.len(), 1, "{reports:#?}");
     }
 
     #[test]

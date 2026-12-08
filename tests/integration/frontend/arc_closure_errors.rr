@@ -1,0 +1,17 @@
+// RUN: %not %rrc %s --emit hir -o - 2>&1 | %FileCheck %s
+
+struct Plain { v: i64 }
+
+// The creation-site check: clone and drop reach a capture from each thread.
+// CHECK-DAG: an `Arc` closure cannot capture `p`: it is a plain `[shared]` rc box whose refcount is not atomic
+fn capture(p: Plain) -> Arc<(i64) -> i64> { |x: i64| x + p.v }
+
+// The type-level check: an applied argument becomes a capture.
+// CHECK-DAG: `Arc<Plain -> i64>` is ill-formed: member `closure argument 0` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+fn parameter() -> Arc<(Plain) -> i64> { |p: Plain| p.v }
+
+// The coloring is part of the type, in the two directions.
+// CHECK-DAG: cannot reconcile thread-safety: expected `i64 -> i64`, found `Arc<i64 -> i64>`
+fn uncolor(f: Arc<(i64) -> i64>) -> (i64) -> i64 { f }
+// CHECK-DAG: cannot reconcile thread-safety: expected `Arc<i64 -> i64>`, found `i64 -> i64`
+fn color(f: (i64) -> i64) -> Arc<(i64) -> i64> { f }

@@ -1,0 +1,58 @@
+// An `Arc` closure is the same closure behind an atomically counted box. A
+// closure literal takes the coloring from its expected type, each capture
+// must be `Sync`, and a call or a partial application sees through the
+// coloring. A call on a shared closure clones it and leaves the source
+// intact.
+
+// RUN: %rrc %s -o %t.o --relocation-mode pic
+// RUN: %cc %t.o %S/arc_closure_e2e.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.exe
+// RUN: %rrc %s -o %t.opt.o --relocation-mode pic -Oaggressive
+// RUN: %cc %t.opt.o %S/arc_closure_e2e.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe
+
+pub struct Leaf { v: i64 }
+pub struct Job { run: Arc<(i64) -> i64>, bias: i64 }
+
+fn adder(k : i64, l : Arc<Leaf>) -> Arc<(i64) -> i64> {
+    |x : i64| x + k + l.v
+}
+
+fn call(f : Arc<(i64) -> i64>, y : i64) -> i64 { f(y) }
+
+// A unique closure evaluates in place.
+pub fn test_call() -> i64 {
+    call(adder(10, Arc<Leaf> { v: 100 }), 1)
+}
+extern "C" trampoline "test_call_ffi" = test_call;
+
+// A shared closure is cloned for each call; the counted capture is retained
+// for the clone and released with it.
+pub fn test_shared() -> i64 {
+    let f = adder(10, Arc<Leaf> { v: 100 });
+    f(1) + f(2) + call(f, 3)
+}
+extern "C" trampoline "test_shared_ffi" = test_shared;
+
+// A partial application keeps the coloring.
+pub fn test_partial() -> i64 {
+    let add : Arc<(i64, i64) -> i64> = |a : i64, b : i64| a * 10 + b;
+    let add4 : Arc<(i64) -> i64> = add(4);
+    add4(2) + add4(3) + add(1, 1)
+}
+extern "C" trampoline "test_partial_ffi" = test_partial;
+
+// An `Arc` closure is a member of an `Arc` record.
+pub fn test_member() -> i64 {
+    let job = Arc<Job> { run: adder(1, Arc<Leaf> { v: 2 }), bias: 1000 };
+    let run = job.run;
+    run(5) + job.bias
+}
+extern "C" trampoline "test_member_ffi" = test_member;
+
+// An `Arc` closure that is never called releases its captures.
+pub fn test_unused() -> i64 {
+    let f = adder(1, Arc<Leaf> { v: 1 });
+    7
+}
+extern "C" trampoline "test_unused_ffi" = test_unused;
