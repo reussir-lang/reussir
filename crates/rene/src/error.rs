@@ -19,8 +19,8 @@ pub enum Error {
     Manifest(#[from] crate::manifest::ManifestError),
     #[error(transparent)]
     ProgramLookup(#[from] which::Error),
-    #[error("compiler cache (RENE_CACHE_DIR): {0}")]
-    Cache(#[from] compcache::Error),
+    #[error("compiler cache (RENE_CACHE_DIR): {}", with_causes(.0))]
+    Cache(#[source] compcache::Error),
     #[error("cannot {operation} `{}`: {source}", path.display())]
     File {
         operation: &'static str,
@@ -209,6 +209,33 @@ pub enum Error {
     },
 }
 
+/// The message of `error` and of each cause. compcache keeps a cause out of
+/// the message.
+fn with_causes(error: &compcache::Error) -> String {
+    use std::fmt::Write as _;
+    let mut text = error.to_string();
+    let mut cause = std::error::Error::source(error);
+    while let Some(error) = cause {
+        let _ = write!(text, ": {error}");
+        cause = error.source();
+    }
+    text
+}
+
+impl From<compcache::Error> for Error {
+    /// A producer is a step of rene that the cache runs. Thus the failure of
+    /// a producer is the failure of that step, not of the cache.
+    fn from(error: compcache::Error) -> Self {
+        match error {
+            compcache::Error::Producer(cause) => match cause.downcast::<Self>() {
+                Ok(error) => *error,
+                Err(cause) => Self::Cache(compcache::Error::Producer(cause)),
+            },
+            error => Self::Cache(error),
+        }
+    }
+}
+
 impl Error {
     pub(crate) fn file(operation: &'static str, path: &Path, source: std::io::Error) -> Self {
         Self::File {
@@ -228,29 +255,28 @@ impl Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::error::Error as _;
 
     #[test]
-    fn cache_production_preserves_typed_causes() {
-        let error = Error::Cache(compcache::Error::producer(Error::file(
+    fn a_producer_failure_is_the_failure_of_its_step() {
+        let error = Error::from(compcache::Error::producer(Error::file(
             "read",
             Path::new("core.rri"),
             std::io::Error::from(std::io::ErrorKind::NotFound),
         )));
-        let mut cause = error.source();
-        let mut found_file = false;
-        let mut found_io = false;
-        while let Some(source) = cause {
-            if let Some(Error::File { path, .. }) = source.downcast_ref::<Error>() {
-                assert_eq!(path, Path::new("core.rri"));
-                found_file = true;
-            }
-            if let Some(io) = source.downcast_ref::<std::io::Error>() {
-                assert_eq!(io.kind(), std::io::ErrorKind::NotFound);
-                found_io = true;
-            }
-            cause = source.source();
-        }
-        assert!(found_file && found_io);
+        let Error::File { path, source, .. } = error else {
+            panic!("expected the file error of the producer, got {error}");
+        };
+        assert_eq!(path, Path::new("core.rri"));
+        assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_cache_failure_shows_its_cause() {
+        let cause = std::io::Error::other("disk is full");
+        let error = Error::from(compcache::Error::producer(cause));
+        assert_eq!(
+            error.to_string(),
+            "compiler cache (RENE_CACHE_DIR): cache producer failed: disk is full"
+        );
     }
 }

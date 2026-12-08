@@ -208,12 +208,9 @@ fn run(cli: &Cli) -> Result<bool, String> {
     } else {
         parsed_sancov
     };
+    // A scope selects from the functions that get coverage. With no coverage
+    // it selects nothing, as a clang `-fprofile-list` does.
     if !cli.sancov_include.is_empty() || !cli.sancov_exclude.is_empty() {
-        if sancov.is_none() && !cli.instrument_coverage {
-            return Err(
-                "coverage scopes require --fuzzer, --sancov, or --instrument-coverage".into(),
-            );
-        }
         if cli
             .sancov_include
             .iter()

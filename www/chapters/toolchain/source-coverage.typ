@@ -151,7 +151,8 @@ scope. The scope applies to SanitizerCoverage and to source-based code
 coverage. A function that is not in the scope gets no counters, and the report
 does not show it. Each scope is a prefix of demangled paths: a package, a
 module or a function. With `--fuzzer`, `rrc` excludes the `test` package by
-default. An explicit `--sancov-include` replaces this default.
+default. An explicit `--sancov-include` replaces this default. If a compile
+has no coverage, the scope options have no effect.
 
 In `rene.ncl`, give the scope to `rrc` with `extra_flags`:
 

@@ -9,8 +9,10 @@
 // RUN: %rrc %s --package-name scope --emit mlir --instrument-coverage --sancov-exclude scope::harness -o %t.mlir
 // RUN: %rrc %t.mlir --emit llvm-ir --instrument-coverage -o %t.resumed.ll
 // RUN: %FileCheck %s --implicit-check-not='__profc_{{[^ ]*}}7harness' --implicit-check-not=__sanitizer_cov --implicit-check-not=optforfuzzing < %t.resumed.ll
-// RUN: %not %rrc %s --package-name scope --emit llvm-ir --sancov-exclude scope::harness -o %t.bad.ll 2>&1 | %FileCheck %s --check-prefix=NOCOV
-// NOCOV: coverage scopes require --fuzzer, --sancov, or --instrument-coverage
+// With no coverage, a scope selects nothing. The compile gives no counters.
+// RUN: %rrc %s --package-name scope --emit llvm-ir --sancov-exclude scope::harness -o %t.plain.ll
+// RUN: %FileCheck %s --check-prefix=PLAIN --implicit-check-not=__profc_ --implicit-check-not=reussir-coverage < %t.plain.ll
+// PLAIN: define {{.*}}@scope_drive
 //
 // CHECK-DAG: @{{"?}}__profc_{{[^ ]*}}5drive{{"?}} = {{.*}}global
 // CHECK-DAG: attributes #{{[0-9]+}} = { {{.*}}"reussir-coverage"="on" "reussir-coverage-origin"="_RNvC5scope5drive"

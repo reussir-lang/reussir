@@ -389,7 +389,7 @@ pub async fn prepare(
                 .map_err(compcache::Error::producer)?;
                 crate::cache::sync_tree(directory)
             })
-            .map_err(Error::Cache)?;
+            .map_err(Error::from)?;
         let mut record: RtArtifacts =
             serde_json::from_slice(&std::fs::read(lease.path().join("runtime.json"))?)?;
         record.rlib = lease.path().join(&record.rlib);

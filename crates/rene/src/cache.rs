@@ -203,7 +203,7 @@ impl Request {
                 ArtifactWriter::new(directory).finish()?;
                 Ok(bytes)
             })
-            .map_err(Error::Cache)?;
+            .map_err(Error::from)?;
         let rri = lease.path().join(format!("{}.rri", self.name));
         let archive = plan::archive_path(lease.path(), &self.name, &self.target);
         let report = self
