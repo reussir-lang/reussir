@@ -159,7 +159,7 @@ llvm-cov show ./reussir-build/dev/coverage/grades -instr-profile=grades.profdata
 ```
 
 ```
-    1|       |fn grade(score: u64) -> u64 {
+    1|      3|fn grade(score: u64) -> u64 {
     2|      3|    if score >= 90 {
     3|      1|        4
     4|      2|    } else {
@@ -169,13 +169,13 @@ llvm-cov show ./reussir-build/dev/coverage/grades -instr-profile=grades.profdata
     8|      0|            0
     9|      0|        }
    10|      2|    }
-   11|       |}
+   11|      3|}
    12|       |
-   13|       |fn bonus(score: u64) -> u64 {
+   13|      0|fn bonus(score: u64) -> u64 {
    14|      0|    score + 5
-   15|       |}
+   15|      0|}
    16|       |
-   17|       |#[main]
+   17|      1|#[main]
    18|      1|pub fn entry() {
    19|      1|    let a = grade(95);
    20|      1|    let b = grade(85);
@@ -192,10 +192,12 @@ column is the line number. The second column is the execution count.
 - Lines 7 to 9 have the count 0. A value of `0` shows a line that did not
   execute. This is the answer to the question: the program does not call
   `grade` with a score less than 80.
-- Line 14 has the count 0, because the program does not call `bonus`.
-- An empty value shows a line with no counter. Examples are an empty line, a
-  comment, and line 1. Read the counts on the lines of the body of a
-  function.
+- Lines 13 to 15 have the count 0, because the program does not call
+  `bonus`.
+- Line 1 and line 11 have the count 3. The `fn` line and the last line of a
+  function have the count of the function entry.
+- An empty value shows a line with no counter. Lines 12 and 16 are empty
+  lines.
 
 `llvm-cov report` writes a summary. It writes a table with one row for each
 source file and a `TOTAL` row. For regions, functions, lines and branches,
@@ -214,11 +216,11 @@ llvm-cov report ./reussir-build/dev/coverage/grades -instr-profile=grades.profda
 ```
 Name                        Regions    Miss   Cover     Lines    Miss   Cover  Branches    Miss   Cover
 -------------------------------------------------------------------------------------------------------
-grades::bonus                     1       1   0.00%         1       1   0.00%         0       0   0.00%
-grades::entry                     1       0 100.00%         5       0 100.00%         0       0   0.00%
-grades::grade                     5       1  80.00%         9       3  66.67%         4       1  75.00%
+grades::bonus                     1       1   0.00%         3       3   0.00%         0       0   0.00%
+grades::entry                     1       0 100.00%         6       0 100.00%         0       0   0.00%
+grades::grade                     5       1  80.00%        11       3  72.73%         4       1  75.00%
 -------------------------------------------------------------------------------------------------------
-TOTAL                             7       2  71.43%        15       4  73.33%         4       1  75.00%
+TOTAL                             7       2  71.43%        20       6  70.00%         4       1  75.00%
 ```
 
 Reussir symbols use the v0 symbol format of Rust. `-Xdemangler=llvm-cxxfilt`
@@ -289,6 +291,16 @@ pub fn main() {
 }
 ```
 
+The command `rene coverage` does the four steps for you:
+
+```sh
+rene coverage tests --llvm-cov show -- tests.rr
+```
+
+The option `--run-arg` gives an argument to the suite, for example
+`--run-arg=--match grade/top`. The two sections below do the steps one by
+one, because a report of many executions needs its own merge.
+
 === Many Executions, One Report
 
 Step 3 can merge many raw profiles. The counts in the report are the sums of
@@ -302,23 +314,21 @@ LLVM_PROFILE_FILE=profiles/%p.profraw ./reussir-build/dev/coverage/tests --match
 llvm-profdata merge -sparse profiles -o tests.profdata
 ```
 
-=== Show Only Your Files
+=== The Files in the Report
 
-The executable contains the code of `std` and `test`. These libraries also
-have counters. Thus the report has a row for each library file:
+The executable contains the code of `std` and `test`. These libraries get no
+counters, because the default scope of a coverage build is the package of the
+manifest. Thus the table has a row for each file of your package:
 
 ```sh
 llvm-cov report ./reussir-build/dev/coverage/tests -instr-profile=tests.profdata
 ```
 
-In this example, the table has 25 file rows. The row of `tests.rr` shows that
-87.50% of its regions executed. The `TOTAL` row shows 13.57%, because it
-includes the 24 library files.
+In this example, the table has one file row. It shows that 87.50% of the
+regions of `tests.rr` executed. The section "Coverage Scope" tells how to put
+a library in the scope.
 
-There are two methods to show only your files.
-
-*Method 1: select the files in the report.* Give the source files or
-directories after the executable:
+To read the counts of one file, give the file after the executable:
 
 ```sh
 llvm-cov show ./reussir-build/dev/coverage/tests -instr-profile=tests.profdata tests.rr
@@ -327,7 +337,7 @@ llvm-cov show ./reussir-build/dev/coverage/tests -instr-profile=tests.profdata t
 This is the part of the output for `grade`:
 
 ```
-    4|       |fn grade(score: u64) -> u64 {
+    4|      2|fn grade(score: u64) -> u64 {
     5|      2|    if score >= 90 {
     6|      1|        4
     7|      1|    } else {
@@ -337,30 +347,10 @@ This is the part of the output for `grade`:
    11|      0|            0
    12|      0|        }
    13|      1|    }
-   14|       |}
+   14|      2|}
 ```
 
 The tests do not have a score less than 80. Add a test for this branch.
-
-*Method 2: add counters only to your package.* The `rrc` option
-`--sancov-include` sets the coverage scope. Only the functions in the scope
-get counters. Put the option in a profile that also sets
-`instrument_coverage`:
-
-```
-profiles.cov = {
-  instrument_coverage = true,
-  extra_flags = ["--sancov-include", "grades"],
-},
-```
-
-```sh
-rene build --profile cov --bin tests
-```
-
-The executable is `reussir-build/cov/coverage/tests`. Its reports show only
-the files of the package `grades`. The section "Coverage Scope" gives the
-rules of the scope.
 
 == Coverage of a Fuzz Corpus
 
@@ -422,7 +412,7 @@ mkdir corpus
 ```
 
 Make the report of the corpus. The arguments after `--` go to `llvm-cov`.
-Here they select the file, as in Method 1:
+Here they select the file:
 
 ```sh
 rene coverage suite corpus --llvm-cov show -- suite.rr
@@ -431,7 +421,7 @@ rene coverage suite corpus --llvm-cov show -- suite.rr
 This is the part of the report for `grade`:
 
 ```
-    7|       |fn grade(score: u8) -> u64 {
+    7|      3|fn grade(score: u8) -> u64 {
     8|      3|    if score >= 90 {
     9|      2|        4
    10|      1|    } else {
@@ -441,7 +431,7 @@ This is the part of the report for `grade`:
    14|      1|            0
    15|      1|        }
    16|      1|    }
-   17|       |}
+   17|      3|}
 ```
 
 In this example, the corpus has two inputs. Your corpus can be different.
@@ -449,30 +439,38 @@ Line 8 has the count 3: the case `top` executes one time, and each corpus
 input executes one time. Line 12 has the count 0. Thus the corpus has no
 score from 80 to 89. The output of `libFuzzer` does not show this.
 
-To use the scope of Method 2, add `--profile cov` to the command.
-
-`rene coverage` applies only to fuzz targets. For a program or a test suite,
-do the four steps as in the two sections before this one.
-
 == The `rene coverage` Command
 
-The command `rene coverage` compiles a fuzz target with coverage, executes it
-on a corpus, and writes the report to `stdout`:
+The command `rene coverage` compiles an executable target with coverage,
+executes it, and writes the report to `stdout`:
 
 ```
-rene coverage [OPTIONS] <TARGET> [CORPUS]... -- [LLVM_COV_ARGS]...
+rene coverage [OPTIONS] <TARGET> [ARGS]... -- [LLVM_COV_ARGS]...
 ```
 
-The argument `TARGET` identifies a fuzz target: an executable target in the
-manifest with `fuzzer = true` in the target or profile. The argument `CORPUS`
-gives corpus directories or input files. The command does these steps:
+The argument `TARGET` identifies an executable target in the manifest. The
+arguments `ARGS` go to the executable. The command does these steps:
 
 + It compiles the target as `rene build --instrument-coverage --bin <TARGET>`
   does.
-+ It executes the target one time on each corpus input (`-runs=0`). The
-  output of the target goes to `stderr`.
++ It executes the target with `ARGS`. The output of the target goes to
+  `stderr`.
 + It merges the raw profiles with `llvm-profdata merge -sparse`.
 + It writes the report with `llvm-cov`.
+
+A fuzz target is an executable target with `fuzzer = true` in the target or
+profile. For a fuzz target, `ARGS` gives corpus directories or input files.
+`rene coverage` executes a fuzz target one time on each corpus input
+(`-runs=0`).
+
+An argument for the executable that starts with `-` needs the option
+`--run-arg`. You can give this option more than one time. These arguments go
+before `ARGS`. For example, this command gives `--match list/len` to a test
+suite:
+
+```sh
+rene coverage tests --run-arg=--match list/len
+```
 
 The options `--profile`, `--linker`, `-j`, `--manifest-path` and `--build-dir`
 have the same function as in `rene build`. The option `--llvm-cov` selects the
@@ -494,7 +492,7 @@ rene coverage suite corpus --llvm-cov export -- -format=lcov > suite.lcov
 `<executable>.profdata` (for example `reussir-build/dev/coverage/suite.profdata`).
 You can give it to `llvm-cov` again with other options. Each execution removes
 the raw profiles from the previous execution. Thus the report shows only the
-corpus of the last execution.
+last execution.
 
 `rene` finds `llvm-profdata`, `llvm-cov` and `llvm-cxxfilt` on `PATH`. To use
 other tools, set `REUSSIR_LLVM_PROFDATA`, `REUSSIR_LLVM_COV` and
@@ -553,34 +551,34 @@ profile. Without this runtime, `rrc` stops with an error.
 
 == Coverage Scope
 
-The `rrc` options `--sancov-include` and `--sancov-exclude` set the coverage
-scope. The scope applies to SanitizerCoverage and to source-based code
-coverage. A function that is not in the scope gets no counters, and the report
-does not show it. Each scope is a prefix of demangled paths: a package, a
-module or a function. With `--fuzzer`, `rrc` excludes the `test` package by
-default. An explicit `--sancov-include` replaces this default.
+The coverage scope selects the functions that get counters. The scope applies
+to SanitizerCoverage and to source-based code coverage. A function that is not
+in the scope gets no counters, and the report does not show it. Each scope is
+a prefix of demangled paths: a package, a module or a function.
 
-In `rene.ncl`, give the scope to `rrc` with `extra_flags`. Use a profile that
-sets `fuzzer` or `instrument_coverage`:
+With `rene`, the default scope of a coverage build is the package of the
+manifest. Thus the report shows your source files, and it does not show the
+files of the dependencies. The profile fields `coverage_include` and
+`coverage_exclude` in `rene.ncl` give a different scope:
 
 ```
-profiles.fuzz = {
-  fuzzer = true,
-  extra_flags = ["--sancov-include", "my_package"],
-},
-profiles.cov = {
-  instrument_coverage = true,
-  extra_flags = ["--sancov-include", "my_package"],
+profiles.dev = {
+  coverage_include = ["my_package", "std::collections"],
+  coverage_exclude = ["my_package::generated"],
 },
 ```
 
-`rrc` accepts the scope options only with `--fuzzer`, `--sancov` or
-`--instrument-coverage`. If a profile gives a scope and sets none of these,
-`rrc` stops with this error:
+A `coverage_include` field replaces the default scope. Thus include your
+package also when you add a dependency. The fields apply to each compile of
+the profile that has coverage: a fuzz build (`fuzzer = true`), a
+SanitizerCoverage build (`sancov`) and a coverage build.
 
-```
-error: coverage scopes require --fuzzer, --sancov, or --instrument-coverage
-```
+`rene` gives the fields to `rrc` as the options `--coverage-include` and
+`--coverage-exclude`. The names `--sancov-include` and `--sancov-exclude`
+select the same options. `rrc` has no default scope for source-based code
+coverage. With `--fuzzer`, `rrc` excludes the `test` package by default. An
+explicit `--coverage-include` replaces this default. If a compile has no
+coverage, the scope options have no effect.
 
 == Limits
 
@@ -590,5 +588,6 @@ error: coverage scopes require --fuzzer, --sancov, or --instrument-coverage
 - Use `llvm-profdata` and `llvm-cov` from the LLVM version that Reussir uses.
   Tools from a different version cannot read the raw profile or the coverage
   mapping.
-- If the fuzz target crashes on a corpus input, `rene coverage` stops before
-  it merges the profiles, and writes no report.
+- If the target stops with a failure status, `rene coverage` stops before it
+  merges the profiles, and writes no report. A fuzz target that crashes on a
+  corpus input is an example.
