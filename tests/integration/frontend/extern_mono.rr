@@ -12,10 +12,10 @@
 // RUN: %rrc %s --package-name app --extern dep=%t.rri --extern-src dep=%S/extern_mono_dep --emit mir -o - \
 // RUN:   | %FileCheck %s --check-prefix=MIR
 // MIR-DAG: = "{{.*}}extern_mono_dep{{/|\\\\}}lib.rr";
-// MIR-DAG: pub fn @_RINvC3dep5twicexE(v0 (x): i64) -> i64 in {{[0-9]+}} {
-// MIR-DAG: fn @_RNvC3dep6helper(v0 (x): i64) -> i64 in {{[0-9]+}};
-// MIR-DAG: pub fn @_RNvC3dep6ground(v0 (x): i64) -> i64 in {{[0-9]+}};
-// MIR-DAG: pub fn @_RNvC3app9use_twice(v0 (n): i64) -> i64 in {{[0-9]+}} {
+// MIR-DAG: pub fn @_RINvC3dep5twicexE(v0 (x): i64) -> i64 in {{[0-9]+}} [{{[0-9]+}}..{{[0-9]+}}] {
+// MIR-DAG: fn @_RNvC3dep6helper(v0 (x): i64) -> i64 in {{[0-9]+}} [{{[0-9]+}}..{{[0-9]+}}];
+// MIR-DAG: pub fn @_RNvC3dep6ground(v0 (x): i64) -> i64 in {{[0-9]+}} [{{[0-9]+}}..{{[0-9]+}}];
+// MIR-DAG: pub fn @_RNvC3app9use_twice(v0 (n): i64) -> i64 in {{[0-9]+}} [{{[0-9]+}}..{{[0-9]+}}] {
 
 // The consumer-emitted instance carries the mergeable instance linkage —
 // any other package emitting the same instance collapses to one definition
