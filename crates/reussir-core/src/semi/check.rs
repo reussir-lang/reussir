@@ -277,9 +277,20 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             ));
         }
         if arc_is_expected {
+            let hint = match inner.kind() {
+                TyKind::Array { .. } => {
+                    format!(
+                        "construct it with `array::splat<Arc<{shown}>>` or \
+                         `array::tabulate<Arc<{shown}>>`"
+                    )
+                }
+                TyKind::Closure { .. } => {
+                    format!("write a closure literal where `Arc<{shown}>` is expected")
+                }
+                _ => format!("construct it as `Arc<{shown}>::…` from the start"),
+            };
             message.push_str(&format!(
-                "\nnote: a plain value is never re-colored; construct it as \
-                 `Arc<{shown}>::…` from the start",
+                "\nnote: a plain value is never re-colored; {hint}"
             ));
         } else {
             message.push_str("\nnote: a value read out of an arc'd box keeps its `Arc` coloring");
@@ -369,6 +380,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     expected,
                     Some(e.span()),
                 )
+            }
+            surface::ExprKind::Match(scrut, arms) => {
+                self.infer_match(&scrut, &arms, Some(e.span()), Some(expected))
             }
             surface::ExprKind::While(bindings, condition, body) => self.infer_while_expected(
                 &bindings,
@@ -466,7 +480,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             surface::ExprKind::RegionalExpr(body) => self.infer_region(body, span),
             surface::ExprKind::AsyncExpr(body) => self.infer_async(body, span),
             surface::ExprKind::Lambda(lam) => self.infer_lambda(lam, span),
-            surface::ExprKind::Match(scrut, arms) => self.infer_match(scrut, arms, span),
+            surface::ExprKind::Match(scrut, arms) => self.infer_match(scrut, arms, span, None),
         }
     }
 
@@ -3106,7 +3120,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
         // An `Arc` closure applies like a plain one. Its type made each
         // parameter `Sync`, so an applied argument needs no check.
-        let Some((params, ret, atomic)) = callee.ty.closure() else {
+        let Some((params, ret, atomic)) = self.peel_arc_closure(callee.ty) else {
             self.error(span, "called value is not a closure");
             return self.poison(span);
         };
@@ -3433,32 +3447,24 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         self.lambda(lam, None, false, span)
     }
 
-    /// The closure an expected type asks for, plain or `Arc`-colored, with
-    /// the head and one `Arc` level resolved.
-    fn peel_arc_closure(
-        &mut self,
-        expected: Ty<'tcx>,
-    ) -> Option<(&'tcx [Ty<'tcx>], Ty<'tcx>, bool)> {
-        let expected = self.infer.shallow_resolve(expected);
-        match *expected.kind() {
-            TyKind::Arc(inner) => self
-                .infer
-                .shallow_resolve(inner)
-                .closure()
-                .map(|(params, ret, _)| (params, ret, true)),
-            _ => expected.closure(),
+    /// The closure a type resolves to, plain or `Arc`-colored, with the head
+    /// and one `Arc` level shallow-resolved.
+    fn peel_arc_closure(&mut self, ty: Ty<'tcx>) -> Option<(&'tcx [Ty<'tcx>], Ty<'tcx>, bool)> {
+        let (inner, atomic) = self.peel_arc_with_flag(ty);
+        match *inner.kind() {
+            TyKind::Closure { params, ret } => Some((params, ret, atomic)),
+            _ => None,
         }
     }
 
-    /// The creation-site check of an `Arc` closure: each value captured from
-    /// the environment must be `Sync`, because clone and drop reach the
-    /// captures from any thread (*agentic-note*: design-thread-safety-s3-2).
-    /// A capture type that a generic blocks is checked at monomorphization.
+    /// Check that each captured value of an `Arc` closure is `Sync`.
+    /// Runs during zonking so resolved holes and normalized associated types
+    /// are visible here; generic captures defer to monomorphization
+    /// (*agentic-note*: design-thread-safety-s3-2).
     fn check_arc_closure_captures(&mut self, captures: &[(VarId, Ty<'tcx>)], span: Option<Span>) {
         use crate::semi::traits::sync::{SyncVerdict, sync_verdict};
         use crate::semi::ty_eval::ElabSyncEnv;
         for &(var, ty) in captures {
-            let ty = self.infer.resolve(ty);
             if let SyncVerdict::NotSync(witness) = sync_verdict(&ElabSyncEnv { el: self }, ty) {
                 let name = self.sym(self.vars.def(var).name);
                 self.error(
@@ -3571,7 +3577,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let param_tys: Vec<Ty<'tcx>> = params.iter().map(|(_, t)| *t).collect();
         let mut ty = self.tcx.mk_closure(&param_tys, body.ty);
         if atomic {
-            self.check_arc_closure_captures(&captures, span);
             ty = self.tcx.mk_arc(ty);
         }
         self.mk_expr(
@@ -3676,12 +3681,16 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// Reads see through the arc coloring: `Arc<X>` projects and matches as
     /// `X` — only the rc discipline differs. Returns the shallow-resolved
     /// type, unwrapped once if it is an arc.
-    pub(super) fn peel_arc(&mut self, ty: Ty<'tcx>) -> Ty<'tcx> {
+    pub(super) fn peel_arc_with_flag(&mut self, ty: Ty<'tcx>) -> (Ty<'tcx>, bool) {
         let ty = self.infer.shallow_resolve(ty);
-        match ty.kind() {
-            TyKind::Arc(inner) => self.infer.shallow_resolve(*inner),
-            _ => ty,
+        match *ty.kind() {
+            TyKind::Arc(inner) => (self.infer.shallow_resolve(inner), true),
+            _ => (ty, false),
         }
+    }
+
+    pub(super) fn peel_arc(&mut self, ty: Ty<'tcx>) -> Ty<'tcx> {
+        self.peel_arc_with_flag(ty).0
     }
 
     fn infer_access(
@@ -5993,7 +6002,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     return self.poison(span);
                 }
                 let base = self.infer_expr(&fc.args[0]);
-                if self.infer.resolve(base.ty).array().is_none() {
+                let (inner, atomic) = self.peel_arc_with_flag(base.ty);
+                let TyKind::Array { elem, dims } = *inner.kind() else {
                     let shown = self.infer.resolve(base.ty);
                     self.error(
                         span,
@@ -6004,8 +6014,13 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                         ),
                     );
                     return self.poison(span);
-                }
-                self.infer_array_op(base, &name, &fc.args[1..], span)
+                };
+                let bty = if atomic {
+                    self.tcx.mk_arc(inner)
+                } else {
+                    inner
+                };
+                self.infer_array_op(base, bty, elem, dims, &name, &fc.args[1..], span)
             }
             None => {
                 self.error(
@@ -6118,18 +6133,18 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// `i64` (checked against the extents at runtime); `get` borrows and
     /// yields the element, `set` consumes the array and yields the updated
     /// one, `fold` borrows and reduces row-major.
+    #[allow(clippy::too_many_arguments)]
     fn infer_array_op(
         &mut self,
         base: Expr<'tcx>,
+        bty: Ty<'tcx>,
+        elem: Ty<'tcx>,
+        dims: &'tcx [u64],
         method: &str,
         args: &[surface::Expr],
         span: Option<Span>,
     ) -> Expr<'tcx> {
         use crate::intrinsic::ArrayFn;
-        let bty = self.infer.resolve(base.ty);
-        let Some((elem, dims, _)) = bty.array() else {
-            unreachable!("routed here only for array bases");
-        };
         // `fold` runs the payload through a borrowed view with no
         // per-element ownership hooks, so rc elements stay out of it (the
         // supported traffic is `splat`/`get`/`set`). A deferred (generic)
@@ -7250,6 +7265,11 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 let shown = format!("`core::ptr::{}`", func.as_str());
                 self.report_ptr_pointee(ty, &shown, e.span);
             }
+        }
+        if let ExprKind::Closure(c) = &e.kind
+            && e.ty.closure().is_some_and(|(.., atomic)| atomic)
+        {
+            self.check_arc_closure_captures(&c.captures, e.span);
         }
         let validation = match &e.kind {
             ExprKind::Async(c) => crate::async_check::hir(&c.captures, &c.body, e.ty),

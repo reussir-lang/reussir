@@ -336,6 +336,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         scrut: &surface::Expr,
         arms: &[(surface::Pattern, surface::Expr)],
         span: Option<Span>,
+        expected: Option<Ty<'tcx>>,
     ) -> Expr<'tcx> {
         let scrut = self.infer_expr(scrut);
         let scrut_ty = self.infer.shallow_resolve(scrut.ty);
@@ -347,7 +348,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             self.error(scrut.span, "kernel match scrutinee must be an integer");
             return self.poison(span);
         }
-        let result = self.infer.new_hole_ty();
+        let result = expected.unwrap_or_else(|| self.infer.new_hole_ty());
 
         // A match on a `Nat`/`Int` variable consumes the integer and gives each
         // arm the parts it selects. An arm naming the variable itself reads it

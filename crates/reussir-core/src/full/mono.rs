@@ -2522,6 +2522,20 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             }
             TyKind::Array { elem, .. } => {
                 self.reject_kernel_escape(elem, span, "a host array");
+                if let Some(why) = crate::semi::ty_eval::array_element_rejection(
+                    |def| self.record_defs.get(&def).map(|r| r.default_cap),
+                    elem,
+                ) && self.reported_arcs.insert(ty)
+                {
+                    self.error(
+                        span,
+                        format!(
+                            "this instantiation grounds an array element type that is \
+                             not supported ({why}); elements must be plain scalars or \
+                             `[shared]` records"
+                        ),
+                    );
+                }
                 self.check_arc_inners(elem, span);
             }
             _ => {}
@@ -3304,27 +3318,23 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                     // Everything else operates on an array base.
                     _ => arg0.and_then(|t| t.array().map(|(elem, ..)| elem)),
                 };
-                if let Some(elem) = elem {
-                    if let Some(why) = array_element_rejection(
+                // Type-level `array_element_rejection` is enforced by
+                // `check_arc_inners` for every grounded `TyKind::Array`.
+                // Enforce the stricter scalar-only rule for `tabulate` and
+                // `fold` when the element type itself is valid.
+                if let Some(elem) = elem
+                    && matches!(op, ArrayFn::Tabulate | ArrayFn::Fold)
+                    && array_element_rejection(
                         |def| self.record_defs.get(&def).map(|r| r.default_cap),
                         elem,
-                    ) {
-                        self.error(
-                            span,
-                            format!(
-                                "this instantiation grounds an array element type that is \
-                                 not supported ({why}); elements must be plain scalars or \
-                                 `[shared]` records"
-                            ),
-                        );
-                    } else if matches!(op, ArrayFn::Tabulate | ArrayFn::Fold)
-                        && !is_plain_scalar_or_deferred(elem)
-                    {
-                        self.error(
-                            span,
-                            format!("`{}` does not support rc element types yet", op.as_str()),
-                        );
-                    }
+                    )
+                    .is_none()
+                    && !is_plain_scalar_or_deferred(elem)
+                {
+                    self.error(
+                        span,
+                        format!("`{}` does not support rc element types yet", op.as_str()),
+                    );
                 }
                 M::ArrayOp {
                     op: *op,
@@ -5354,6 +5364,53 @@ mod tests {
             "{reports:#?}"
         );
         assert_eq!(reports.len(), 1, "{reports:#?}");
+    }
+
+    #[test]
+    fn generic_arc_array_element_defers_to_mono() {
+        // `Arc<T>` as an array element defers in semi and checks on each
+        // ground instance, including types with no array intrinsic call.
+        let src = r#"
+            import core::intrinsic::array;
+            pub struct Leaf { v: i64 }
+            pub struct Wrap<T> { arr: [T; 2] }
+            fn mk<T>(x: Arc<T>) -> Arc<[Arc<T>; 2]> {
+                array::splat<Arc<[Arc<T>; 2]>>(x)
+            }
+            pub fn good() -> i64 {
+                let a = mk(Arc<Leaf> { v: 7 });
+                array::get(a, 0).v
+            }
+            pub fn bad(w: Wrap<Arc<[i64; 2]>>) -> i64 { 0 }
+        "#;
+        let reports = mono_reports(src);
+        assert!(
+            reports
+                .iter()
+                .any(|m| m.contains("grounds an array element type that is not supported")),
+            "{reports:#?}"
+        );
+        assert_eq!(reports.len(), 1, "{reports:#?}");
+    }
+
+    #[test]
+    fn inferred_arc_closure_call_and_match_arms_elaborate() {
+        let src = r#"
+            fn id<T>(x: T) -> T { x }
+            pub fn call_through_hole() -> i64 {
+                let f: Arc<(i64) -> i64> = |x| x + 1;
+                let g = id(f);
+                g(41)
+            }
+            pub fn match_arms(b: bool) -> Arc<(i64) -> i64> {
+                match b {
+                    true => |x| x + 1,
+                    false => |x| x + 2
+                }
+            }
+        "#;
+        let reports = mono_reports(src);
+        assert!(reports.is_empty(), "{reports:#?}");
     }
 
     #[test]

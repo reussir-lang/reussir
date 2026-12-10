@@ -5480,14 +5480,13 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         args: &[Value<'c, 'b>],
     ) -> Result<Option<Value<'c, 'b>>> {
         let loc = self.loc();
-        let (params, ret) = match kernel_ty.kind() {
-            TyKind::Closure { params, ret } => (*params, *ret),
-            _ => return err("array kernel is not a closure"),
+        let Some((params, ret, atomic)) = kernel_ty.closure() else {
+            return err("array kernel is not a closure");
         };
         let target_ty = self.tys.mlir_ty(kernel_ty)?;
         let mut chain = self.append(block, builders::closure_uniqify(closure, target_ty, loc));
         for (i, &arg) in args.iter().enumerate() {
-            let applied_ty = self.tys.closure_type(&params[i + 1..], ret)?;
+            let applied_ty = self.tys.closure_type_in(&params[i + 1..], ret, atomic)?;
             chain = self.append(block, builders::closure_apply(arg, chain, applied_ty, loc));
         }
         let result_ty = if is_unit(ret) {
