@@ -1952,33 +1952,6 @@ transform [{
     }
 
     #[test]
-    fn arc_of_closure_reports_unimplemented_lowering() {
-        // A closure is a valid `Arc` inner at the type level, but its
-        // lowering has not landed — keep the gap an explicit error rather
-        // than a malformed box.
-        let src = r#"
-            pub fn f(x: Arc<(i64) -> i64>) -> Arc<(i64) -> i64> { x }
-        "#;
-        let context = crate::testing::context();
-        in_arena(|tcx| {
-            let interner = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
-            let parse = reussir_syntax::parse_with_interner(src, interner.clone());
-            assert!(parse.ok(), "parse errors: {:#?}", parse.errors);
-            let prog = surface::program(&parse.root);
-            let elab = elaborate(tcx, &prog, &interner);
-            assert!(!elab.has_errors(), "{:#?}", elab.reports);
-            let (full, reports) = monomorphize(&elab.mono_input());
-            assert!(reports.is_empty(), "{reports:#?}");
-            let err = lower_program(&context, tcx, &full, None, None, LinkagePolicy::Jit, &[])
-                .expect_err("an arc'd closure must not lower yet");
-            assert!(
-                err.to_string().contains("arc'd closures do not lower yet"),
-                "unexpected error: {err}"
-            );
-        });
-    }
-
-    #[test]
     fn rejects_nullable_over_a_non_pointer_element() {
         // The frontend's pointer-like check for a `Nullable` inner is
         // conservative and passes a `[value]` record; that record lowers to an

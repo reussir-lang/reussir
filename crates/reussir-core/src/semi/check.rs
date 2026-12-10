@@ -332,10 +332,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return self.poison(Some(e.span()));
         }
         if let surface::ExprKind::Lambda(lam) = e.kind()
-            && let TyKind::Closure { params, ret } = *self.infer.shallow_resolve(expected).kind()
+            && let Some((params, ret, atomic)) = self.peel_arc_closure(expected)
             && params.len() == lam.args.len()
         {
-            let h = self.lambda(&lam, Some((params, ret)), Some(e.span()));
+            let h = self.lambda(&lam, Some((params, ret)), atomic, Some(e.span()));
             self.expect(h.ty, expected, h.span);
             return h;
         }
@@ -3104,13 +3104,13 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             self.error(span, "indirect closure calls are not allowed in a kernel");
             return self.poison(span);
         }
-        let (params, ret) = match callee.ty.kind() {
-            TyKind::Closure { params, ret } => (params.to_vec(), *ret),
-            _ => {
-                self.error(span, "called value is not a closure");
-                return self.poison(span);
-            }
+        // An `Arc` closure applies like a plain one. Its type made each
+        // parameter `Sync`, so an applied argument needs no check.
+        let Some((params, ret, atomic)) = callee.ty.closure() else {
+            self.error(span, "called value is not a closure");
+            return self.poison(span);
         };
+        let params = params.to_vec();
         // A closure may be applied to fewer arguments than it has parameters:
         // that is a *partial* application, which lowers to one `closure.apply`
         // per supplied argument (no `closure.eval`) and yields a residual closure
@@ -3138,7 +3138,12 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let result = if n >= params.len() {
             ret
         } else {
-            self.tcx.mk_closure(&params[n..], ret)
+            let residual = self.tcx.mk_closure(&params[n..], ret);
+            if atomic {
+                self.tcx.mk_arc(residual)
+            } else {
+                residual
+            }
         };
         self.mk_expr(
             ExprKind::ClosureCall {
@@ -3425,16 +3430,57 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// minus the params. Capturing or returning a flex value is a diagnostic (a flex
     /// value cannot escape its region).
     fn infer_lambda(&mut self, lam: &surface::Lambda, span: Option<Span>) -> Expr<'tcx> {
-        self.lambda(lam, None, span)
+        self.lambda(lam, None, false, span)
+    }
+
+    /// The closure an expected type asks for, plain or `Arc`-colored, with
+    /// the head and one `Arc` level resolved.
+    fn peel_arc_closure(
+        &mut self,
+        expected: Ty<'tcx>,
+    ) -> Option<(&'tcx [Ty<'tcx>], Ty<'tcx>, bool)> {
+        let expected = self.infer.shallow_resolve(expected);
+        match *expected.kind() {
+            TyKind::Arc(inner) => self
+                .infer
+                .shallow_resolve(inner)
+                .closure()
+                .map(|(params, ret, _)| (params, ret, true)),
+            _ => expected.closure(),
+        }
+    }
+
+    /// The creation-site check of an `Arc` closure: each value captured from
+    /// the environment must be `Sync`, because clone and drop reach the
+    /// captures from any thread (*agentic-note*: design-thread-safety-s3-2).
+    /// A capture type that a generic blocks is checked at monomorphization.
+    fn check_arc_closure_captures(&mut self, captures: &[(VarId, Ty<'tcx>)], span: Option<Span>) {
+        use crate::semi::traits::sync::{SyncVerdict, sync_verdict};
+        use crate::semi::ty_eval::ElabSyncEnv;
+        for &(var, ty) in captures {
+            let ty = self.infer.resolve(ty);
+            if let SyncVerdict::NotSync(witness) = sync_verdict(&ElabSyncEnv { el: self }, ty) {
+                let name = self.sym(self.vars.def(var).name);
+                self.error(
+                    span,
+                    format!(
+                        "an `Arc` closure cannot capture `{name}`: {}",
+                        witness.describe()
+                    ),
+                );
+            }
+        }
     }
 
     /// The shared lambda rule: synthesis when `expected` is `None`, checking
     /// against an expected `(params) -> ret` otherwise (unannotated
     /// parameters take the expected types; annotations must agree with them).
+    /// `atomic` gives the closure the `Arc` coloring of its expected type.
     fn lambda(
         &mut self,
         lam: &surface::Lambda,
         expected: Option<(&'tcx [Ty<'tcx>], Ty<'tcx>)>,
+        atomic: bool,
         span: Option<Span>,
     ) -> Expr<'tcx> {
         let mark = self.vars.mark();
@@ -3523,7 +3569,11 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
 
         let param_tys: Vec<Ty<'tcx>> = params.iter().map(|(_, t)| *t).collect();
-        let ty = self.tcx.mk_closure(&param_tys, body.ty);
+        let mut ty = self.tcx.mk_closure(&param_tys, body.ty);
+        if atomic {
+            self.check_arc_closure_captures(&captures, span);
+            ty = self.tcx.mk_arc(ty);
+        }
         self.mk_expr(
             ExprKind::Closure(ClosureExpr {
                 captures,

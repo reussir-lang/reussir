@@ -273,8 +273,8 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
             }
             // The arc coloring: the same shared payload behind a box whose
             // refcount is adjusted with atomic operations. Of the shared rc
-            // boxes an `Arc` may color, shared records and arrays lower here;
-            // a closure inner is a valid arc type reported as unimplemented.
+            // boxes an `Arc` may color, shared records, arrays and closures
+            // lower here.
             // Any other inner is kept out by elaboration and mono's
             // instantiation check — rejecting it here is the backstop for
             // directly lowered textual MIR.
@@ -292,8 +292,8 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
                     Ok(self.rc_type_in(self.devarray_inner_of(inner)?, true))
                 } else if matches!(inner.kind(), TyKind::Array { .. }) {
                     Ok(self.rc_type_in(self.array_inner_of(inner)?, true))
-                } else if matches!(inner.kind(), TyKind::Closure { .. }) {
-                    err("arc'd closures do not lower yet")
+                } else if let TyKind::Closure { params, ret } = *inner.kind() {
+                    self.closure_type_in(params, ret, true)
                 } else {
                     err(
                         "`Arc` requires a shared rc box inner (a `[shared]` record, an \
@@ -607,7 +607,18 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
     /// the remaining parameters once captures have been applied). A unit return is
     /// a closure with no output type.
     pub(super) fn closure_type(&self, inputs: &[Ty<'tcx>], ret: Ty<'tcx>) -> Result<Type<'c>> {
-        Ok(self.rc_type(self.closure_inner(inputs, ret)?))
+        self.closure_type_in(inputs, ret, false)
+    }
+
+    /// [`closure_type`](Self::closure_type) at an explicit atomic context:
+    /// each residual of an `Arc` closure keeps the atomic box.
+    pub(super) fn closure_type_in(
+        &self,
+        inputs: &[Ty<'tcx>],
+        ret: Ty<'tcx>,
+        atomic: bool,
+    ) -> Result<Type<'c>> {
+        Ok(self.rc_type_in(self.closure_inner(inputs, ret)?, atomic))
     }
 
     /// `!reussir.closure<(inputs) -> ret>` — the *bare* closure type, without the

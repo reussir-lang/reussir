@@ -540,6 +540,19 @@ impl<'tcx> Ty<'tcx> {
         }
     }
 
+    /// The parameters and result of the closure this type is, and whether
+    /// its box is counted atomically: `(A…) -> R`, or its `Arc` coloring.
+    pub fn closure(self) -> Option<(&'tcx [Ty<'tcx>], Ty<'tcx>, bool)> {
+        match *self.kind() {
+            TyKind::Closure { params, ret } => Some((params, ret, false)),
+            TyKind::Arc(inner) => match *inner.kind() {
+                TyKind::Closure { params, ret } => Some((params, ret, true)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Whether a method mentioning this type in its signature can be lifted
     /// onto an `Arc<Nat>`/`Arc<Int>` receiver: the type is built only from
     /// machine scalars, `Unit`, built-in integers of either coloring, and
