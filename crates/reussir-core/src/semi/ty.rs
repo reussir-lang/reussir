@@ -526,6 +526,20 @@ impl<'tcx> Ty<'tcx> {
         }
     }
 
+    /// The element and extents of the host array this type is, and whether
+    /// its box is counted atomically: `[T; e…]`, or its `Arc` coloring, which
+    /// is the same array behind an atomic reference count.
+    pub fn array(self) -> Option<(Ty<'tcx>, &'tcx [u64], bool)> {
+        match *self.kind() {
+            TyKind::Array { elem, dims } => Some((elem, dims, false)),
+            TyKind::Arc(inner) => match *inner.kind() {
+                TyKind::Array { elem, dims } => Some((elem, dims, true)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Whether a method mentioning this type in its signature can be lifted
     /// onto an `Arc<Nat>`/`Arc<Int>` receiver: the type is built only from
     /// machine scalars, `Unit`, built-in integers of either coloring, and

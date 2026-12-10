@@ -1952,12 +1952,12 @@ transform [{
     }
 
     #[test]
-    fn arc_of_array_reports_unimplemented_lowering() {
-        // An array (or closure) is a valid `Arc` inner at the type level, but
-        // only the `[shared]` record lowering has landed — keep the gap an
-        // explicit error rather than a malformed box.
+    fn arc_of_closure_reports_unimplemented_lowering() {
+        // A closure is a valid `Arc` inner at the type level, but its
+        // lowering has not landed — keep the gap an explicit error rather
+        // than a malformed box.
         let src = r#"
-            pub fn f(x: Arc<[f64; 8]>) -> Arc<[f64; 8]> { x }
+            pub fn f(x: Arc<(i64) -> i64>) -> Arc<(i64) -> i64> { x }
         "#;
         let context = crate::testing::context();
         in_arena(|tcx| {
@@ -1970,10 +1970,9 @@ transform [{
             let (full, reports) = monomorphize(&elab.mono_input());
             assert!(reports.is_empty(), "{reports:#?}");
             let err = lower_program(&context, tcx, &full, None, None, LinkagePolicy::Jit, &[])
-                .expect_err("an arc'd array must not lower yet");
+                .expect_err("an arc'd closure must not lower yet");
             assert!(
-                err.to_string()
-                    .contains("arc'd arrays and closures do not lower yet"),
+                err.to_string().contains("arc'd closures do not lower yet"),
                 "unexpected error: {err}"
             );
         });

@@ -1,0 +1,17 @@
+// RUN: %not %rrc %s --emit hir -o - 2>&1 | %FileCheck %s
+
+import core::intrinsic::array;
+
+struct Plain { v: i64 }
+
+// The element of an `Arc` array must be `Sync` on its own.
+// CHECK-DAG: `Arc<[Plain; 2]>` is ill-formed: member `the array element` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+fn plain_element(p: Plain) -> i64 { array::splat<Arc<[Plain; 2]>>(p); 0 }
+
+// The coloring is part of the type.
+// CHECK-DAG: cannot reconcile thread-safety: expected `[i64; 4]`, found `Arc<[i64; 4]>`
+fn uncolor(a: Arc<[i64; 4]>) -> [i64; 4] { a }
+
+// An element is one slot: an `Arc` record or integer, not an `Arc` array.
+// CHECK-DAG: array element type `Arc<[i64; 2]>` is not supported yet (an `Arc` of an array or a closure)
+fn nested(a: [Arc<[i64; 2]>; 2]) -> i64 { 0 }

@@ -1,0 +1,57 @@
+// An `Arc` array is the same array behind an atomically counted box. The
+// constructors take the `Arc` type argument, and `get`, `set`, `fold` and
+// `dim` see through the coloring. A copy-on-write `set` gives a new atomic
+// box and leaves the shared source intact.
+
+// RUN: %rrc %s -o %t.o --relocation-mode pic
+// RUN: %cc %t.o %S/arc_array_e2e.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.exe
+// RUN: %rrc %s -o %t.opt.o --relocation-mode pic -Oaggressive
+// RUN: %cc %t.opt.o %S/arc_array_e2e.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe
+
+import core::intrinsic::array;
+
+pub struct Leaf { v: i64 }
+
+fn total(a : Arc<[i64; 4]>) -> i64 {
+    array::fold(a, 0, |acc : i64, x : i64| acc + x)
+}
+
+// `splat` and `tabulate` build the atomic box; `fold` reads through it.
+pub fn test_build() -> i64 {
+    let a = array::splat<Arc<[i64; 4]>>(5);
+    let b = array::tabulate<Arc<[i64; 4]>>(|i : i64| i * 2);
+    total(a) + total(b)
+}
+extern "C" trampoline "test_build_ffi" = test_build;
+
+// A unique array updates in place; a shared one is copied, and the source
+// keeps its elements.
+pub fn test_cow() -> i64 {
+    let a = array::splat<Arc<[i64; 4]>>(1);
+    let a = array::set(a, 0, 10);
+    let b = array::set(a, 3, 100);
+    total(a) * 1000 + total(b)
+}
+extern "C" trampoline "test_cow_ffi" = test_cow;
+
+fn leaf_sum(a : Arc<[Arc<Leaf>; 3]>) -> i64 {
+    array::get(a, 0).v + array::get(a, 1).v + array::get(a, 2).v
+}
+
+// Counted elements: `splat` retains each slot, the copy acquires each
+// element, and `set` releases the slot it overwrites.
+pub fn test_counted_elements() -> i64 {
+    let a = array::splat<Arc<[Arc<Leaf>; 3]>>(Arc<Leaf> { v: 7 });
+    let b = array::set(a, 1, Arc<Leaf> { v: 20 });
+    let b = array::set(b, 2, Arc<Leaf> { v: 300 });
+    leaf_sum(a) * 1000 + leaf_sum(b)
+}
+extern "C" trampoline "test_counted_elements_ffi" = test_counted_elements;
+
+pub fn test_dim() -> i64 {
+    let a = array::splat<Arc<[i64; 2, 3]>>(4);
+    (array::dim(a, 0) * 10 + array::dim(a, 1)) as i64 + array::get(a, 1, 2)
+}
+extern "C" trampoline "test_dim_ffi" = test_dim;
