@@ -55,3 +55,11 @@ pub fn test_dim() -> i64 {
     (array::dim(a, 0) * 10 + array::dim(a, 1)) as i64 + array::get(a, 1, 2)
 }
 extern "C" trampoline "test_dim_ffi" = test_dim;
+
+// Dynamic extents with counted elements and copy-on-write.
+pub fn test_dynamic() -> i64 {
+    let a = array::splat<Arc<[Arc<Leaf>; ?]>>(3, Arc<Leaf> { v: 5 });
+    let b = array::set(a, 1, Arc<Leaf> { v: 40 });
+    array::get(a, 0).v + array::get(a, 1).v + array::get(b, 0).v + array::get(b, 1).v
+}
+extern "C" trampoline "test_dynamic_ffi" = test_dynamic;

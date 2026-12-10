@@ -196,13 +196,12 @@ public:
   // |---|---|
   // | Trivially copyable | Always |
   // | Nonrecursive record | No observable cleanup |
-  // | Recursive record | No observable cleanup; tailRecursiveDrops && !hasWorklistCleanup() |
-  // | Rigid RC | Always |
-  // | Other RC | Payload qualifies; a TailLoop record also needs canApplyTailDrop |
-  // | Nullable | Wrapped pointer type qualifies |
-  // | Array | No target; a zero extent or qualifying element type |
-  // | Cell | No mutex, flatlock, or rwlock; element type qualifies |
-  // | Other | Never |
+  // | Recursive record | No observable cleanup; tailRecursiveDrops &&
+  // !hasWorklistCleanup() | | Rigid RC | Always | | Other RC | Payload
+  // qualifies; a TailLoop record also needs canApplyTailDrop | | Nullable |
+  // Wrapped pointer type qualifies | | Array | No target; a zero extent or
+  // qualifying element type | | Cell | No mutex, flatlock, or rwlock; element
+  // type qualifies | | Other | Never |
   bool canFinishInline(mlir::Type type) const {
     if (isTriviallyCopyable(type))
       return true;
@@ -731,45 +730,81 @@ prepareWorklistDropBridges(mlir::ModuleOp module,
     worker->setAttrs(function->getAttrs());
     mlir::SymbolTable::setSymbolName(worker, name);
     worker.setPrivate();
-    worker->setAttr("llvm.linkage", rewriter.getAttr<mlir::LLVM::LinkageAttr>(
-                                        mlir::LLVM::linkage::Linkage::Internal));
+    worker->setAttr("llvm.linkage",
+                    rewriter.getAttr<mlir::LLVM::LinkageAttr>(
+                        mlir::LLVM::linkage::Linkage::Internal));
     worker->removeAttr(REUSSIR_CLOSURE_DROP);
     worker->removeAttr(REUSSIR_FOREIGN_DROP);
     worker->setAttr(kWorklistGlueAttr, rewriter.getUnitAttr());
-    worker.getBody().takeBody(function.getBody());
     symbols.getSymbolTable(module).insert(worker);
     function->removeAttr(REUSSIR_CLOSURE_DROP);
     function->removeAttr(REUSSIR_FOREIGN_DROP);
-    rewriter.setInsertionPointToStart(function.addEntryBlock());
-    auto arg = function.getArgument(0);
-    auto rc = llvm::dyn_cast<RcType>(arg.getType());
-    mlir::scf::IfOp branch;
-    if (!closure && rc && rc.getCapability() == Capability::shared &&
-        rc.getAtomicKind() == AtomicKind::normal &&
-        !llvm::isa<FFIObjectType, ClosureType>(rc.getElementType())) {
-      // Non-final decrements need no destruction scope.
-      auto count = ReussirRcFetchOp::create(rewriter, function.getLoc(), arg);
-      auto one =
-          mlir::arith::ConstantIndexOp::create(rewriter, function.getLoc(), 1);
-      auto unique = mlir::arith::CmpIOp::create(rewriter, function.getLoc(),
-                                                mlir::arith::CmpIPredicate::eq,
-                                                count.getRefCount(), one);
-      branch =
-          mlir::scf::IfOp::create(rewriter, function.getLoc(), unique, true);
-      rewriter.setInsertionPointToStart(branch.elseBlock());
-      mlir::func::CallOp::create(rewriter, function.getLoc(), worker,
-                                 mlir::ValueRange{arg});
-      rewriter.setInsertionPointToStart(branch.thenBlock());
+
+    // Closure drop functions start with an `emitRcReleaseBranch` `scf.if` whose
+    // `then` block drops the dead box. Move only that `then` block into the
+    // worklist worker and keep the refcount decrement in the entry function so
+    // non-final drops return without calling `__reussir_drop_join_or_run`.
+    mlir::scf::IfOp closureReleaseIf;
+    if (closure && function.getBody().hasOneBlock()) {
+      for (mlir::Operation &op : function.getBody().front()) {
+        if (auto ifOp = llvm::dyn_cast<mlir::scf::IfOp>(op)) {
+          closureReleaseIf = ifOp;
+          break;
+        }
+      }
     }
-    ReussirDropJoinOp::create(
-        rewriter, function.getLoc(),
-        mlir::FlatSymbolRefAttr::get(worker.getSymNameAttr()), arg);
-    if (branch)
-      rewriter.setInsertionPointAfter(branch);
-    mlir::func::ReturnOp::create(rewriter, function.getLoc());
+    if (closureReleaseIf) {
+      mlir::Block *workerEntry = worker.addEntryBlock();
+      mlir::Block &thenBlock = closureReleaseIf.getThenRegion().front();
+      mlir::Operation *thenYield = thenBlock.getTerminator();
+      workerEntry->getOperations().splice(
+          workerEntry->end(), thenBlock.getOperations(), thenBlock.begin(),
+          thenYield->getIterator());
+      rewriter.replaceUsesWithIf(function.getArgument(0), worker.getArgument(0),
+                                 [&](mlir::OpOperand &use) {
+                                   return worker->isAncestor(use.getOwner());
+                                 });
+      rewriter.setInsertionPointToEnd(workerEntry);
+      mlir::func::ReturnOp::create(rewriter, function.getLoc());
+      rewriter.setInsertionPoint(thenYield);
+      ReussirDropJoinOp::create(
+          rewriter, function.getLoc(),
+          mlir::FlatSymbolRefAttr::get(worker.getSymNameAttr()),
+          function.getArgument(0));
+    } else {
+      worker.getBody().takeBody(function.getBody());
+      rewriter.setInsertionPointToStart(function.addEntryBlock());
+      auto arg = function.getArgument(0);
+      auto rc = llvm::dyn_cast<RcType>(arg.getType());
+      mlir::scf::IfOp branch;
+      if (!closure && rc && rc.getCapability() == Capability::shared &&
+          rc.getAtomicKind() == AtomicKind::normal &&
+          !llvm::isa<FFIObjectType, ClosureType>(rc.getElementType())) {
+        // Non-final decrements need no destruction scope.
+        auto count = ReussirRcFetchOp::create(rewriter, function.getLoc(), arg);
+        auto one = mlir::arith::ConstantIndexOp::create(rewriter,
+                                                        function.getLoc(), 1);
+        auto unique = mlir::arith::CmpIOp::create(
+            rewriter, function.getLoc(), mlir::arith::CmpIPredicate::eq,
+            count.getRefCount(), one);
+        branch =
+            mlir::scf::IfOp::create(rewriter, function.getLoc(), unique, true);
+        rewriter.setInsertionPointToStart(branch.elseBlock());
+        mlir::func::CallOp::create(rewriter, function.getLoc(), worker,
+                                   mlir::ValueRange{arg});
+        rewriter.setInsertionPointToStart(branch.thenBlock());
+      }
+      ReussirDropJoinOp::create(
+          rewriter, function.getLoc(),
+          mlir::FlatSymbolRefAttr::get(worker.getSymNameAttr()), arg);
+      if (branch)
+        rewriter.setInsertionPointAfter(branch);
+      mlir::func::ReturnOp::create(rewriter, function.getLoc());
+    }
     if (!closure || !isForwardDrop(module))
       continue;
-    // Queue the box free first, then captures in reverse, for forward LIFO cleanup.
+    // Queue the box free first, then captures in reverse, for forward LIFO
+    // cleanup.
     llvm::SmallVector<ReussirRefDropOp> drops;
     ReussirTokenFreeOp free;
     worker.walk([&](ReussirRefDropOp drop) { drops.push_back(drop); });
@@ -843,21 +878,10 @@ void emitWorklistDecrement(mlir::Value rc, mlir::Location loc,
     emitWorklistRelease(rc, loc, rewriter, symbols, run, tailRecursiveDrops);
     return;
   }
-  bool atomic = type.getAtomicKind() == AtomicKind::atomic;
-  mlir::Value count =
-      atomic ? ReussirRcFetchSubOp::create(rewriter, loc, rc).getRefCount()
-             : ReussirRcFetchOp::create(rewriter, loc, rc).getRefCount();
-  mlir::Value one = mlir::arith::ConstantIndexOp::create(rewriter, loc, 1);
-  mlir::Value unique = mlir::arith::CmpIOp::create(
-      rewriter, loc, mlir::arith::CmpIPredicate::eq, count, one);
-  auto branch = mlir::scf::IfOp::create(rewriter, loc, unique, !atomic);
-  if (!atomic) {
-    rewriter.setInsertionPointToStart(branch.elseBlock());
-    ReussirRcSetOp::create(
-        rewriter, loc, rc,
-        mlir::arith::SubIOp::create(rewriter, loc, count, one));
-  }
-  rewriter.setInsertionPointToStart(branch.thenBlock());
-  emitWorklistRelease(rc, loc, rewriter, symbols, run, tailRecursiveDrops);
+  emitRcReleaseBranch(rewriter, loc, rc,
+                      [&](mlir::OpBuilder &, mlir::Location) {
+                        emitWorklistRelease(rc, loc, rewriter, symbols, run,
+                                            tailRecursiveDrops);
+                      });
 }
 } // namespace reussir

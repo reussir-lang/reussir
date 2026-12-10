@@ -4209,6 +4209,36 @@ bool leavesCountsAlone(mlir::Operation *op) {
   return effects && effects.onlyHasEffect<mlir::MemoryEffects::Read>();
 }
 
+mlir::scf::IfOp emitRcReleaseBranch(
+    mlir::OpBuilder &builder, mlir::Location loc, mlir::Value rcPtr,
+    llvm::function_ref<void(mlir::OpBuilder &, mlir::Location)> emitOnLast,
+    std::optional<bool> expectedLast) {
+  const bool atomic =
+      llvm::cast<RcType>(rcPtr.getType()).getAtomicKind() == AtomicKind::atomic;
+  mlir::Value count =
+      atomic ? ReussirRcFetchSubOp::create(builder, loc, rcPtr).getRefCount()
+             : ReussirRcFetchOp::create(builder, loc, rcPtr).getRefCount();
+  mlir::Value one = mlir::arith::ConstantIndexOp::create(builder, loc, 1);
+  mlir::Value isLast = mlir::arith::CmpIOp::create(
+      builder, loc, mlir::arith::CmpIPredicate::eq, count, one);
+  mlir::Value cond =
+      expectedLast
+          ? ReussirExpectOp::create(builder, loc, isLast, *expectedLast)
+                .getLikely()
+          : isLast;
+  auto branch = mlir::scf::IfOp::create(builder, loc, cond, !atomic);
+  mlir::OpBuilder::InsertionGuard guard(builder);
+  if (!atomic) {
+    builder.setInsertionPointToStart(branch.elseBlock());
+    mlir::Value decremented =
+        mlir::arith::SubIOp::create(builder, loc, count, one);
+    ReussirRcSetOp::create(builder, loc, rcPtr, decremented);
+  }
+  builder.setInsertionPointToStart(branch.thenBlock());
+  emitOnLast(builder, loc);
+  return branch;
+}
+
 mlir::LogicalResult emitOwnershipAcquisition(mlir::Value value,
                                              mlir::OpBuilder &builder,
                                              mlir::Location loc,

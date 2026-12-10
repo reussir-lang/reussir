@@ -16,13 +16,25 @@
 import core::intrinsic::array;
 
 pub struct Leaf { v: i64 }
+pub enum Tree {
+    Leaf(Arc<(i64) -> i64>),
+    Node(Tree, Tree),
+}
 
 pub fn make_job() -> Arc<(i64) -> i64> {
     let leaf = Arc<Leaf> { v: 3 };
-    let table = array::splat<Arc<[i64; 8]>>(1);
+    let table = array::splat<Arc<[Arc<Leaf>; 8]>>(Arc<Leaf> { v: 1 });
+    let tree = Arc<Tree>::Node{
+        Arc<Tree>::Leaf{|x : i64| x + leaf.v},
+        Arc<Tree>::Leaf{|x : i64| x}
+    };
     |n : i64| {
-        let updated = array::set(table, n % 8, n);
-        leaf.v + array::get(updated, n % 8)
+        let updated = array::set(table, n % 8, Arc<Leaf> { v: n });
+        let base = match tree {
+            Tree::Node(Tree::Leaf(f), _) => f(0),
+            _ => 0
+        };
+        base + array::get(updated, n % 8).v
     }
 }
 extern "C" trampoline "make_job_ffi" = make_job;

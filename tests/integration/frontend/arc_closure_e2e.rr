@@ -56,3 +56,30 @@ pub fn test_unused() -> i64 {
     7
 }
 extern "C" trampoline "test_unused_ffi" = test_unused;
+
+// `Arc` closures inside a worklist-dropped recursive `Arc` enum, plus match
+// coloring and calling through an inferred generic identity function.
+pub enum Tree {
+    Leaf(Arc<(i64) -> i64>),
+    Node(Tree, Tree),
+}
+
+fn id<T>(x: T) -> T { x }
+
+fn choose(flag: bool, k: i64) -> Arc<(i64) -> i64> {
+    match flag {
+        true => |x: i64| x + k,
+        false => |x: i64| x - k
+    }
+}
+
+pub fn test_tree_and_match() -> i64 {
+    let f = id(choose(true, 10));
+    let g = id(choose(false, 3));
+    let t = Arc<Tree>::Node{Arc<Tree>::Leaf{f}, Arc<Tree>::Leaf{g}};
+    match t {
+        Tree::Node(Tree::Leaf(a), Tree::Leaf(b)) => a(5) + b(5),
+        _ => 0
+    }
+}
+extern "C" trampoline "test_tree_and_match_ffi" = test_tree_and_match;

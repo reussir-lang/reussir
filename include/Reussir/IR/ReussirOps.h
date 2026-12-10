@@ -25,6 +25,7 @@
 #include <mlir/Dialect/Func/IR/FuncOps.h>
 #include <mlir/Dialect/LLVMIR/LLVMAttrs.h>
 #include <mlir/Dialect/Ptr/IR/PtrTypes.h>
+#include <mlir/Dialect/SCF/IR/SCF.h>
 #include <mlir/IR/Builders.h>
 #include <mlir/IR/BuiltinOps.h>
 #include <mlir/IR/SymbolTable.h>
@@ -32,6 +33,7 @@
 #include <mlir/Interfaces/InferTypeOpInterface.h>
 #include <mlir/Interfaces/LoopLikeInterface.h>
 #include <mlir/Interfaces/SideEffectInterfaces.h>
+#include <optional>
 
 #include "Reussir/IR/ReussirAttrs.h"
 #include "Reussir/IR/ReussirEnumAttrs.h"
@@ -103,6 +105,15 @@ void inheritSanitizerPassthrough(mlir::ModuleOp moduleOp,
 //   + otherwise, the function is a no-op.
 //
 //===----------------------------------------------------------------------===//
+/// Emit the reference-count decrement test for a shared RC box `rcPtr`.
+/// An atomic box subtracts with one `rc.fetch_sub` and branches only when the
+/// previous count was 1. A normal box loads with `rc.fetch`, branches on count
+/// 1, and stores `count - 1` on the shared `else` branch.
+mlir::scf::IfOp emitRcReleaseBranch(
+    mlir::OpBuilder &builder, mlir::Location loc, mlir::Value rcPtr,
+    llvm::function_ref<void(mlir::OpBuilder &, mlir::Location)> emitOnLast,
+    std::optional<bool> expectedLast = std::nullopt);
+
 mlir::LogicalResult emitOwnershipAcquisition(mlir::Value value,
                                              mlir::OpBuilder &builder,
                                              mlir::Location loc,
