@@ -33,7 +33,6 @@
 #include <mlir/Interfaces/InferTypeOpInterface.h>
 #include <mlir/Interfaces/LoopLikeInterface.h>
 #include <mlir/Interfaces/SideEffectInterfaces.h>
-#include <optional>
 
 #include "Reussir/IR/ReussirAttrs.h"
 #include "Reussir/IR/ReussirEnumAttrs.h"
@@ -111,8 +110,7 @@ void inheritSanitizerPassthrough(mlir::ModuleOp moduleOp,
 /// 1, and stores `count - 1` on the shared `else` branch.
 mlir::scf::IfOp emitRcReleaseBranch(
     mlir::OpBuilder &builder, mlir::Location loc, mlir::Value rcPtr,
-    llvm::function_ref<void(mlir::OpBuilder &, mlir::Location)> emitOnLast,
-    std::optional<bool> expectedLast = std::nullopt);
+    llvm::function_ref<void(mlir::OpBuilder &, mlir::Location)> emitOnLast);
 
 mlir::LogicalResult emitOwnershipAcquisition(mlir::Value value,
                                              mlir::OpBuilder &builder,

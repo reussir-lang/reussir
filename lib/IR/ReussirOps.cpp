@@ -4211,8 +4211,7 @@ bool leavesCountsAlone(mlir::Operation *op) {
 
 mlir::scf::IfOp emitRcReleaseBranch(
     mlir::OpBuilder &builder, mlir::Location loc, mlir::Value rcPtr,
-    llvm::function_ref<void(mlir::OpBuilder &, mlir::Location)> emitOnLast,
-    std::optional<bool> expectedLast) {
+    llvm::function_ref<void(mlir::OpBuilder &, mlir::Location)> emitOnLast) {
   const bool atomic =
       llvm::cast<RcType>(rcPtr.getType()).getAtomicKind() == AtomicKind::atomic;
   mlir::Value count =
@@ -4221,12 +4220,7 @@ mlir::scf::IfOp emitRcReleaseBranch(
   mlir::Value one = mlir::arith::ConstantIndexOp::create(builder, loc, 1);
   mlir::Value isLast = mlir::arith::CmpIOp::create(
       builder, loc, mlir::arith::CmpIPredicate::eq, count, one);
-  mlir::Value cond =
-      expectedLast
-          ? ReussirExpectOp::create(builder, loc, isLast, *expectedLast)
-                .getLikely()
-          : isLast;
-  auto branch = mlir::scf::IfOp::create(builder, loc, cond, !atomic);
+  auto branch = mlir::scf::IfOp::create(builder, loc, isLast, !atomic);
   mlir::OpBuilder::InsertionGuard guard(builder);
   if (!atomic) {
     builder.setInsertionPointToStart(branch.elseBlock());
