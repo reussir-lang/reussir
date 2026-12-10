@@ -1,0 +1,80 @@
+// Three `Arc` closure jobs, each shared by OS threads. Each call builds new
+// `Arc` records that Perceus reuse can place in the storage of dead ones:
+// `bump` reuses its unique argument, and the slot that `array::set` or
+// `cell::set` overwrites gives its storage to the next record. A reused
+// box must start with a count of 1. A count of 0 shows as a leak or a use
+// after free in the sanitizer legs (arc-reuse-asan.rr, arc-reuse-tsan.rr).
+// Each call also checks with `object::is_unique` that a record that `bump`
+// built in reused storage has a count of 1. The driver checks each sum.
+
+// REQUIRES: openmp
+// RUN: %rrc %s -o %t.o --relocation-mode pic
+// RUN: %cc %openmp_flags %t.o %S/arc_reuse_parallel.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.exe
+// RUN: %rrc %s -o %t.opt.o --relocation-mode pic -Oaggressive
+// RUN: %cc %openmp_flags %t.opt.o %S/arc_reuse_parallel.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe
+
+import core::intrinsic::array;
+import core::intrinsic::cell;
+import core::object;
+
+pub struct Leaf { v: i64 }
+
+fn bump(a: Arc<Leaf>) -> Arc<Leaf> { Arc<Leaf> { v: a.v + 1 } }
+
+// Gives n + 1 when the reused record is unique.
+fn fresh(n: i64) -> i64 {
+    let b = bump(Arc<Leaf> { v: n });
+    if object::is_unique(b) { b.v } else { 1000000 }
+}
+
+// Each call gives 1 + n + 31 + (n + 1).
+pub fn make_slots() -> Arc<(i64) -> i64> {
+    let leaf = Arc<Leaf> { v: 1 };
+    let slots = array::splat<Arc<[Arc<Leaf>; 8]>>(Arc<Leaf> { v: 31 });
+    |n : i64| {
+        let updated = array::set(slots, n % 8, Arc<Leaf> { v: n });
+        leaf.v + array::get(updated, n % 8).v + array::get(slots, n % 8).v + fresh(n)
+    }
+}
+extern "C" trampoline "make_slots_ffi" = make_slots;
+
+// Each call gives (n + 2) + 12 + 40 + (n + 1).
+pub fn make_bump() -> Arc<(i64) -> i64> {
+    let base = Arc<Leaf> { v: 11 };
+    let guarded = cell::alloc<Mutex<Arc<Leaf>>>(Arc<Leaf> { v: 40 });
+    |n : i64| {
+        cell::set(guarded, Arc<Leaf> { v: 40 });
+        bump(bump(Arc<Leaf> { v: n })).v + bump(base).v + cell::get(guarded).v + fresh(n)
+    }
+}
+extern "C" trampoline "make_bump_ffi" = make_bump;
+
+// Each call gives 9 + 2n + 3 + 5 + (n + 1).
+pub fn make_dynamic() -> Arc<(i64) -> i64> {
+    let counter = cell::alloc<Atomic<i64>>(9);
+    let slots = array::splat<Arc<[Arc<Leaf>; ?]>>(5, Arc<Leaf> { v: 3 });
+    |n : i64| {
+        let updated = array::set(slots, n % 5, Arc<Leaf> { v: 2 * n });
+        cell::get(counter) + array::get(updated, n % 5).v + array::get(slots, 0).v
+            + (array::dim(slots, 0) as i64) + fresh(n)
+    }
+}
+extern "C" trampoline "make_dynamic_ffi" = make_dynamic;
+
+// Splits one reference into two, so that each thread owns one.
+pub struct [value] Pair { keep: Arc<(i64) -> i64>, extra: Arc<(i64) -> i64> }
+
+pub fn dup(job : Arc<(i64) -> i64>) -> Pair { Pair { keep: job, extra: job } }
+extern "C" trampoline "dup_ffi" = dup;
+
+fn go(job : Arc<(i64) -> i64>, n : i64, acc : i64) -> i64 {
+    if n > 0 { go(job, n - 1, acc + job(n)) } else { acc }
+}
+
+pub fn worker(job : Arc<(i64) -> i64>, steps : i64) -> i64 { go(job, steps, 0) }
+extern "C" trampoline "worker_ffi" = worker;
+
+pub fn finish(job : Arc<(i64) -> i64>) -> i64 { job(0) }
+extern "C" trampoline "finish_ffi" = finish;

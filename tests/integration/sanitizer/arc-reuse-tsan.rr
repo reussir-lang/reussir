@@ -1,0 +1,14 @@
+// REQUIRES: tsan, openmp
+// TSan leg of `frontend/arc_reuse_parallel.rr`: threads share `Arc` closure
+// jobs whose calls build `Arc` records in reused storage. A box freed while
+// another thread uses it shows as a data race.
+
+// RUN: %rrc %S/../frontend/arc_reuse_parallel.rr -o %t.none.ll -t llvm-ir --relocation-mode pic -Onone --sanitizer thread --nullary-variant-encoding arch-independent
+// RUN: %cc %tsan_flags -c -x ir %t.none.ll -o %t.none.o
+// RUN: %cc %tsan_flags %openmp_flags %t.none.o %S/../frontend/arc_reuse_parallel.c %reussir_rt_tsan -o %t.none.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: TSAN_OPTIONS=abort_on_error=1:halt_on_error=1:ignore_noninstrumented_modules=1:suppressions=%S/Inputs/tsan-libomp.supp %t.none.exe
+
+// RUN: %rrc %S/../frontend/arc_reuse_parallel.rr -o %t.aggr.ll -t llvm-ir --relocation-mode pic -Oaggressive --sanitizer thread --nullary-variant-encoding arch-independent
+// RUN: %cc %tsan_flags -c -x ir %t.aggr.ll -o %t.aggr.o
+// RUN: %cc %tsan_flags %openmp_flags %t.aggr.o %S/../frontend/arc_reuse_parallel.c %reussir_rt_tsan -o %t.aggr.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: TSAN_OPTIONS=abort_on_error=1:halt_on_error=1:ignore_noninstrumented_modules=1:suppressions=%S/Inputs/tsan-libomp.supp %t.aggr.exe
