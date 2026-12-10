@@ -1,0 +1,21 @@
+// Perceus reuse of an `Arc` box: `bump` builds its result in the storage of
+// its unique argument. The release of an atomic box sets the count to 0, so
+// the new record must store a count of 1. The driver reads the count word.
+
+// RUN: %rrc %s -o %t.o --relocation-mode pic
+// RUN: %cc %t.o %S/arc_reuse_e2e.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.exe
+// RUN: %rrc %s -o %t.opt.o --relocation-mode pic -Oaggressive
+// RUN: %cc %t.opt.o %S/arc_reuse_e2e.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe
+
+pub struct Leaf { v: i64 }
+
+pub fn make() -> Arc<Leaf> { Arc<Leaf> { v: 1 } }
+extern "C" trampoline "make_ffi" = make;
+
+pub fn bump(a: Arc<Leaf>) -> Arc<Leaf> { Arc<Leaf> { v: a.v + 1 } }
+extern "C" trampoline "bump_ffi" = bump;
+
+pub fn take(a: Arc<Leaf>) -> i64 { a.v }
+extern "C" trampoline "take_ffi" = take;
