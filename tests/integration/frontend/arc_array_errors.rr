@@ -12,6 +12,8 @@ fn plain_element(p: Plain) -> i64 { array::splat<Arc<[Plain; 2]>>(p); 0 }
 // CHECK-DAG: cannot reconcile thread-safety: expected `[i64; 4]`, found `Arc<[i64; 4]>`
 fn uncolor(a: Arc<[i64; 4]>) -> [i64; 4] { a }
 
-// An element is one slot: an `Arc` record or integer, not an `Arc` array.
-// CHECK-DAG: array element type `Arc<[i64; 2]>` is not supported yet (an `Arc` of an array or a closure)
+// An element is one slot: an `Arc` record or integer, not an `Arc` array or closure.
+// CHECK-DAG: array element type `Arc<[i64; 2]>` is not supported yet (an `Arc` of a nested array)
 fn nested(a: [Arc<[i64; 2]>; 2]) -> i64 { 0 }
+// CHECK-DAG: array element type `Arc<i64 -> i64>` is not supported yet (an `Arc` of a closure)
+fn closure_elem(a: [Arc<(i64) -> i64>; 2]) -> i64 { 0 }

@@ -972,13 +972,25 @@ pub fn array_element_rejection<'tcx>(
             },
         },
         TyKind::Arc(inner) => match inner.kind() {
-            TyKind::BigInt(_) => None,
-            TyKind::Record { def, .. }
-                if matches!(cap_of(*def), Some(DefaultCap::Shared) | None) =>
-            {
-                None
-            }
-            _ => Some("an `Arc` of an array or a closure"),
+            // Generic, associated, hole, and error-recovery types defer to
+            // monomorphization or avoid secondary errors.
+            TyKind::BigInt(_)
+            | TyKind::Generic(_)
+            | TyKind::Assoc { .. }
+            | TyKind::Hole(_)
+            | TyKind::Bottom => None,
+            TyKind::Record { def, flex, .. } => match flex {
+                Flexivity::Flex | Flexivity::Rigid => Some("an `Arc` of a regional record"),
+                _ => match cap_of(*def) {
+                    Some(DefaultCap::Shared) | None => None,
+                    Some(DefaultCap::Value) => Some("an `Arc` of a `[value]` record"),
+                    Some(DefaultCap::Regional) => Some("an `Arc` of a `[regional]` record"),
+                },
+            },
+            TyKind::Array { .. } => Some("an `Arc` of a nested array"),
+            TyKind::DevArray { .. } => Some("an `Arc` of a device array"),
+            TyKind::Closure { .. } => Some("an `Arc` of a closure"),
+            _ => Some("an unsupported `Arc` element"),
         },
         TyKind::Cell { .. } => Some("a cell"),
         TyKind::Tuple(_) => {

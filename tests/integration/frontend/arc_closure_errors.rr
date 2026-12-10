@@ -10,6 +10,16 @@ fn capture(p: Plain) -> Arc<(i64) -> i64> { |x: i64| x + p.v }
 // CHECK-DAG: `Arc<Plain -> i64>` is ill-formed: member `closure argument 0` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
 fn parameter() -> Arc<(Plain) -> i64> { |p: Plain| p.v }
 
+// A capture type solved through inference is checked after zonking.
+// CHECK-DAG: an `Arc` closure cannot capture `p`: it is a plain `[shared]` rc box whose refcount is not atomic
+fn inferred_capture() -> i64 {
+    let apply = |p| {
+        let h: Arc<() -> i64> = || { let _ = p; 0 };
+        h()
+    };
+    apply(Plain { v: 1 })
+}
+
 // The coloring is part of the type, in the two directions.
 // CHECK-DAG: cannot reconcile thread-safety: expected `i64 -> i64`, found `Arc<i64 -> i64>`
 fn uncolor(f: Arc<(i64) -> i64>) -> (i64) -> i64 { f }
