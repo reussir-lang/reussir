@@ -2401,12 +2401,17 @@ def ReussirClosureEvalOp : ReussirClosureOp<"eval", []> {
     Without `with` arguments, the operation takes a fully applied closure and
     evaluates it. The output is the result of the closure if exists.
 
+    The closure must be unique. The `evaluate` function of the closure takes
+    the payload and frees the box before the body, also for an atomic box.
+    Use `closure.uniqify` first on a closure that can be shared.
+
     With `with` arguments, the operation is the FUSED form of apply-then-eval:
     the arguments must match the closure's remaining input types exactly, and
-    the operation behaves as one `closure.uniqify` followed by one
-    `closure.apply` per argument followed by the plain eval — i.e. a single
-    uniqueness resolution for the whole pack instead of one per application
-    (ConvertToSTD expands it exactly so). The fused form is produced
+    the operation behaves as one `closure.apply` per argument followed by the
+    plain eval. ConvertToSTD expands it so. Like `closure.apply`, the fused
+    form needs a unique closure: when a check is necessary, the operand is
+    the result of one `closure.uniqify` for the whole pack instead of one per
+    application. The fused form is produced
     by `reussir-closure-beta-reduction`, which folds single-use
     uniqify/apply chains into the pack; like the plain form it CONSUMES the
     closure and its argument pack, so argument ownership needs no special
