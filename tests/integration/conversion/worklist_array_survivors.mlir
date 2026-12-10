@@ -26,8 +26,10 @@ module {
 
 // -----
 
-!handle = !reussir.rc<!reussir.ffi_object<"ArrayHandle", @handle_drop> shared atomic>
-!nullable = !reussir.nullable<!handle>
+!handle = !reussir.rc<!reussir.ffi_object<"ArrayHandle", @handle_drop>>
+!box = !reussir.record<compound "Box" { !handle }>
+!rc_box = !reussir.rc<!box shared atomic>
+!nullable = !reussir.nullable<!rc_box>
 !array = !reussir.array<2 x ? x !nullable>
 
 module {
@@ -48,7 +50,7 @@ module {
 // CHECK: scf.if
 // CHECK-NEXT: reussir.drop.defer_indexed
 // CHECK-NEXT: {{.*}}reussir.nullable.coerce
-// CHECK-NEXT: reussir.drop.defer @_RNvC{{[0-9]+}}REUSSIR_DROP_release_forward{{[A-Za-z0-9_]+}}
+// CHECK-NEXT: reussir.rc.defer @_RNvC{{[0-9]+}}REUSSIR_DROP_release_forward{{[A-Za-z0-9_]+}}
 // CHECK: arith.select
 // CHECK: scf.yield
 
