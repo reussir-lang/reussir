@@ -6,6 +6,7 @@ extern long test_shared_ffi(void);
 extern long test_partial_ffi(void);
 extern long test_member_ffi(void);
 extern long test_unused_ffi(void);
+extern long test_tree_and_match_ffi(void);
 
 static void expect(const char *name, long got, long want) {
   if (got != want) {
@@ -20,5 +21,6 @@ int main(void) {
   expect("partial", test_partial_ffi(), 42 + 43 + 11);
   expect("member", test_member_ffi(), 8 + 1000);
   expect("unused", test_unused_ffi(), 7);
+  expect("tree_and_match", test_tree_and_match_ffi(), 15 + 2);
   return 0;
 }

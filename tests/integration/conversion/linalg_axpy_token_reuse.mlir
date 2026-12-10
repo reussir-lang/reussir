@@ -11,10 +11,11 @@
 // region — so TokenReuse sees two dead exact-size array tokens feeding the
 // result's token.alloc, across the pending tensor code.
 //
-// Both reuses fire at the ensure tier (Score=2), unadjusted: exact-size array
-// boxes are already first-class donors. After rc-create-sink/fusion the unique
-// path degenerates to reinterpreting the dead box as the new one (`skip_rc`) —
-// no free, no alloc, no refcount write.
+// The fresh destination reuses one dying exact-size array token at the ensure
+// tier (Score=2), while `with_unique_view(%fresh)` folds directly in place
+// with no dead clone allocation. After rc-create-sink/fusion the unique path
+// degenerates to reinterpreting the dead box as the new one (`skip_rc`) — no
+// free, no alloc, no refcount write.
 //
 // Contract note (why this is sound here and not in general): the kernel still
 // READS the donor's payload after the create — the loops materialize later,
@@ -32,7 +33,7 @@
 // REUSE: reussir.array.create extents() token(%[[TOKEN]] : {{.*}}) : {{.*}}{{$}}
 
 // REMARK: remark: [Passed] TokenReused | Category:TokenReuse:OneShot | Function=axpy | AvailableTokens=2, CompatibleTokens=2, RemarkId={{[0-9]+}}, Score=2, Source=loc({{.*}}), Strategy=ensure
-// REMARK: remark: [Passed] TokenReused | Category:TokenReuse:OneShot | Function=axpy | AvailableTokens=1, CompatibleTokens=1, RemarkId={{[0-9]+}}, Score=2, Source=loc({{.*}}), Strategy=ensure
+// REMARK-NOT: TokenReused
 
 #map = affine_map<(d0) -> (d0)>
 !vec = !reussir.array<64 x i32>

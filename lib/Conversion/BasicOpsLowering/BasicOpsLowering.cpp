@@ -2514,13 +2514,15 @@ struct ReussirClosureCreateOpConversionPattern
 // help. Only fires when the basic-ops lowering ran with `closure-wpd` (the
 // module marker attribute).
 static void emitClosureWpdTest(mlir::ConversionPatternRewriter &rewriter,
-                               mlir::Operation *op, ClosureType closureType,
+                               mlir::Operation *op, RcType rcClosureType,
                                mlir::Value vtable) {
   if (!op->getParentOfType<mlir::ModuleOp>()->hasAttr(kClosureWpdModuleAttr))
     return;
+  auto closureType = llvm::cast<ClosureType>(rcClosureType.getElementType());
   ReussirClosureWpdTestOp::create(
       rewriter, op->getLoc(), vtable,
-      rewriter.getStringAttr(closureWpdTypeId(closureType)));
+      rewriter.getStringAttr(
+          closureWpdTypeId(closureType, rcClosureType.getAtomicKind())));
 }
 
 struct ReussirRcDecOpConversionPattern
@@ -2571,7 +2573,7 @@ struct ReussirRcDecOpConversionPattern
       auto vtable =
           mlir::LLVM::LoadOp::create(rewriter, loc, llvmPtrType, vtablePtr);
       vtable.setInvariantGroup(true);
-      emitClosureWpdTest(rewriter, op, closureTy, vtable);
+      emitClosureWpdTest(rewriter, op, rcPtrTy, vtable);
 
       // Create LLVM struct type for vtable: { void*, void*, void* }
       // representing { drop, clone, evaluate } function pointers
@@ -2879,9 +2881,7 @@ struct ReussirClosureCloneOpConversionPattern
     auto vtable =
         mlir::LLVM::LoadOp::create(rewriter, loc, llvmPtrType, vtablePtr);
     vtable.setInvariantGroup(true);
-    emitClosureWpdTest(rewriter, op,
-                       llvm::cast<ClosureType>(op.getType().getElementType()),
-                       vtable);
+    emitClosureWpdTest(rewriter, op, op.getType(), vtable);
 
     // Create LLVM struct type for vtable: { void*, void*, void* }
     // representing { drop, clone, evaluate } function pointers
@@ -2937,9 +2937,7 @@ struct ReussirClosureEvalOpConversionPattern
     auto vtable =
         mlir::LLVM::LoadOp::create(rewriter, loc, llvmPtrType, vtablePtr);
     vtable.setInvariantGroup(true);
-    emitClosureWpdTest(rewriter, op,
-                       llvm::cast<ClosureType>(rcClosureType.getElementType()),
-                       vtable);
+    emitClosureWpdTest(rewriter, op, rcClosureType, vtable);
 
     // Create LLVM struct type for vtable: { void*, void*, void* }
     // representing { drop, clone, evaluate } function pointers
@@ -4422,11 +4420,14 @@ struct BasicOpsLoweringPass
           moduleOp.lookupSymbol<ReussirClosureVtableOp>(op.getVtableAttr());
       if (!vtable || vtable->hasAttr(kClosureWpdTypeIdAttr))
         return;
+      RcType rcClosureType = op.getClosure().getType();
       auto closureType =
-          llvm::cast<ClosureType>(op.getClosure().getType().getElementType());
+          llvm::cast<ClosureType>(rcClosureType.getElementType());
       vtable->setAttr(
           kClosureWpdTypeIdAttr,
-          mlir::StringAttr::get(ctx, closureWpdTypeId(closureType)));
+          mlir::StringAttr::get(
+              ctx,
+              closureWpdTypeId(closureType, rcClosureType.getAtomicKind())));
     });
     moduleOp->setAttr(kClosureWpdModuleAttr, mlir::UnitAttr::get(ctx));
   }
