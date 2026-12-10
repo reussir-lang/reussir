@@ -37,30 +37,29 @@ bool isAtomicBox(mlir::Value rcPtr) {
 
 // The unique path of a plain decrement keeps the count at 1, so a create
 // that reuses its storage can skip the count store. An atomic decrement
-// (`rc.fetch_sub`) sets the count to 0. This function finds if `token` can
-// come from the storage of an atomic box.
-bool mayReuseAtomicBox(mlir::Value token) {
+// (`rc.fetch_sub`) sets the count to 0. This function returns true only if
+// each box that `token` can come from is a plain box.
+bool keepsCountOfOne(mlir::Value token) {
   mlir::Operation *def = token.getDefiningOp();
   if (!def)
     return false;
   return llvm::TypeSwitch<mlir::Operation *, bool>(def)
-      .Case(
-          [](ReussirRcReinterpretOp op) { return isAtomicBox(op.getRcPtr()); })
-      .Case([](ReussirRcDecOp op) { return isAtomicBox(op.getRcPtr()); })
+      .Case<ReussirRcReinterpretOp, ReussirRcDecOp>(
+          [](auto op) { return !isAtomicBox(op.getRcPtr()); })
       .Case([](ReussirTokenLaunderOp op) {
-        return mayReuseAtomicBox(op.getToken());
+        return keepsCountOfOne(op.getToken());
       })
       .Case([](ReussirNullableCoerceOp op) {
-        return mayReuseAtomicBox(op.getNullable());
+        return keepsCountOfOne(op.getNullable());
       })
       .Case([](ReussirNullableCreateOp op) {
-        return op.getPtr() && mayReuseAtomicBox(op.getPtr());
+        return !op.getPtr() || keepsCountOfOne(op.getPtr());
       })
       .Case([&](mlir::scf::IfOp op) {
         unsigned index = llvm::cast<mlir::OpResult>(token).getResultNumber();
-        return llvm::any_of(op->getRegions(), [&](mlir::Region &region) {
-          return !region.empty() &&
-                 mayReuseAtomicBox(
+        return llvm::all_of(op->getRegions(), [&](mlir::Region &region) {
+          return region.empty() ||
+                 keepsCountOfOne(
                      region.front().getTerminator()->getOperand(index));
         });
       })
@@ -118,7 +117,7 @@ struct SinkRcCreateIntoExpandedEnsurePattern
         create.getToken().getDefiningOp());
     if (!isMatchCandidate(create, ifOp))
       return mlir::failure();
-    bool skipRc = !mayReuseAtomicBox(ifOp.thenYield().getOperand(0));
+    bool skipRc = keepsCountOfOne(ifOp.thenYield().getOperand(0));
 
     auto newIf = mlir::scf::IfOp::create(
         rewriter, ifOp.getLoc(), create.getRcPtr().getType(),
