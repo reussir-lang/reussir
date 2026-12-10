@@ -280,7 +280,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             let hint = match inner.kind() {
                 TyKind::Array { .. } => {
                     format!(
-                        "construct it with `array::splat<Arc<{shown}>>` or                          `array::tabulate<Arc<{shown}>>`"
+                        "construct it with `array::splat<Arc<{shown}>>` or \
+                         `array::tabulate<Arc<{shown}>>`"
                     )
                 }
                 TyKind::Closure { .. } => {
