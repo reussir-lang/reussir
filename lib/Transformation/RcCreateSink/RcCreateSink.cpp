@@ -16,6 +16,7 @@
 #include "Reussir/IR/ReussirDialect.h"
 #include "Reussir/IR/ReussirOps.h"
 
+#include <llvm/ADT/TypeSwitch.h>
 #include <mlir/Dialect/Func/IR/FuncOps.h>
 #include <mlir/Dialect/SCF/IR/SCF.h>
 #include <mlir/IR/PatternMatch.h>
@@ -28,6 +29,43 @@ namespace reussir {
 #include "Reussir/Transformation/Passes.h.inc"
 
 namespace {
+
+bool isAtomicBox(mlir::Value rcPtr) {
+  return llvm::cast<RcType>(rcPtr.getType()).getAtomicKind() ==
+         AtomicKind::atomic;
+}
+
+// The unique path of a plain decrement keeps the count at 1, so a create
+// that reuses its storage can skip the count store. An atomic decrement
+// (`rc.fetch_sub`) sets the count to 0. This function finds if `token` can
+// come from the storage of an atomic box.
+bool mayReuseAtomicBox(mlir::Value token) {
+  mlir::Operation *def = token.getDefiningOp();
+  if (!def)
+    return false;
+  return llvm::TypeSwitch<mlir::Operation *, bool>(def)
+      .Case(
+          [](ReussirRcReinterpretOp op) { return isAtomicBox(op.getRcPtr()); })
+      .Case([](ReussirRcDecOp op) { return isAtomicBox(op.getRcPtr()); })
+      .Case([](ReussirTokenLaunderOp op) {
+        return mayReuseAtomicBox(op.getToken());
+      })
+      .Case([](ReussirNullableCoerceOp op) {
+        return mayReuseAtomicBox(op.getNullable());
+      })
+      .Case([](ReussirNullableCreateOp op) {
+        return op.getPtr() && mayReuseAtomicBox(op.getPtr());
+      })
+      .Case([&](mlir::scf::IfOp op) {
+        unsigned index = llvm::cast<mlir::OpResult>(token).getResultNumber();
+        return llvm::any_of(op->getRegions(), [&](mlir::Region &region) {
+          return !region.empty() &&
+                 mayReuseAtomicBox(
+                     region.front().getTerminator()->getOperand(index));
+        });
+      })
+      .Default(false);
+}
 
 template <typename CreateOp>
 struct SinkRcCreateIntoExpandedEnsurePattern
@@ -80,6 +118,7 @@ struct SinkRcCreateIntoExpandedEnsurePattern
         create.getToken().getDefiningOp());
     if (!isMatchCandidate(create, ifOp))
       return mlir::failure();
+    bool skipRc = !mayReuseAtomicBox(ifOp.thenYield().getOperand(0));
 
     auto newIf = mlir::scf::IfOp::create(
         rewriter, ifOp.getLoc(), create.getRcPtr().getType(),
@@ -95,8 +134,7 @@ struct SinkRcCreateIntoExpandedEnsurePattern
                                &newIf.getElseRegion().front(),
                                newIf.getElseRegion().front().begin());
 
-    rewriteRegionYield(rewriter, create, newIf.getThenRegion().front(),
-                       /*skipRc=*/true);
+    rewriteRegionYield(rewriter, create, newIf.getThenRegion().front(), skipRc);
     rewriteRegionYield(rewriter, create, newIf.getElseRegion().front(),
                        /*skipRc=*/false);
 
