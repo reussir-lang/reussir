@@ -312,7 +312,9 @@ public:
           if (auto nullable = llvm::dyn_cast<NullableType>(elementType))
             elementType = nullable.getPtrTy();
           if (auto rc = llvm::dyn_cast<RcType>(elementType);
-              rc && rc.getCapability() == Capability::shared) {
+              rc && rc.getCapability() == Capability::shared &&
+              !(rc.getAtomicKind() == AtomicKind::atomic &&
+                llvm::isa<FFIObjectType, ClosureType>(rc.getElementType()))) {
             auto loop = mlir::scf::WhileOp::create(
                 builder, loc, mlir::TypeRange{builder.getIndexType()},
                 mlir::ValueRange{cursor});
@@ -589,11 +591,11 @@ public:
   }
 
   // Release a dead box, including its payload and allocation.
+  // For atomic closures and FFI objects, callers delegate without a prior
+  // decrement so the vtable drop or cleanup hook owns the single fetch_sub.
   mlir::func::FuncOp releaseFunction(RcType type) {
     return function(type, WorklistRole::Release, [&](mlir::Value arg) {
       if (llvm::isa<FFIObjectType, ClosureType>(type.getElementType())) {
-        if (type.getAtomicKind() == AtomicKind::atomic)
-          ReussirRcIncOp::create(builder, loc, arg);
         auto dec = ReussirRcDecOp::create(builder, loc, NullableType{}, arg,
                                           mlir::IntegerAttr{},
                                           mlir::DenseI64ArrayAttr{});
@@ -833,6 +835,13 @@ void emitWorklistDecrement(mlir::Value rc, mlir::Location loc,
         ReussirRcIsImmediateOp::create(rewriter, loc, rewriter.getI1Type(), rc);
     auto branch = mlir::scf::IfOp::create(rewriter, loc, immediate, true);
     rewriter.setInsertionPointToStart(branch.elseBlock());
+  }
+  // Atomic closures and FFI objects decrement inside their own drop hook;
+  // pre-decrementing here would leave a zero count before that hook runs.
+  if (type.getAtomicKind() == AtomicKind::atomic &&
+      llvm::isa<FFIObjectType, ClosureType>(type.getElementType())) {
+    emitWorklistRelease(rc, loc, rewriter, symbols, run, tailRecursiveDrops);
+    return;
   }
   bool atomic = type.getAtomicKind() == AtomicKind::atomic;
   mlir::Value count =

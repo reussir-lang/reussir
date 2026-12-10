@@ -3609,8 +3609,21 @@ mlir::LogicalResult ReussirClosureYieldOp::verify() {
 // ClosureApplyOp verification
 //===----------------------------------------------------------------------===//
 mlir::LogicalResult ReussirClosureApplyOp::verify() {
+  RcType inputRcType = getClosure().getType();
+  RcType resultRcType = getApplied().getType();
+  if (inputRcType.getCapability() != resultRcType.getCapability())
+    return emitOpError("result closure capability must match input closure "
+                       "capability, got ")
+           << stringifyCapability(resultRcType.getCapability()) << ", expected "
+           << stringifyCapability(inputRcType.getCapability());
+  if (inputRcType.getAtomicKind() != resultRcType.getAtomicKind())
+    return emitOpError("result closure atomic kind must match input closure "
+                       "atomic kind, got ")
+           << stringifyAtomicKind(resultRcType.getAtomicKind()) << ", expected "
+           << stringifyAtomicKind(inputRcType.getAtomicKind());
+
   ClosureType closureType =
-      llvm::cast<ClosureType>(getClosure().getType().getElementType());
+      llvm::cast<ClosureType>(inputRcType.getElementType());
   mlir::Type argType = getArg().getType();
 
   // Get the input types of the closure
@@ -3751,9 +3764,35 @@ mlir::LogicalResult ReussirClosureCloneOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
+// ClosureInspectPayloadOp verification
+//===----------------------------------------------------------------------===//
+mlir::LogicalResult ReussirClosureInspectPayloadOp::verify() {
+  RefType boxRefType = getClosureBoxRef().getType();
+  RefType payloadRefType = getPayloadRef().getType();
+  ClosureBoxType boxType =
+      llvm::cast<ClosureBoxType>(boxRefType.getElementType());
+  uint64_t index = getPayloadIndex().getZExtValue();
+  auto payloadTypes = boxType.getPayloadTypes();
+  if (index >= payloadTypes.size())
+    return emitOpError("payload index out of bounds: ")
+           << index << " >= " << payloadTypes.size();
+  if (payloadRefType.getElementType() != payloadTypes[index])
+    return emitOpError("payload reference element type mismatch: expected ")
+           << payloadTypes[index] << ", got "
+           << payloadRefType.getElementType();
+  if (payloadRefType.getAtomicKind() != boxRefType.getAtomicKind())
+    return emitOpError("payload reference atomic kind must match closure box "
+                       "atomic kind, got ")
+           << stringifyAtomicKind(payloadRefType.getAtomicKind())
+           << ", expected " << stringifyAtomicKind(boxRefType.getAtomicKind());
+  return mlir::success();
+}
+
+//===----------------------------------------------------------------------===//
 // ClosureCursorOp verification
 //===----------------------------------------------------------------------===//
 mlir::LogicalResult ReussirClosureCursorOp::verify() {
+  RefType boxRefType = getClosureBoxRef().getType();
   RefType cursorRefType = getCursor().getType();
   mlir::Type elementType = cursorRefType.getElementType();
 
@@ -3761,6 +3800,11 @@ mlir::LogicalResult ReussirClosureCursorOp::verify() {
   if (!elementType.isInteger(8))
     return emitOpError("cursor element type must be i8, ")
            << "got: " << elementType;
+  if (cursorRefType.getAtomicKind() != boxRefType.getAtomicKind())
+    return emitOpError("cursor atomic kind must match closure box atomic "
+                       "kind, got ")
+           << stringifyAtomicKind(cursorRefType.getAtomicKind())
+           << ", expected " << stringifyAtomicKind(boxRefType.getAtomicKind());
 
   return mlir::success();
 }
@@ -3959,7 +4003,8 @@ mlir::LogicalResult ReussirPolyFFIOp::verify() {
 static mlir::LogicalResult
 emitArrayOwnershipAcquisition(mlir::Value view, mlir::OpBuilder &builder,
                               mlir::Location loc, mlir::Value delta,
-                              mlir::SymbolTableCollection *memberGlueSymbols);
+                              mlir::SymbolTableCollection *memberGlueSymbols,
+                              AtomicKind atomic = AtomicKind::normal);
 
 static mlir::LogicalResult
 emitOwnershipAcquisitionImpl(mlir::Value value, mlir::OpBuilder &builder,
@@ -4001,7 +4046,8 @@ emitOwnershipAcquisitionImpl(mlir::Value value, mlir::OpBuilder &builder,
                   builder, loc, getArrayViewMemRefType(arrayType), value)
                   .getView();
           return emitArrayOwnershipAcquisition(view, builder, loc, delta,
-                                               memberGlueSymbols);
+                                               memberGlueSymbols,
+                                               refType.getAtomicKind());
         }
 
         // A nullable RC pointer is the drop-side dual of
@@ -4173,14 +4219,16 @@ mlir::LogicalResult emitOwnershipAcquisition(mlir::Value value,
 static mlir::LogicalResult
 emitArrayOwnershipAcquisition(mlir::Value view, mlir::OpBuilder &builder,
                               mlir::Location loc, mlir::Value delta,
-                              mlir::SymbolTableCollection *memberGlueSymbols) {
+                              mlir::SymbolTableCollection *memberGlueSymbols,
+                              AtomicKind atomic) {
   return emitArrayElementTraversal(
       view, builder, loc,
       [&](mlir::OpBuilder &bodyBuilder, mlir::Location bodyLoc,
           mlir::Value elementRef) {
         return emitOwnershipAcquisitionImpl(elementRef, bodyBuilder, bodyLoc,
                                             delta, memberGlueSymbols);
-      });
+      },
+      atomic);
 }
 
 // The largest element count still worth unrolling: at or below it the

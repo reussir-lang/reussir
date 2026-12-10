@@ -2504,6 +2504,7 @@ def ReussirClosureInspectPayloadOp
     `[` $payloadIndex `]` `(` $closureBoxRef `)` `:` 
     functional-type(operands, results) attr-dict
   }];
+  let hasVerifier = 1;
 }
 
 def ReussirClosureCursorOp : ReussirClosureOp<"cursor", []> {
