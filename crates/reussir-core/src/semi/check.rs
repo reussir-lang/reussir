@@ -5897,6 +5897,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     span,
                 )
             }
+            CellFn::GetBounded | CellFn::SetBounded | CellFn::RmwBounded => {
+                self.infer_bounded_cell_intrinsic(fc, func, &name, span)
+            }
             CellFn::Rdlock => {
                 // `rdlock(cell, reader)`: the reader runs over a *clone* of
                 // the element inside the shared read lock — `reader : T -> ρ`
@@ -5926,6 +5929,103 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 )
             }
         }
+    }
+
+    /// Check `get_bounded(cell, limit)`, `set_bounded(cell, limit, value)` and
+    /// `rmw_bounded(cell, limit, update)`: the unbounded forms with a `u64`
+    /// combine limit after the cell.
+    fn infer_bounded_cell_intrinsic(
+        &mut self,
+        fc: &surface::FuncCall,
+        func: crate::intrinsic::CellFn,
+        name: &str,
+        span: Option<Span>,
+    ) -> Expr<'tcx> {
+        use crate::intrinsic::{CellFn, IntrinsicOp};
+
+        let op = IntrinsicOp::Cell { func };
+        match (func, fc.args.as_slice()) {
+            (CellFn::GetBounded, [cell, limit]) => {
+                let Some((cell, limit, elem)) =
+                    self.bounded_cell_head(cell, limit, func, name, span)
+                else {
+                    return self.poison(span);
+                };
+                self.mk_expr(
+                    ExprKind::Intrinsic {
+                        op,
+                        args: vec![cell, limit],
+                    },
+                    elem,
+                    span,
+                )
+            }
+            (CellFn::SetBounded, [cell, limit, value]) => {
+                let Some((cell, limit, elem)) =
+                    self.bounded_cell_head(cell, limit, func, name, span)
+                else {
+                    return self.poison(span);
+                };
+                let value = self.check_expr(value, elem);
+                self.mk_expr(
+                    ExprKind::Intrinsic {
+                        op,
+                        args: vec![cell, limit, value],
+                    },
+                    self.tcx.mk_unit(),
+                    span,
+                )
+            }
+            (CellFn::RmwBounded, [cell, limit, update]) => {
+                let Some((cell, limit, elem)) =
+                    self.bounded_cell_head(cell, limit, func, name, span)
+                else {
+                    return self.poison(span);
+                };
+                let expected = self.tcx.mk_closure(&[elem], elem);
+                let update = self.check_expr(update, expected);
+                self.mk_expr(
+                    ExprKind::Intrinsic {
+                        op,
+                        args: vec![cell, limit, update],
+                    },
+                    self.tcx.mk_unit(),
+                    span,
+                )
+            }
+            (CellFn::GetBounded, _) => {
+                self.error(
+                    span,
+                    format!("`core::intrinsic::cell::{name}` expects two arguments"),
+                );
+                self.poison(span)
+            }
+            // `set_bounded` and `rmw_bounded` with a wrong argument count.
+            _ => {
+                self.error(
+                    span,
+                    format!("`core::intrinsic::cell::{name}` expects three arguments"),
+                );
+                self.poison(span)
+            }
+        }
+    }
+
+    /// Check the cell and the `u64` combine limit of a bounded cell access.
+    /// Returns the two operands and the cell element type.
+    fn bounded_cell_head(
+        &mut self,
+        cell: &surface::Expr,
+        limit: &surface::Expr,
+        func: crate::intrinsic::CellFn,
+        name: &str,
+        span: Option<Span>,
+    ) -> Option<(Expr<'tcx>, Expr<'tcx>, Ty<'tcx>)> {
+        let cell = self.infer_expr(cell);
+        let elem = self.cell_element(cell.ty, func, name, span)?;
+        let u64_ty = self.tcx.mk_int(IntTy::Unsigned(64));
+        let limit = self.check_expr(limit, u64_ty);
+        Some((cell, limit, elem))
     }
 
     /// Return the element of a cell operand, diagnosing a non-cell value and

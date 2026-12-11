@@ -54,3 +54,17 @@ fn wrong_alloc() -> RefCell<bool> { cell::alloc<RefCell<bool>>(1) }
 
 // CHECK: `core::intrinsic::cell::get` takes no type arguments
 fn typed_get(c: Cell<i64>) -> i64 { cell::get<i64>(c) }
+
+// The bounded accesses take a `u64` combine limit after the cell and accept
+// only a `FlatLock` cell.
+// CHECK: `core::intrinsic::cell::rmw_bounded` is not supported on `Mutex<i64>`; it requires a `FlatLock` cell
+fn mutex_bounded(c: Mutex<i64>) -> unit { cell::rmw_bounded(c, 4, |x| x) }
+
+// CHECK: `core::intrinsic::cell::get_bounded` expects two arguments
+fn get_bounded_arity(c: FlatLock<i64>) -> i64 { cell::get_bounded(c) }
+
+// CHECK: `core::intrinsic::cell::set_bounded` expects three arguments
+fn set_bounded_arity(c: FlatLock<i64>) -> unit { cell::set_bounded(c, 1) }
+
+// CHECK: type mismatch: expected `u64`, found `i64`
+fn bounded_signed_limit(c: FlatLock<i64>, n: i64) -> i64 { cell::get_bounded(c, n) }

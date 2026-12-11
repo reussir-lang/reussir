@@ -1887,6 +1887,21 @@ mod tests {
     }
 
     #[test]
+    fn roundtrips_bounded_cell_accesses() {
+        roundtrip(
+            r#"
+            import core::intrinsic::cell;
+            pub fn bounded(c: FlatLock<i64>, n: u64) -> i64 {
+                cell::set_bounded(c, n, 1);
+                cell::rmw_bounded(c, n, |x| x + 1);
+                cell::rmw(c, |x| x + 1);
+                cell::get_bounded(c, n)
+            }
+            "#,
+        );
+    }
+
+    #[test]
     fn roundtrips_arcs() {
         roundtrip(
             r#"

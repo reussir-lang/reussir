@@ -1493,13 +1493,21 @@ def ReussirCellGetOp : ReussirCellOp<"get", []> {
     elements are arithmetic primitives, so clone ownership is trivial. An
     ordering cannot be attached to a plain, exclusive, or lock-guarded cell
     access.
+
+    The optional `combine_limit` operand is valid only on a flatlock cell. It
+    goes to the `sync.combining_lock.critical_section`: the thread that
+    becomes the combiner runs at most that many queued critical sections, its
+    own included, and 0 acts as 1. Without the operand, the combiner has no
+    limit.
   }];
   let arguments = (ins OptionalAttr<AtomicOrdering>:$ordering,
-      Arg<ReussirRcCellType, "cell to read">:$cell);
+      Arg<ReussirRcCellType, "cell to read">:$cell,
+      Optional<I64>:$combine_limit);
   let results = (outs Res<AnyType, "cloned value">:$value);
   let assemblyFormat = [{
     `(` $cell `:` qualified(type($cell)) `)`
-    (`ordering` `(` $ordering^ `)`)? `:` type($value) attr-dict
+    (`ordering` `(` $ordering^ `)`)?
+    (`combine_limit` `(` $combine_limit^ `)`)? `:` type($value) attr-dict
   }];
   let hasVerifier = 1;
 }
@@ -1530,18 +1538,26 @@ def ReussirCellSetOp : ReussirCellOp<"set", []> {
     managed value needs to be dropped because atomic cell elements are
     arithmetic primitives. An ordering cannot be attached to a plain,
     exclusive, or lock-guarded cell access.
+
+    The optional `combine_limit` operand is valid only on a flatlock cell. It
+    goes to the `sync.combining_lock.critical_section`: the thread that
+    becomes the combiner runs at most that many queued critical sections, its
+    own included, and 0 acts as 1. Without the operand, the combiner has no
+    limit.
   }];
   let arguments = (ins OptionalAttr<AtomicOrdering>:$ordering,
       Arg<AnyType, "replacement value">:$value,
-      Arg<ReussirRcCellType, "cell to update">:$cell);
+      Arg<ReussirRcCellType, "cell to update">:$cell,
+      Optional<I64>:$combine_limit);
   let assemblyFormat = [{
     `(` $value `:` type($value) `,` $cell `:` qualified(type($cell)) `)`
-    (`ordering` `(` $ordering^ `)`)? attr-dict
+    (`ordering` `(` $ordering^ `)`)?
+    (`combine_limit` `(` $combine_limit^ `)`)? attr-dict
   }];
   let hasVerifier = 1;
 }
 
-def ReussirCellRmwOp : ReussirCellOp<"rmw", []> {
+def ReussirCellRmwOp : ReussirCellOp<"rmw", [AttrSizedOperandSegments]> {
   let summary = "Read, transform, and replace a cell value";
   let description = [{
     `reussir.cell.rmw` has two forms.
@@ -1566,7 +1582,12 @@ def ReussirCellRmwOp : ReussirCellOp<"rmw", []> {
     On a flatlock cell, the region form is the same borrow inside a
     `sync.combining_lock.critical_section`. It still runs exactly once, but
     possibly on the combining thread serving the waiter's request; the
-    optional output returns to the caller through a captured stack slot.
+    optional output returns to the caller through a captured stack slot. Only
+    the region form on a flatlock cell accepts the optional `combine_limit`
+    operand. It goes to the `sync.combining_lock.critical_section`: the thread
+    that becomes the combiner runs at most that many queued critical
+    sections, its own included, and 0 acts as 1. Without the operand, the
+    combiner has no limit.
 
     On an rwlock cell, the region form is the same borrow inside a
     `sync.rwlock.write_critical_section`: storing the replacement mutates the
@@ -1591,7 +1612,8 @@ def ReussirCellRmwOp : ReussirCellOp<"rmw", []> {
   let arguments = (ins OptionalAttr<AtomicRMWKindAttr>:$kind,
       OptionalAttr<AtomicOrdering>:$ordering,
       Optional<AnyType>:$value,
-      Arg<ReussirRcCellType, "cell to update">:$cell);
+      Arg<ReussirRcCellType, "cell to update">:$cell,
+      Optional<I64>:$combine_limit);
   let results = (outs Res<Optional<AnyType>, "body output">:$output);
   let regions = (region MaxSizedRegion<1>:$body);
   let hasCustomAssemblyFormat = 1;
