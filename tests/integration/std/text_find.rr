@@ -1,0 +1,211 @@
+// Unit suite and coverage-guided fuzz driver for the search of a text in a
+// text of `std::text::search`.
+// Unit cases search with `two_way` for every needle of one to six bytes
+// over two letters in every text of up to nine, from every index; for
+// needles that repeat and that do not, cut at every place of a longer
+// text; and for the needles that a search compares for long: a run of one
+// byte in a longer run that another byte ends, and needles that repeat in
+// texts that repeat nearly so.
+// The fuzz target compares the search with comparing at every place, for
+// a needle of few different bytes in a text made of the needle, of parts
+// of it and of single bytes.
+
+// RUN: %rene build --manifest-path %S/rene.ncl --build-dir %std_rene_build --profile fuzz --bin text_find %rrc_linker | %FileCheck %s --check-prefix=LISTING
+// LISTING: fuzz{{[/\\]}}text_find
+
+// RUN: env REUSSIR_FUZZ_LIST=1 %std_rene_build/fuzz/text_find%exe_ext -runs=0 | %FileCheck %s
+// RUN: %std_rene_build/fuzz/text_find%exe_ext -runs=128 -seed=12345 -artifact_prefix=%t.
+
+// CHECK:      text find/two-way: every short needle and text: unit
+// CHECK-NEXT: text find/two-way: needles that repeat: unit
+// CHECK-NEXT: text find/two-way: long compares: unit
+// CHECK-NEXT: text find/two-way & every place (fuzz):
+
+import core::intrinsic::array;
+import core::ptr::Generic;
+import std::collections::cow::vec::Vec;
+import std::text::search::two_way::TwoWay;
+import test::domain::tuple2;
+import test::domain::u64_domain;
+import test::domain::u8_domain;
+import test::expect::Outcome;
+import test::expect::expect;
+import test::expect::should_be;
+import test::fuzz::fuzz_init;
+import test::tree::TestTree;
+
+// ------------------------------ The oracle ------------------------------
+
+// Whether the bytes of `needle` are at `place` of `text`.
+fn is_at(text: [u8; ?], needle: [u8; ?], place: u64) -> bool {
+    let size = array::dim(needle, 0);
+    let length = array::dim(text, 0);
+    if place > length || size > length - place { false } else {
+        let reached = while [at = (0 as u64)] (at < size && array::get(text, (place + at) as i64) == array::get(needle, at as i64)) { at + 1 };
+        reached == size
+    }
+}
+
+// The first place of `needle` in `text` at `from` or after, or the length
+// of `text`: every place is tried.
+fn first_place(text: [u8; ?], needle: [u8; ?], from: u64) -> u64 {
+    let length = array::dim(text, 0);
+    while [place = from] (place < length && !is_at(text, needle, place)) { place + 1 }
+}
+
+// ------------------------------ The texts ------------------------------
+
+// `size` bytes: the letter `a` or `b` by the bits of `code`, lowest first.
+fn lettered(size: u64, code: u64) -> [u8; ?] {
+    array::tabulate<[u8; ?]>(size, |at: i64| (97 + ((code >> (at as u64)) & 1)) as u8)
+}
+
+// The bytes of `listed`.
+fn bytes_of(listed: Vec<u8>) -> [u8; ?] {
+    array::tabulate<[u8; ?]>(listed.len(), |at: i64| listed.get_or(at as u64, 0))
+}
+
+// `size` bytes that repeat the first `period` letters from `a` on, but
+// for the letter `odd` at every index that leaves `rest` when divided by
+// `every`: none when `every` is 0.
+fn repeated(size: u64, period: u64, every: u64, rest: u64, odd: u8) -> [u8; ?] {
+    array::tabulate<[u8; ?]>(size, |at: i64| {
+        if every != 0 && (at as u64) % every == rest { odd } else { (97 + (at as u64) % period) as u8 }
+    })
+}
+
+// --------------------------- What two-way finds ---------------------------
+
+// Whether `two_way` finds `needle`, of one byte or more, in `text` from
+// every index, two past the end too, where the oracle does.
+fn two_way_agrees(text: [u8; ?], needle: [u8; ?]) -> bool {
+    let size = array::dim(needle, 0);
+    let length = array::dim(text, 0);
+    core::object::unsafe_inc(text);
+    core::object::unsafe_inc(needle);
+    let bytes = array::unsafe_data_ptr(text);
+    let pattern = array::unsafe_data_ptr(needle);
+    let searcher = TwoWay::new(pattern, size);
+    let (_, same) = while [from = (0 as u64), same = true] (same && from <= length + 2) {
+        let wanted = if from < length { first_place(text, needle, from) } else { length };
+        (from + 1, searcher.find(pattern, size, bytes, length, from) == wanted)
+    };
+    core::object::unsafe_dec(needle);
+    core::object::unsafe_dec(text);
+    same
+}
+
+// ------------------------------ Unit cases ------------------------------
+
+fn test_two_way_short() -> Outcome {
+    let (_, wrong) = while [size = (1 as u64), wrong = (0 as u64)] (size <= 6) {
+        let (_, wrong) = while [code = (0 as u64), wrong = wrong] (code < ((1 as u64) << size)) {
+            let needle = lettered(size, code);
+            let (_, wrong) = while [length = (0 as u64), wrong = wrong] (length <= 9) {
+                let (_, wrong) = while [text = (0 as u64), wrong = wrong] (text < ((1 as u64) << length)) {
+                    (text + 1, if two_way_agrees(lettered(length, text), needle) { wrong } else { wrong + 1 })
+                };
+                (length + 1, wrong)
+            };
+            (code + 1, wrong)
+        };
+        (size + 1, wrong)
+    };
+    should_be(wrong, 0)
+}
+
+// Every part of `text` of `least` bytes or more, up to `most`, sought in
+// the whole of it: the number of parts found elsewhere than the oracle says.
+fn parts_wrong(text: [u8; ?], least: u64, most: u64) -> u64 {
+    let length = array::dim(text, 0);
+    let (_, wrong) = while [start = (0 as u64), wrong = (0 as u64)] (start + least <= length) {
+        let (_, wrong) = while [size = least, wrong = wrong] (size <= most && start + size <= length) {
+            let needle = array::tabulate<[u8; ?]>(size, |at: i64| array::get(text, (start as i64) + at));
+            (size + 1, if two_way_agrees(text, needle) { wrong } else { wrong + 1 })
+        };
+        (start + 1, wrong)
+    };
+    wrong
+}
+
+fn test_two_way_repeats() -> Outcome {
+    // `abcabc...` whole, with a `z` at every seventh index, and with an
+    // `a` for every fifth letter; `aaaa...` with a `b` at every sixth.
+    should_be(parts_wrong(repeated(40, 3, 0, 0, 0), 1, 20), 0)
+        .and_then(|| should_be(parts_wrong(repeated(48, 3, 7, 5, 122), 1, 24), 0))
+        .and_then(|| should_be(parts_wrong(repeated(48, 4, 5, 2, 97), 1, 24), 0))
+        .and_then(|| should_be(parts_wrong(repeated(48, 1, 6, 4, 98), 1, 24), 0))
+        .and_then(|| should_be(parts_wrong(repeated(60, 2, 9, 0, 98), 1, 30), 0))
+}
+
+fn test_two_way_long() -> Outcome {
+    // A hundred `a` in runs of `a` that a `b` ends: after 99, after 100
+    // and after 150; a needle longer than the text; a needle that is the
+    // text.
+    let run = repeated(100, 1, 0, 0, 0);
+    expect(two_way_agrees(repeated(1000, 1, 100, 99, 98), run), "a hundred a in (a^99 b)*")
+        .and_then(|| expect(two_way_agrees(repeated(1010, 1, 101, 100, 98), run), "a hundred a in (a^100 b)*"))
+        .and_then(|| expect(two_way_agrees(repeated(1000, 1, 151, 150, 98), run), "a hundred a in (a^150 b)*"))
+        .and_then(|| expect(two_way_agrees(repeated(99, 1, 0, 0, 0), run), "a needle longer than the text"))
+        .and_then(|| expect(two_way_agrees(run, run), "a needle that is the text"))
+        .and_then(|| expect(two_way_agrees(repeated(700, 7, 100, 99, 97), repeated(70, 7, 0, 0, 0)), "abcdefg ten times, nearly"))
+        .and_then(|| expect(two_way_agrees(repeated(700, 2, 0, 0, 0), repeated(64, 2, 64, 63, 97)), "(ab)^31 a a in (ab)*"))
+        .and_then(|| expect(two_way_agrees(repeated(700, 2, 33, 32, 97), repeated(33, 2, 33, 32, 97)), "(ab)^16 a in its repeats"))
+}
+
+// ------------------------------ Fuzz target ------------------------------
+
+// A needle of one byte or more out of `picks`, of at most `letters`
+// different bytes.
+fn needle_of(picks: Vec<u8>, letters: u64) -> [u8; ?] {
+    let size = if picks.is_empty() { 1 } else { picks.len() };
+    array::tabulate<[u8; ?]>(size, |at: i64| (97 + (picks.get_or(at as u64, 0) as u64) % letters) as u8)
+}
+
+// A text out of `steps`: each is the needle, a beginning of it, an end of
+// it, or one byte.
+fn text_of(steps: Vec<u8>, needle: [u8; ?], letters: u64) -> [u8; ?] {
+    let size = array::dim(needle, 0);
+    let (_, listed) = while [at = (0 as u64), listed = Vec::new()] (at < steps.len()) {
+        let step = steps.get_or(at, 0) as u64;
+        let part = (step / 4) % (size + 1);
+        let (first, end) = match step % 4 {
+            0 => (0, size),
+            1 => (0, part),
+            2 => (part, size),
+            _ => (0, 0)
+        };
+        let (_, listed) = while [i = first, listed = listed] (i < end) {
+            (i + 1, listed.push(array::get(needle, i as i64)))
+        };
+        (at + 1, if step % 4 == 3 { listed.push((97 + (step / 4) % letters) as u8) } else { listed })
+    };
+    bytes_of(listed)
+}
+
+fn fuzz_two_way(input: ((Vec<u8>, u64), Vec<u8>)) -> Outcome {
+    let ((picks, letters), steps) = input;
+    let needle = needle_of(picks, letters);
+    expect(two_way_agrees(text_of(steps, needle, letters), needle), "two-way differs from comparing at every place")
+}
+
+fn suite() -> TestTree {
+    TestTree::group("text find")
+        .with_case("two-way: every short needle and text", test_two_way_short)
+        .with_case("two-way: needles that repeat", test_two_way_repeats)
+        .with_case("two-way: long compares", test_two_way_long)
+        .with_fuzz(
+            "two-way & every place (fuzz)",
+            tuple2(
+                tuple2(u8_domain().vec().max_len(40), u64_domain().in_range_u64(1, 4)),
+                u8_domain().vec().max_len(64)
+            ),
+            fuzz_two_way
+        )
+}
+
+pub fn fuzz_entry() {
+    fuzz_init(suite());
+}
+
+extern "C" trampoline "reussir_fuzz_init" = fuzz_entry;

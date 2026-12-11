@@ -1,0 +1,102 @@
+//! The Two-Way search of Crochemore and Perrin ("Two-way string-matching",
+//! Journal of the ACM 38, 1991), as `memchr`, the Rust crate, has it
+//! (`src/arch/all/twoway.rs`).
+//!
+//! The needle is cut in two at its critical place. A place of the text is
+//! compared from the cut to the end of the needle, then from the cut back
+//! to its beginning. A mismatch in the second half moves the place past
+//! the bytes that matched; one in the first half moves it by the period of
+//! the needle, and no byte of the text is compared more than a fixed
+//! number of times: the time is bounded by the lengths of the text and the
+//! needle together, whatever they are, and nothing is stored but a few
+//! numbers.
+
+import core::ptr;
+import core::ptr::Generic;
+import core::ptr::PtrArithFlag;
+import std::text::search::byte_at;
+
+/// What the search knows of a needle of one byte or more.
+pub struct [value] TwoWay {
+    // Where the needle is cut.
+    critical: u64,
+    // For a needle whose halves repeat with a period, the period; for
+    // another, how far a place moves after a mismatch in the first half.
+    shift: u64,
+    periodic: bool,
+    // The bit `b % 64` for every byte `b` of the needle: a byte of the
+    // text whose bit is not set is in no place of the needle.
+    bytes: u64
+}
+
+fn bit_of(byte: u8) -> u64 {
+    (1 as u64) << ((byte as u64) % 64)
+}
+
+// Where the greatest suffix of the `size` bytes at `needle` begins, and its
+// period; the least suffix when `least` is set.
+fn suffix(needle: ConstPtr<Generic>, size: u64, least: bool) -> (u64, u64) {
+    let (begin, period, _, _) = while [begin = (0 as u64), period = (1 as u64), start = (1 as u64), offset = (0 as u64)] (start + offset < size) {
+        let current = byte_at(needle, begin + offset);
+        let candidate = byte_at(needle, start + offset);
+        if candidate == current {
+            if offset + 1 == period { (begin, period, start + period, 0) } else { (begin, period, start, offset + 1) }
+        } else {
+            if (candidate < current) == least {
+                (start, 1, start + 1, 0)
+            } else {
+                (begin, start + offset + 1 - begin, start + offset + 1, 0)
+            }
+        }
+    };
+    (begin, period)
+}
+
+// Whether the `count` bytes at `a` and at `b` are the same.
+fn same(a: ConstPtr<Generic>, b: ConstPtr<Generic>, count: u64) -> bool {
+    let reached = while [at = (0 as u64)] (at < count && byte_at(a, at) == byte_at(b, at)) { at + 1 };
+    reached == count
+}
+
+impl TwoWay {
+    /// What the search knows of the `size` bytes at `needle`, one or more.
+    pub fn new(needle: ConstPtr<Generic>, size: u64) -> Self {
+        let (_, bytes) = while [at = (0 as u64), bytes = (0 as u64)] (at < size) {
+            (at + 1, bytes | bit_of(byte_at(needle, at)))
+        };
+        let (least, least_period) = suffix(needle, size, true);
+        let (greatest, greatest_period) = suffix(needle, size, false);
+        let (critical, period) = if least > greatest { (least, least_period) } else { (greatest, greatest_period) };
+        // The needle repeats with the period when its first half ends the
+        // first period of its second half.
+        let periodic = critical * 2 < size && critical <= period
+            && same(needle, ptr::offset(needle, period as i64, PtrArithFlag::Inbounds), critical);
+        let shift = if periodic { period } else {
+            if critical > size - critical { critical } else { size - critical }
+        };
+        TwoWay { critical, shift, periodic, bytes }
+    }
+
+    /// The index of the first place of the `size` bytes at `needle` among
+    /// the `length` bytes at `bytes` that begins at `from` or after, or
+    /// `length`. `self` is of that needle.
+    pub fn find(self: Self, needle: ConstPtr<Generic>, size: u64, bytes: ConstPtr<Generic>, length: u64, from: u64) -> u64 {
+        let critical = self.critical;
+        // `known` bytes at the beginning of the needle are known to be at
+        // the place: those of the period before, in a needle that repeats.
+        let (_, _, found) = while [at = from, known = (0 as u64), found = length] (found == length && at <= length && size <= length - at) {
+            if (self.bytes & bit_of(byte_at(bytes, at + size - 1))) == 0 { (at + size, 0, length) } else {
+                let here = ptr::offset(bytes, at as i64, PtrArithFlag::Inbounds);
+                let begin = if critical > known { critical } else { known };
+                let matched = while [i = begin] (i < size && byte_at(needle, i) == byte_at(here, i)) { i + 1 };
+                if matched < size { (at + matched - critical + 1, 0, length) } else {
+                    let back = while [j = critical] (j > known && byte_at(needle, j - 1) == byte_at(here, j - 1)) { j - 1 };
+                    if back <= known { (at, known, at) } else {
+                        if self.periodic { (at + self.shift, size - self.shift, length) } else { (at + self.shift, 0, length) }
+                    }
+                }
+            }
+        };
+        found
+    }
+}

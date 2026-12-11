@@ -30,6 +30,8 @@ import core::simd;
 import std::option::Option;
 import std::text::TextView;
 
+pub mod two_way;
+
 fn byte_at(bytes: ConstPtr<Generic>, at: u64) -> u8 {
     ptr::load(ptr::offset(bytes, at as i64, PtrArithFlag::Inbounds))
 }
