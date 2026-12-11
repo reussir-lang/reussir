@@ -285,12 +285,13 @@ void cancelCountedWordRetains(mlir::func::FuncOp func,
   }
 }
 
-} // namespace
-
-llvm::LogicalResult runIncDecCancellation(mlir::func::FuncOp func) {
+// One round of retain cancellation over `func`. Returns whether the IR
+// changed.
+bool cancelRetains(mlir::func::FuncOp func) {
   mlir::AliasAnalysis aliasAnalysis(func);
   registerAliasAnalysisImplementations(aliasAnalysis);
   mlir::PostDominanceInfo postDominanceInfo(func);
+  bool changed = false;
   llvm::SmallVector<ReussirRcIncOp> incOps;
   func->walk([&](ReussirRcIncOp op) { incOps.push_back(op); });
   for (auto op : incOps) {
@@ -304,7 +305,7 @@ llvm::LogicalResult runIncDecCancellation(mlir::func::FuncOp func) {
       if (auto ifOp = llvm::dyn_cast<mlir::scf::IfOp>(next)) {
         // This is a similar situation as other aborting cases.
         if (!ifOp->hasAttr(kExpandedDecrementAttr)) {
-          cancelIntoIf(op, ifOp, aliasAnalysis);
+          changed |= cancelIntoIf(op, ifOp, aliasAnalysis);
           break;
         }
         ReussirRcDecOp decOp = findPostDominantAliasedRcDec(
@@ -318,6 +319,7 @@ llvm::LogicalResult runIncDecCancellation(mlir::func::FuncOp func) {
           }
           op->moveBefore(ifOp.elseYield());
           eraseOrReplaceDecOp(decOp);
+          changed = true;
           break;
         }
       }
@@ -327,6 +329,7 @@ llvm::LogicalResult runIncDecCancellation(mlir::func::FuncOp func) {
             mlir::AliasResult::MustAlias) {
           op.erase();
           eraseOrReplaceDecOp(decOp);
+          changed = true;
         }
         // avoid nested decrement operation that may mess up the cancellation
         // maybe this should be handled more gracefully to continue the
@@ -344,7 +347,7 @@ llvm::LogicalResult runIncDecCancellation(mlir::func::FuncOp func) {
       if (llvm::isa<mlir::CallOpInterface>(next))
         break;
       if (auto dispatch = llvm::dyn_cast<ReussirRecordDispatchOp>(next)) {
-        cancelIntoDispatch(op, dispatch, aliasAnalysis);
+        changed |= cancelIntoDispatch(op, dispatch, aliasAnalysis);
         break;
       }
       if (llvm::isa<mlir::RegionBranchOpInterface>(next))
@@ -416,6 +419,20 @@ llvm::LogicalResult runIncDecCancellation(mlir::func::FuncOp func) {
       next = next->getNextNode();
     }
   }
+  return changed;
+}
+
+} // namespace
+
+llvm::LogicalResult runIncDecCancellation(mlir::func::FuncOp func) {
+  // A scan stops at the first release of another value. If that release
+  // cancels with a later retain, the next round can pass it. Each change
+  // removes a release, so the rounds end.
+  while (cancelRetains(func)) {
+  }
+  mlir::AliasAnalysis aliasAnalysis(func);
+  registerAliasAnalysisImplementations(aliasAnalysis);
+  mlir::PostDominanceInfo postDominanceInfo(func);
   cancelCountedWordRetains(func, aliasAnalysis, postDominanceInfo);
   return mlir::success();
 }
