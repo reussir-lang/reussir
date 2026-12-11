@@ -449,10 +449,13 @@ module @test {
     return %r : !rc
   }
 
-  // An atomically counted member is asserted like any other.
+  // An atomically counted member is proven but not asserted: LLVM does not
+  // use the assumption on an acquire load. The loop result still carries the
+  // fact.
   // CHECK-LABEL: func.func @atomic_state(
-  // CHECK: scf.while
-  // CHECK-NEXT: reussir.rc.assume_unique({{.+}}atomic{{.+}}) {reussir.loop_carried}
+  // CHECK-SAME: reussir.carrying_uniqueness
+  // CHECK-NOT: reussir.rc.assume_unique
+  // CHECK: return
   func.func @atomic_state(%n: i64) -> !arc {
     %c0 = arith.constant 0 : i64
     %r0 = reussir.record.compound(%c0, %c0 : i64, i64) : !acc

@@ -1113,6 +1113,16 @@ static void assertLoopCarriedUniqueness(mlir::func::FuncOp funcOp,
       unsigned bit = *evaluator.memberBit(loop, member.operand, member.fields);
       bits.resize(std::max<unsigned>(bits.size(), bit + 1));
       bits.set(bit);
+      // LLVM does not use an `llvm.assume` on the acquire load of an atomic
+      // count, so the assertion only adds a load. The member stays proven
+      // for loop results and for nested loops. Assert it again when a pass
+      // uses the assumption in MLIR.
+      mlir::Type memberType =
+          member.types.empty()
+              ? loop.getBefore().front().getArgument(member.operand).getType()
+              : member.types.back();
+      if (llvm::cast<RcType>(memberType).getAtomicKind() == AtomicKind::atomic)
+        continue;
       for (mlir::Region *region : {&loop.getBefore(), &loop.getAfter()}) {
         mlir::OpBuilder builder =
             mlir::OpBuilder::atBlockBegin(&region->front());
