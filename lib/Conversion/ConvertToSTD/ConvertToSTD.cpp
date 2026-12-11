@@ -1689,7 +1689,7 @@ createCombiningCriticalSection(const CellAccess &access, mlir::Location loc,
                                mlir::PatternRewriter &rewriter) {
   mlir::Value lockView = getLockStorageView(access, loc, rewriter);
   return mlir::sync::SyncCombiningLockCriticalSectionOp::create(
-      rewriter, loc, lockView, /*combine_limit=*/mlir::IntegerAttr{});
+      rewriter, loc, lockView, /*combine_limit=*/mlir::Value{});
 }
 
 

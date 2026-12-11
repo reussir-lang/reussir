@@ -24,7 +24,7 @@ set(SYNC_ENABLE_TESTS OFF CACHE BOOL "Build sync dialect integration tests" FORC
 FetchContent_Declare(
   mlirsync
   GIT_REPOSITORY https://github.com/reussir-lang/mlir-sync.git
-  GIT_TAG d2d15f611c61b395869864275550e62cf216eb95
+  GIT_TAG 60fbdd23649aaa82c035f887d72791ce21868412
 )
 
 FetchContent_MakeAvailable(mlirsync)

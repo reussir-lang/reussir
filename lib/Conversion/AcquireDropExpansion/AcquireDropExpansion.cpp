@@ -134,7 +134,7 @@ private:
       } else if (cellType.getFlatlock()) {
         auto critical = mlir::sync::SyncCombiningLockCriticalSectionOp::create(
             rewriter, op.getLoc(), storageView,
-            /*combine_limit=*/mlir::IntegerAttr{});
+            /*combine_limit=*/mlir::Value{});
         criticalBody = &critical.getBody();
       } else if (cellType.getRwlock()) {
         // Releasing the payload mutates managed state behind the slot, so the
