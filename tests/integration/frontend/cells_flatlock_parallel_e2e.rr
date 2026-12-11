@@ -1,0 +1,101 @@
+// REQUIRES: openmp
+// FlatLock cells under real OS threads. Each OpenMP thread commits a strided
+// slice of the keyspace into a shared `FlatLock<Arc<Map>>` and bumps a shared
+// `FlatLock<i64>` counter. Every `cell::rmw` is one combining-lock critical
+// section, so contended updates run on whichever thread combines. The final
+// fold and the final count prove that no update was lost.
+
+// RUN: %rrc %s -o %t.o --relocation-mode pic
+// RUN: %cc %openmp_flags %t.o %S/cells_flatlock_parallel_e2e.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.exe
+// RUN: %rrc %s -o %t.opt.o --relocation-mode pic -Oaggressive
+// RUN: %cc %openmp_flags %t.opt.o %S/cells_flatlock_parallel_e2e.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe
+
+import core::intrinsic::cell;
+
+pub enum Map {
+    Tip,
+    Node(i64, i64, Map, Map)
+}
+
+fn insert(m: Arc<Map>, k: i64, v: i64) -> Arc<Map> {
+    match m {
+        Map::Tip => Arc<Map>::Node{k, v, Arc<Map>::Tip, Arc<Map>::Tip},
+        Map::Node(nk, nv, l, r) => {
+            if k < nk {
+                Arc<Map>::Node{nk, nv, insert(l, k, v), r}
+            } else {
+                if k > nk {
+                    Arc<Map>::Node{nk, nv, l, insert(r, k, v)}
+                } else {
+                    Arc<Map>::Node{nk, v, l, r}
+                }
+            }
+        }
+    }
+}
+
+fn total(m: Arc<Map>) -> i64 {
+    match m {
+        Map::Tip => 0,
+        Map::Node(_, nv, l, r) => nv + total(l) + total(r)
+    }
+}
+
+pub fn make_map() -> FlatLock<Arc<Map>> {
+    cell::alloc<FlatLock<Arc<Map>>>(Arc<Map>::Tip)
+}
+extern "C" trampoline "make_map_ffi" = make_map;
+
+pub fn make_counter() -> FlatLock<i64> {
+    cell::alloc<FlatLock<i64>>(0)
+}
+extern "C" trampoline "make_counter_ffi" = make_counter;
+
+// Split one owned handle into two, so the driver can give each worker its own
+// reference.
+pub struct [value] MapPair {
+    keep: FlatLock<Arc<Map>>,
+    extra: FlatLock<Arc<Map>>
+}
+
+pub fn dup_map(s: FlatLock<Arc<Map>>) -> MapPair {
+    MapPair { keep: s, extra: s }
+}
+extern "C" trampoline "dup_map_ffi" = dup_map;
+
+pub struct [value] CounterPair {
+    keep: FlatLock<i64>,
+    extra: FlatLock<i64>
+}
+
+pub fn dup_counter(c: FlatLock<i64>) -> CounterPair {
+    CounterPair { keep: c, extra: c }
+}
+extern "C" trampoline "dup_counter_ffi" = dup_counter;
+
+fn loop_insert(map: FlatLock<Arc<Map>>, counter: FlatLock<i64>, k: i64, stride: i64, upto: i64) -> i64 {
+    if k < upto {
+        cell::rmw(map, |m| insert(m, k, k));
+        cell::rmw(counter, |x| x + 1);
+        loop_insert(map, counter, k + stride, stride, upto)
+    } else {
+        0
+    }
+}
+
+pub fn worker(map: FlatLock<Arc<Map>>, counter: FlatLock<i64>, tid: i64, stride: i64, upto: i64) -> i64 {
+    loop_insert(map, counter, tid, stride, upto)
+}
+extern "C" trampoline "worker_ffi" = worker;
+
+pub fn map_total(map: FlatLock<Arc<Map>>) -> i64 {
+    total(cell::get(map))
+}
+extern "C" trampoline "map_total_ffi" = map_total;
+
+pub fn counter_value(counter: FlatLock<i64>) -> i64 {
+    cell::get(counter)
+}
+extern "C" trampoline "counter_value_ffi" = counter_value;
