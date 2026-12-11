@@ -2,8 +2,11 @@
 // FlatLock cells under real OS threads. Each OpenMP thread commits a strided
 // slice of the keyspace into a shared `FlatLock<Arc<Map>>` and bumps a shared
 // `FlatLock<i64>` counter. Every `cell::rmw` is one combining-lock critical
-// section, so contended updates run on whichever thread combines. The final
-// fold and the final count prove that no update was lost.
+// section, so contended updates run on whichever thread combines. Each
+// thread also bumps a second counter with `cell::rmw_bounded` and a combine
+// limit from the C driver, so a combiner stops at the limit and passes the
+// lock on. The final fold and both final counts prove that no update was
+// lost.
 
 // RUN: %rrc %s -o %t.o --relocation-mode pic
 // RUN: %cc %openmp_flags %t.o %S/cells_flatlock_parallel_e2e.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
@@ -85,8 +88,28 @@ fn loop_insert(map: FlatLock<Arc<Map>>, counter: FlatLock<i64>, k: i64, stride: 
     }
 }
 
-pub fn worker(map: FlatLock<Arc<Map>>, counter: FlatLock<i64>, tid: i64, stride: i64, upto: i64) -> i64 {
-    loop_insert(map, counter, tid, stride, upto)
+fn bump_bounded(counter: FlatLock<i64>, limit: u64, n: i64) -> i64 {
+    if n > 0 {
+        cell::rmw_bounded(counter, limit, |x| x + 1);
+        bump_bounded(counter, limit, n - 1)
+    } else {
+        0
+    }
+}
+
+// Two levels keep the recursion depth near rounds + 1024.
+fn bump_rounds(counter: FlatLock<i64>, limit: u64, rounds: i64) -> i64 {
+    if rounds > 0 {
+        bump_bounded(counter, limit, 1024);
+        bump_rounds(counter, limit, rounds - 1)
+    } else {
+        0
+    }
+}
+
+pub fn worker(map: FlatLock<Arc<Map>>, counter: FlatLock<i64>, bounded: FlatLock<i64>, tid: i64, stride: i64, upto: i64, limit: u64, rounds: i64) -> i64 {
+    loop_insert(map, counter, tid, stride, upto);
+    bump_rounds(bounded, limit, rounds)
 }
 extern "C" trampoline "worker_ffi" = worker;
 
@@ -99,3 +122,8 @@ pub fn counter_value(counter: FlatLock<i64>) -> i64 {
     cell::get(counter)
 }
 extern "C" trampoline "counter_value_ffi" = counter_value;
+
+pub fn bounded_value(counter: FlatLock<i64>, limit: u64) -> i64 {
+    cell::get_bounded(counter, limit)
+}
+extern "C" trampoline "bounded_value_ffi" = bounded_value;

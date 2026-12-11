@@ -537,42 +537,58 @@ pub fn cell_create<'c>(
         .expect("valid reussir.cell.create")
 }
 
-/// `reussir.cell.get(%cell : rc<cell<T>>) : T` — clone the stored value.
+/// `reussir.cell.get(%cell : rc<cell<T>>) (combine_limit(%n))? : T` — clone
+/// the stored value. A combine limit is valid only on a flatlock cell.
 pub fn cell_get<'c>(
     cell: Value<'c, '_>,
+    combine_limit: Option<Value<'c, '_>>,
     result_type: Type<'c>,
     location: Location<'c>,
 ) -> Operation<'c> {
+    let operands: Vec<_> = std::iter::once(cell).chain(combine_limit).collect();
     OperationBuilder::new("reussir.cell.get", location)
-        .add_operands(&[cell])
+        .add_operands(&operands)
         .add_results(&[result_type])
         .build()
         .expect("valid reussir.cell.get")
 }
 
-/// `reussir.cell.set(%value : T, %cell : rc<cell<T>>)` — replace the stored
-/// value, consuming `value` and dropping the old element.
+/// `reussir.cell.set(%value : T, %cell : rc<cell<T>>) (combine_limit(%n))?` —
+/// replace the stored value, consuming `value` and dropping the old element.
+/// A combine limit is valid only on a flatlock cell.
 pub fn cell_set<'c>(
     value: Value<'c, '_>,
     cell: Value<'c, '_>,
+    combine_limit: Option<Value<'c, '_>>,
     location: Location<'c>,
 ) -> Operation<'c> {
+    let operands: Vec<_> = [value, cell].into_iter().chain(combine_limit).collect();
     OperationBuilder::new("reussir.cell.set", location)
-        .add_operands(&[value, cell])
+        .add_operands(&operands)
         .build()
         .expect("valid reussir.cell.set")
 }
 
-/// `reussir.cell.rmw(%cell) { ... }` — move the current element through a
-/// single-block body and store its yielded replacement.
+/// `reussir.cell.rmw(%cell) (combine_limit(%n))? { ... }` — move the current
+/// element through a single-block body and store its yielded replacement.
+/// A combine limit is valid only on a flatlock cell.
 pub fn cell_rmw<'c>(
+    context: &'c Context,
     cell: Value<'c, '_>,
+    combine_limit: Option<Value<'c, '_>>,
     result_type: Option<Type<'c>>,
     body: Region<'c>,
     location: Location<'c>,
 ) -> Operation<'c> {
+    let operands: Vec<_> = std::iter::once(cell).chain(combine_limit).collect();
     let mut builder = OperationBuilder::new("reussir.cell.rmw", location)
-        .add_operands(&[cell])
+        .add_operands(&operands)
+        .add_attributes(&[(
+            Identifier::new(context, "operandSegmentSizes"),
+            // [direct-form value, cell, combine limit]
+            DenseI32ArrayAttribute::new(context, &[0, 1, i32::from(combine_limit.is_some())])
+                .into(),
+        )])
         .add_regions([body]);
     if let Some(result_type) = result_type {
         builder = builder.add_results(&[result_type]);

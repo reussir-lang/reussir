@@ -1683,15 +1683,16 @@ static mlir::Value getLockPayloadRef(mlir::Block *body,
 // may be outlined into a slow-path callback executed by the combining thread,
 // so anything the caller needs back travels through a captured stack slot
 // written inside the region (the waiting thread blocks until its request has
-// been served, so its frame is safe to write from the combiner).
+// been served, so its frame is safe to write from the combiner). A null
+// `combineLimit` sets no limit.
 static mlir::sync::SyncCombiningLockCriticalSectionOp
-createCombiningCriticalSection(const CellAccess &access, mlir::Location loc,
+createCombiningCriticalSection(const CellAccess &access,
+                               mlir::Value combineLimit, mlir::Location loc,
                                mlir::PatternRewriter &rewriter) {
   mlir::Value lockView = getLockStorageView(access, loc, rewriter);
   return mlir::sync::SyncCombiningLockCriticalSectionOp::create(
-      rewriter, loc, lockView, /*combine_limit=*/mlir::IntegerAttr{});
+      rewriter, loc, lockView, combineLimit);
 }
-
 
 static mlir::Value acquireThenLoadCellSlot(mlir::Value slotRef,
                                            mlir::Location loc,
@@ -1867,8 +1868,8 @@ public:
       mlir::Value out = mlir::memref::AllocaOp::create(
           rewriter, op.getLoc(),
           mlir::MemRefType::get({}, access.cellType.getElementType()));
-      auto critical =
-          createCombiningCriticalSection(access, op.getLoc(), rewriter);
+      auto critical = createCombiningCriticalSection(
+          access, op.getCombineLimit(), op.getLoc(), rewriter);
       {
         mlir::OpBuilder::InsertionGuard guard(rewriter);
         mlir::Block *body = addCriticalSectionBody(
@@ -1957,8 +1958,8 @@ public:
       return mlir::success();
     }
     if (access.cellType.getKind() == CellKind::flatlock) {
-      auto critical =
-          createCombiningCriticalSection(access, op.getLoc(), rewriter);
+      auto critical = createCombiningCriticalSection(
+          access, op.getCombineLimit(), op.getLoc(), rewriter);
       {
         mlir::OpBuilder::InsertionGuard guard(rewriter);
         mlir::Block *body = addCriticalSectionBody(
@@ -2065,8 +2066,8 @@ public:
         out = mlir::memref::AllocaOp::create(
             rewriter, op.getLoc(),
             mlir::MemRefType::get({}, op.getOutput().getType()));
-      auto critical =
-          createCombiningCriticalSection(access, op.getLoc(), rewriter);
+      auto critical = createCombiningCriticalSection(
+          access, op.getCombineLimit(), op.getLoc(), rewriter);
       {
         mlir::OpBuilder::InsertionGuard guard(rewriter);
         mlir::Block *criticalBody = addCriticalSectionBody(
@@ -2249,8 +2250,9 @@ public:
         op.getOrdering().value_or(mlir::LLVM::AtomicOrdering::acq_rel));
     auto monotonicAttr = mlir::LLVM::AtomicOrderingAttr::get(
         rewriter.getContext(), mlir::LLVM::AtomicOrdering::monotonic);
-    mlir::Value initial = ReussirCellGetOp::create(rewriter, loc, elementType,
-                                                   monotonicAttr, op.getCell());
+    mlir::Value initial =
+        ReussirCellGetOp::create(rewriter, loc, elementType, monotonicAttr,
+                                 op.getCell(), /*combine_limit=*/mlir::Value{});
 
     // The loop always carries the observed element; a region body may thread
     // one extra output out of the successful attempt.

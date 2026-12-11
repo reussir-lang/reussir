@@ -2320,7 +2320,7 @@ dependencies = [
 [[package]]
 name = "mlir_sync"
 version = "0.1.0"
-source = "git+https://github.com/reussir-lang/mlir-sync.git?rev=d2d15f611c61b395869864275550e62cf216eb95#d2d15f611c61b395869864275550e62cf216eb95"
+source = "git+https://github.com/reussir-lang/mlir-sync.git?rev=60fbdd23649aaa82c035f887d72791ce21868412#60fbdd23649aaa82c035f887d72791ce21868412"
 dependencies = [
  "portable_futex",
 ]
@@ -2926,7 +2926,7 @@ checksum = "c33a9471896f1c69cecef8d20cbe2f7accd12527ce60845ff44c153bb2a21b49"
 [[package]]
 name = "portable_futex"
 version = "0.1.0"
-source = "git+https://github.com/reussir-lang/mlir-sync.git?rev=d2d15f611c61b395869864275550e62cf216eb95#d2d15f611c61b395869864275550e62cf216eb95"
+source = "git+https://github.com/reussir-lang/mlir-sync.git?rev=60fbdd23649aaa82c035f887d72791ce21868412#60fbdd23649aaa82c035f887d72791ce21868412"
 dependencies = [
  "linux-raw-sys 0.11.0",
  "syscalls",

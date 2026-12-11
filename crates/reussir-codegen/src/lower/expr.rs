@@ -4090,6 +4090,29 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
 
     // ----- built-in cell operations -----
 
+    /// Lower the cell operand of a `get`, `set` or `rmw` access and, for a
+    /// bounded form, its combine limit. Returns the operands after them.
+    fn lower_cell_access_head<'b>(
+        &self,
+        block: &'b Block<'c>,
+        env: &mut Env<'c, 'b, 'tcx>,
+        func: CellFn,
+        args: &'tcx [Expr<'tcx>],
+    ) -> Result<(Value<'c, 'b>, Option<Value<'c, 'b>>, &'tcx [Expr<'tcx>])> {
+        let base = &args[0];
+        let cell = self
+            .expr(block, env, base)?
+            .ok_or_else(|| LoweringError("cell operand produced no value".into()))?;
+        self.remember_temp(env, base, cell);
+        if !func.is_bounded() {
+            return Ok((cell, None, &args[1..]));
+        }
+        let combine_limit = self
+            .expr(block, env, &args[1])?
+            .ok_or_else(|| LoweringError("cell combine limit produced no value".into()))?;
+        Ok((cell, Some(combine_limit), &args[2..]))
+    }
+
     fn lower_cell_intrinsic<'b>(
         &self,
         block: &'b Block<'c>,
@@ -4110,27 +4133,22 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     builders::cell_create(value, result_ty, loc),
                 )))
             }
-            CellFn::Get => {
-                let base = &args[0];
-                let cell = self
-                    .expr(block, env, base)?
-                    .ok_or_else(|| LoweringError("cell operand produced no value".into()))?;
-                self.remember_temp(env, base, cell);
+            CellFn::Get | CellFn::GetBounded => {
+                let (cell, combine_limit, _) =
+                    self.lower_cell_access_head(block, env, func, args)?;
                 let result_ty = self.tys.mlir_ty(e.ty)?;
-                Ok(Some(
-                    self.append(block, builders::cell_get(cell, result_ty, loc)),
-                ))
+                Ok(Some(self.append(
+                    block,
+                    builders::cell_get(cell, combine_limit, result_ty, loc),
+                )))
             }
-            CellFn::Set => {
-                let base = &args[0];
-                let cell = self
-                    .expr(block, env, base)?
-                    .ok_or_else(|| LoweringError("cell operand produced no value".into()))?;
-                self.remember_temp(env, base, cell);
+            CellFn::Set | CellFn::SetBounded => {
+                let (cell, combine_limit, rest) =
+                    self.lower_cell_access_head(block, env, func, args)?;
                 let value = self
-                    .expr(block, env, &args[1])?
+                    .expr(block, env, &rest[0])?
                     .ok_or_else(|| LoweringError("cell element produced no value".into()))?;
-                block.append_operation(builders::cell_set(value, cell, loc));
+                block.append_operation(builders::cell_set(value, cell, combine_limit, loc));
                 Ok(None)
             }
             CellFn::InUse => {
@@ -4154,13 +4172,11 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     builders::cell_in_use(cell, result_ty, loc),
                 )))
             }
-            CellFn::Rmw => {
+            CellFn::Rmw | CellFn::RmwBounded => {
                 let base = &args[0];
-                let cell = self
-                    .expr(block, env, base)?
-                    .ok_or_else(|| LoweringError("cell operand produced no value".into()))?;
-                self.remember_temp(env, base, cell);
-                let kernel = &args[1];
+                let (cell, combine_limit, rest) =
+                    self.lower_cell_access_head(block, env, func, args)?;
+                let kernel = &rest[0];
                 let closure = self
                     .expr(block, env, kernel)?
                     .ok_or_else(|| LoweringError("cell update closure produced no value".into()))?;
@@ -4190,7 +4206,14 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 body.append_operation(builders::cell_yield(replacement, None, loc));
                 let region = Region::new();
                 region.append_block(body);
-                block.append_operation(builders::cell_rmw(cell, None, region, loc));
+                block.append_operation(builders::cell_rmw(
+                    self.context,
+                    cell,
+                    combine_limit,
+                    None,
+                    region,
+                    loc,
+                ));
                 // The intrinsic consumes the updater closure; the in-region inc
                 // paid only for the eval above.
                 block.append_operation(dialect::rc_dec(self.context, closure, loc).into());

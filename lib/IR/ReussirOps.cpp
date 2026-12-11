@@ -2017,6 +2017,19 @@ verifyCellAtomicOrdering(mlir::Operation *op, CellType cellType,
   return verifyAtomicAccessOrdering(op, *ordering, access);
 }
 
+// A combine limit goes to the combining lock of a flatlock cell. Other cell
+// kinds have no combining lock.
+static mlir::LogicalResult verifyCellCombineLimit(mlir::Operation *op,
+                                                  CellType cellType,
+                                                  mlir::Value combineLimit) {
+  if (!combineLimit || cellType.getFlatlock())
+    return mlir::success();
+  return op->emitOpError(
+             "combine_limit is only valid on a flatlock cell, got a cell of "
+             "kind '")
+         << stringifyCellKind(cellType.getKind()) << "'";
+}
+
 mlir::LogicalResult ReussirCellGetOp::verify() {
   auto cellType = verifySharedCellOperand(getOperation(), getCell().getType());
   if (mlir::failed(cellType))
@@ -2025,6 +2038,9 @@ mlir::LogicalResult ReussirCellGetOp::verify() {
   // critical section, or an rwlock read critical section.
   if (mlir::failed(verifyCellAtomicOrdering(
           getOperation(), *cellType, getOrdering(), CellAtomicAccess::Load)))
+    return mlir::failure();
+  if (mlir::failed(
+          verifyCellCombineLimit(getOperation(), *cellType, getCombineLimit())))
     return mlir::failure();
   if (getValue().getType() != (*cellType).getElementType())
     return emitOpError("result type must match cell element type, expected ")
@@ -2040,6 +2056,9 @@ mlir::LogicalResult ReussirCellSetOp::verify() {
   // critical section, or an rwlock write critical section.
   if (mlir::failed(verifyCellAtomicOrdering(
           getOperation(), *cellType, getOrdering(), CellAtomicAccess::Store)))
+    return mlir::failure();
+  if (mlir::failed(
+          verifyCellCombineLimit(getOperation(), *cellType, getCombineLimit())))
     return mlir::failure();
   if (getValue().getType() != (*cellType).getElementType())
     return emitOpError(
@@ -2100,6 +2119,15 @@ mlir::ParseResult ReussirCellRmwOp::parse(mlir::OpAsmParser &parser,
         mlir::LLVM::AtomicOrderingAttr::get(parser.getContext(), *ordering);
   }
 
+  mlir::OpAsmParser::UnresolvedOperand limitOperand;
+  bool hasLimit = false;
+  if (mlir::succeeded(parser.parseOptionalKeyword("combine_limit"))) {
+    if (parser.parseLParen() || parser.parseOperand(limitOperand) ||
+        parser.parseRParen())
+      return mlir::failure();
+    hasLimit = true;
+  }
+
   if (mlir::succeeded(parser.parseOptionalArrow()) &&
       parser.parseType(outputType))
     return mlir::failure();
@@ -2117,6 +2145,13 @@ mlir::ParseResult ReussirCellRmwOp::parse(mlir::OpAsmParser &parser,
     return mlir::failure();
   if (parser.resolveOperand(cellOperand, cellType, result.operands))
     return mlir::failure();
+  if (hasLimit &&
+      parser.resolveOperand(limitOperand, parser.getBuilder().getI64Type(),
+                            result.operands))
+    return mlir::failure();
+  // Segments: the direct-form value, the cell, the combine limit.
+  result.getOrAddProperties<ReussirCellRmwOp::Properties>()
+      .operandSegmentSizes = {kindAttr ? 1 : 0, 1, hasLimit ? 1 : 0};
   return mlir::success();
 }
 
@@ -2136,6 +2171,11 @@ void ReussirCellRmwOp::print(mlir::OpAsmPrinter &p) {
   p << ")";
   if (auto ordering = getOrdering())
     p << " ordering(" << mlir::LLVM::stringifyAtomicOrdering(*ordering) << ")";
+  if (mlir::Value combineLimit = getCombineLimit()) {
+    p << " combine_limit(";
+    p.printOperand(combineLimit);
+    p << ")";
+  }
   if (getOutput()) {
     p << " -> ";
     p.printType(getOutput().getType());
@@ -2144,7 +2184,8 @@ void ReussirCellRmwOp::print(mlir::OpAsmPrinter &p) {
     p << " ";
     p.printRegion(getBody());
   }
-  p.printOptionalAttrDict(getOperation()->getAttrs(), {"kind", "ordering"});
+  p.printOptionalAttrDict(getOperation()->getAttrs(),
+                          {"kind", "ordering", "operandSegmentSizes"});
 }
 
 mlir::LogicalResult ReussirCellRmwOp::verify() {
@@ -2157,6 +2198,9 @@ mlir::LogicalResult ReussirCellRmwOp::verify() {
   // cell's in-use flag.
   if (mlir::failed(verifyCellAtomicOrdering(
           getOperation(), *cellType, getOrdering(), CellAtomicAccess::Rmw)))
+    return mlir::failure();
+  if (mlir::failed(
+          verifyCellCombineLimit(getOperation(), *cellType, getCombineLimit())))
     return mlir::failure();
 
   bool direct = static_cast<bool>(getKindAttr());

@@ -194,10 +194,13 @@ pub enum ArrayFn {
 /// cell kind. `alloc`/`get`/`set` work on every kind; `rmw` on every kind
 /// but a plain `Cell` (the exclusive in-use region, an atomic CAS-retry, or
 /// a lock's critical section); `in_use` observes the exclusive guard flag;
-/// `rdlock` runs a read transaction over an `RwLock` cell. The operation
-/// itself does not record the kind — operand and result types carry it, the
-/// checker enforces the matrix, and the dialect verifier re-checks it after
-/// lowering.
+/// `rdlock` runs a read transaction over an `RwLock` cell. The `_bounded`
+/// forms are `get`, `set` and `rmw` on a `FlatLock` cell with a `u64`
+/// combine limit after the cell: the thread that becomes the combiner runs
+/// at most that many queued critical sections, its own included, and 0 acts
+/// as 1. The other forms set no limit. The operation itself does not record
+/// the kind — operand and result types carry it, the checker enforces the
+/// matrix, and the dialect verifier re-checks it after lowering.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum CellFn {
     /// `alloc(value)`: move `value` into a fresh cell.
@@ -217,6 +220,15 @@ pub enum CellFn {
     /// `rdlock(cell, reader)`: run `reader` over a clone of the element
     /// inside the shared read lock. `RwLock` cells only.
     Rdlock,
+    /// `get_bounded(cell, limit)`: `get` with a combine limit. `FlatLock`
+    /// cells only.
+    GetBounded,
+    /// `set_bounded(cell, limit, value)`: `set` with a combine limit.
+    /// `FlatLock` cells only.
+    SetBounded,
+    /// `rmw_bounded(cell, limit, update)`: `rmw` with a combine limit.
+    /// `FlatLock` cells only.
+    RmwBounded,
 }
 
 impl CellFn {
@@ -229,6 +241,9 @@ impl CellFn {
             "rmw" => Some(CellFn::Rmw),
             "in_use" => Some(CellFn::InUse),
             "rdlock" => Some(CellFn::Rdlock),
+            "get_bounded" => Some(CellFn::GetBounded),
+            "set_bounded" => Some(CellFn::SetBounded),
+            "rmw_bounded" => Some(CellFn::RmwBounded),
             _ => None,
         }
     }
@@ -242,7 +257,18 @@ impl CellFn {
             CellFn::Rmw => "rmw",
             CellFn::InUse => "in_use",
             CellFn::Rdlock => "rdlock",
+            CellFn::GetBounded => "get_bounded",
+            CellFn::SetBounded => "set_bounded",
+            CellFn::RmwBounded => "rmw_bounded",
         }
+    }
+
+    /// Whether the operation takes a combine limit as its second operand.
+    pub fn is_bounded(self) -> bool {
+        matches!(
+            self,
+            CellFn::GetBounded | CellFn::SetBounded | CellFn::RmwBounded
+        )
     }
 
     /// Whether this operation is available on a cell of `kind` — the §4.2
@@ -255,6 +281,9 @@ impl CellFn {
             CellFn::Rmw => kind != CellKind::Plain && kind != CellKind::Atomic,
             CellFn::InUse => kind == CellKind::Exclusive,
             CellFn::Rdlock => kind == CellKind::Rwlock,
+            CellFn::GetBounded | CellFn::SetBounded | CellFn::RmwBounded => {
+                kind == CellKind::Flatlock
+            }
         }
     }
 
@@ -268,6 +297,7 @@ impl CellFn {
             }
             CellFn::InUse => "an exclusive cell (`RefCell`)",
             CellFn::Rdlock => "an `RwLock` cell",
+            CellFn::GetBounded | CellFn::SetBounded | CellFn::RmwBounded => "a `FlatLock` cell",
         }
     }
 }
@@ -1632,6 +1662,15 @@ mod tests {
             IntrinsicOp::Cell {
                 func: CellFn::InUse,
             },
+            IntrinsicOp::Cell {
+                func: CellFn::GetBounded,
+            },
+            IntrinsicOp::Cell {
+                func: CellFn::SetBounded,
+            },
+            IntrinsicOp::Cell {
+                func: CellFn::RmwBounded,
+            },
             IntrinsicOp::ConstSeq {
                 func: ConstSeqFn::Len,
             },
@@ -1756,6 +1795,10 @@ mod tests {
             CellFn::Set,
             CellFn::Rmw,
             CellFn::InUse,
+            CellFn::Rdlock,
+            CellFn::GetBounded,
+            CellFn::SetBounded,
+            CellFn::RmwBounded,
         ] {
             assert_eq!(CellFn::parse(f.as_str()), Some(f));
         }
