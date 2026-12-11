@@ -1,0 +1,14 @@
+// REQUIRES: asan, openmp
+// ASan leg of `frontend/arc_reuse_parallel.rr`: threads share `Arc` closure
+// jobs whose calls build `Arc` records in reused storage. A reused box with a
+// count of 0 is a leak or a use after free.
+
+// RUN: %rrc %S/../frontend/arc_reuse_parallel.rr -o %t.none.ll -t llvm-ir --relocation-mode pic -Onone --sanitizer address --nullary-variant-encoding arch-independent
+// RUN: %cc %asan_flags -c -x ir %t.none.ll -o %t.none.o
+// RUN: %cc %asan_flags %openmp_flags %t.none.o %S/../frontend/arc_reuse_parallel.c %reussir_rt_asan -o %t.none.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: %asan_env LSAN_OPTIONS=suppressions=%S/Inputs/lsan-libomp.supp %t.none.exe
+
+// RUN: %rrc %S/../frontend/arc_reuse_parallel.rr -o %t.aggr.ll -t llvm-ir --relocation-mode pic -Oaggressive --sanitizer address --nullary-variant-encoding arch-independent
+// RUN: %cc %asan_flags -c -x ir %t.aggr.ll -o %t.aggr.o
+// RUN: %cc %asan_flags %openmp_flags %t.aggr.o %S/../frontend/arc_reuse_parallel.c %reussir_rt_asan -o %t.aggr.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: %asan_env LSAN_OPTIONS=suppressions=%S/Inputs/lsan-libomp.supp %t.aggr.exe
