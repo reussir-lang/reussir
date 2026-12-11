@@ -1,0 +1,176 @@
+// RUN: %rrc %s -o %t.o --relocation-mode pic -Onone
+// RUN: %cc %t.o %S/while_unique_state_e2e.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.exe
+// RUN: %rrc %s -o %t.opt.o --relocation-mode pic -Oaggressive
+// RUN: %cc %t.opt.o %S/while_unique_state_e2e.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe
+
+// `while` loops whose state must not be updated in place. Each function
+// keeps another reference to a state box, or yields a box that something
+// else holds. An in-place `array::set` on such a box changes the other
+// reference and gives a wrong result. The sanitizer suite runs the same
+// file under ASan and LSan (sanitizer/while-unique-state-asan.rr).
+
+import core::intrinsic::array;
+import core::intrinsic::cell;
+
+struct Holder { arr: [i64; 4] }
+struct Acc { n: u64, m: u64 }
+pub enum Saves { Nil, Cons([i64; 4], Saves) }
+
+fn sum4(a: [i64; 4]) -> i64 { array::fold(a, 0, |s: i64, x: i64| s + x) }
+
+// The loop can run zero times.
+pub fn zero_trip(n: u64) -> u64 {
+    let (i, a) = while [i = 0, a = array::splat<[i64; 4]>(7)] (i < n) {
+        (i + 1, array::set(a, 0, i as i64))
+    };
+    (sum4(a) + i as i64) as u64
+}
+extern "C" trampoline "zero_trip" = zero_trip;
+
+// The initial value stays alive after the loop.
+pub fn shared_init(n: u64) -> u64 {
+    let a = array::splat<[i64; 4]>(1);
+    let (i, b) = while [i = 0, b = a] (i < n) { (i + 1, array::set(b, 0, i as i64 + 10)) };
+    (sum4(a) * 1000 + sum4(b) + i as i64) as u64
+}
+extern "C" trampoline "shared_init" = shared_init;
+
+// The initial value is a field of a record that stays alive.
+pub fn field_init(n: u64) -> u64 {
+    let h = Holder { arr: array::splat<[i64; 4]>(2) };
+    let (i, b) = while [i = 0, b = h.arr] (i < n) { (i + 1, array::set(b, 1, i as i64)) };
+    (sum4(h.arr) * 1000 + sum4(b) + i as i64) as u64
+}
+extern "C" trampoline "field_init" = field_init;
+
+// A closure captures the initial value.
+pub fn captured_init(n: u64) -> u64 {
+    let a = array::splat<[i64; 4]>(3);
+    let f = |k: i64| array::get(a, k);
+    let (i, b) = while [i = 0, b = a] (i < n) { (i + 1, array::set(b, 2, i as i64)) };
+    ((f(0) + f(1) + f(2) + f(3)) * 1000 + sum4(b) + i as i64) as u64
+}
+extern "C" trampoline "captured_init" = captured_init;
+
+// One member is yielded unchanged, the other is updated.
+pub fn unchanged_member(n: u64) -> u64 {
+    let (i, a, b) = while [i = 0, a = array::splat<[i64; 4]>(4), b = array::splat<[i64; 4]>(5)] (i < n) {
+        (i + 1, a, array::set(b, 3, i as i64))
+    };
+    let a2 = array::set(a, 0, 100);
+    (sum4(a2) * 1000 + sum4(b) + i as i64) as u64
+}
+extern "C" trampoline "unchanged_member" = unchanged_member;
+
+// Two members swap places in each round.
+pub fn swapped_members(n: u64) -> u64 {
+    let (i, a, b) = while [i = 0, a = array::splat<[i64; 4]>(1), b = array::splat<[i64; 4]>(2)] (i < n) {
+        (i + 1, array::set(b, 0, i as i64), a)
+    };
+    (sum4(a) * 1000 + sum4(b) + i as i64) as u64
+}
+extern "C" trampoline "swapped_members" = swapped_members;
+
+// The same box is in two members.
+pub fn same_box_twice(n: u64) -> u64 {
+    let a = array::splat<[i64; 4]>(6);
+    let (i, x, y) = while [i = 0, x = a, y = a] (i < n) {
+        (i + 1, array::set(x, 0, i as i64), y)
+    };
+    (sum4(x) * 1000 + sum4(y) + i as i64) as u64
+}
+extern "C" trampoline "same_box_twice" = same_box_twice;
+
+// The body keeps the old state in a list before it updates it.
+fn sum_saves(s: Saves, acc: i64) -> i64 {
+    match s { Saves::Nil => acc, Saves::Cons(a, rest) => sum_saves(rest, acc * 7 + sum4(a)) }
+}
+pub fn saved_then_updated(n: u64) -> u64 {
+    let (i, b, saved) = while [i = 0, b = array::splat<[i64; 4]>(1), saved = Saves::Nil] (i < n) {
+        (i + 1, array::set(b, 0, i as i64 + 3), Saves::Cons { b, saved })
+    };
+    (sum_saves(saved, 0) * 1000 + sum4(b) + i as i64) as u64
+}
+extern "C" trampoline "saved_then_updated" = saved_then_updated;
+
+// The body keeps the old state in a cell before it updates it.
+pub fn stored_in_cell(n: u64) -> u64 {
+    let c = cell::alloc(array::splat<[i64; 4]>(0));
+    let (i, b) = while [i = 0, b = array::splat<[i64; 4]>(1)] (i < n) {
+        cell::set(c, b);
+        (i + 1, array::set(b, 1, i as i64 + 5))
+    };
+    (sum4(cell::get(c)) * 1000 + sum4(b) + i as i64) as u64
+}
+extern "C" trampoline "stored_in_cell" = stored_in_cell;
+
+// The body yields a field of a record that stays alive, and the next round
+// updates it.
+pub fn yields_field(n: u64) -> u64 {
+    let h = Holder { arr: array::splat<[i64; 4]>(9) };
+    let (i, b) = while [i = 0, b = array::splat<[i64; 4]>(1)] (i < n) {
+        if i % 2 == 0 { (i + 1, h.arr) } else { (i + 1, array::set(b, 0, i as i64)) }
+    };
+    (sum4(h.arr) * 1000 + sum4(b) + i as i64) as u64
+}
+extern "C" trampoline "yields_field" = yields_field;
+
+// A call in the body: one function passes the state through, the other also
+// keeps it in a cell.
+fn pass(a: [i64; 4], k: u64) -> [i64; 4] { if k == 0 { a } else { pass(a, k - 1) } }
+fn keep(a: [i64; 4], c: Cell<[i64; 4]>) -> [i64; 4] { cell::set(c, a); a }
+pub fn call_in_body(n: u64) -> u64 {
+    let c = cell::alloc(array::splat<[i64; 4]>(0));
+    let (i, b, d) = while [i = 0, b = array::splat<[i64; 4]>(1), d = array::splat<[i64; 4]>(2)] (i < n) {
+        (i + 1, array::set(pass(b, i), 0, i as i64), array::set(keep(d, c), 1, i as i64 + 4))
+    };
+    (sum4(cell::get(c)) * 1000000 + sum4(b) * 1000 + sum4(d) + i as i64) as u64
+}
+extern "C" trampoline "call_in_body" = call_in_body;
+
+// Nested loops: the inner loop updates the outer state, and a second inner
+// loop starts from a box that the outer state still holds.
+pub fn nested_loops(n: u64) -> u64 {
+    let (i, a, keepv) = while [i = 0, a = array::splat<[i64; 4]>(1), keepv = array::splat<[i64; 4]>(0)] (i < n) {
+        let (j, b) = while [j = 0, b = a] (j < 3) { (j + 1, array::set(b, j as i64, i as i64 + j as i64)) };
+        let (k, c) = while [k = 0, c = b] (k < 2) { (k + 1, array::set(c, 3, k as i64 + 50)) };
+        (i + 1 + (j as u64) + (k as u64) - 5, b, c)
+    };
+    (sum4(a) * 1000 + sum4(keepv) + i as i64) as u64
+}
+extern "C" trampoline "nested_loops" = nested_loops;
+
+// A loop in a recursive function, called with a fresh box and with a box
+// that the caller keeps. The self call passes a fresh box, so the loop also
+// runs in the clone that assumes its argument.
+fn rec_fill(a: [i64; 4], k: u64) -> [i64; 4] {
+    let (j, b) = while [j = 0, b = a] (j < 4) { (j + 1, array::set(b, j as i64, k as i64 + j as i64)) };
+    if k == 0 { b } else { rec_fill(array::set(b, 0, 40), k - 1) }
+}
+pub fn loop_in_recursion(n: u64) -> u64 {
+    let kept = array::splat<[i64; 4]>(8);
+    let x = rec_fill(array::splat<[i64; 4]>(0), n);
+    let y = rec_fill(kept, n);
+    (sum4(kept) * 1000000 + sum4(x) * 1000 + sum4(y)) as u64
+}
+extern "C" trampoline "loop_in_recursion" = loop_in_recursion;
+
+// Records rebuilt in place, with the initial record kept alive.
+pub fn record_shared_init(n: u64) -> u64 {
+    let p = Acc { n: 0, m: 1 };
+    let r = while [q = p] (q.n < n) { Acc { n: q.n + 1, m: q.m * 3 % 1000003 } };
+    p.m * 1000000 + r.m + r.n
+}
+extern "C" trampoline "record_shared_init" = record_shared_init;
+
+// The same cases with an atomically counted array.
+pub fn arc_shared_init(n: u64) -> u64 {
+    let a = array::splat<Arc<[i64; 4]>>(1);
+    let (i, b) = while [i = 0, b = a] (i < n) { (i + 1, array::set(b, 0, i as i64 + 10)) };
+    let (j, c) = while [j = 0, c = array::splat<Arc<[i64; 4]>>(2)] (j < n) { (j + 1, array::set(c, 1, j as i64)) };
+    ((array::get(a, 0) + array::get(a, 1)) * 1000000 + (array::get(b, 0) + array::get(b, 1)) * 1000
+        + array::get(c, 0) + array::get(c, 1) + i as i64) as u64
+}
+extern "C" trampoline "arc_shared_init" = arc_shared_init;

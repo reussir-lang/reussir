@@ -1,0 +1,15 @@
+// REQUIRES: asan
+// Generated `while` programs (frontend/Inputs/while_state_gen.py) under ASan,
+// which also checks for leaks. The results at -Onone and -Oaggressive must
+// agree.
+
+// RUN: %python %S/../frontend/Inputs/while_state_gen.py %t.rr %t.c 40 2
+// RUN: %rrc %t.rr -o %t.ll -t llvm-ir --relocation-mode pic -Onone --sanitizer address --nullary-variant-encoding arch-independent
+// RUN: %cc %asan_flags -c -x ir %t.ll -o %t.o
+// RUN: %cc %asan_flags %t.o %t.c %reussir_rt_asan -o %t.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: %asan_env %t.exe > %t.none.out
+// RUN: %rrc %t.rr -o %t.opt.ll -t llvm-ir --relocation-mode pic -Oaggressive --sanitizer address --nullary-variant-encoding arch-independent
+// RUN: %cc %asan_flags -c -x ir %t.opt.ll -o %t.opt.o
+// RUN: %cc %asan_flags %t.opt.o %t.c %reussir_rt_asan -o %t.opt.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: %asan_env %t.opt.exe > %t.opt.out
+// RUN: diff %t.none.out %t.opt.out

@@ -1,0 +1,11 @@
+// REQUIRES: lsan
+// Runs frontend/while_unique_state_e2e.rr under LSan.
+
+// RUN: %rrc %S/../frontend/while_unique_state_e2e.rr -o %t.ll -t llvm-ir --relocation-mode pic -Onone --sanitizer leak
+// RUN: %cc %lsan_flags -c -x ir %t.ll -o %t.o
+// RUN: %cc %lsan_flags %t.o %S/../frontend/while_unique_state_e2e.c %reussir_rt_lsan -o %t.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: %lsan_env %t.exe
+// RUN: %rrc %S/../frontend/while_unique_state_e2e.rr -o %t.opt.ll -t llvm-ir --relocation-mode pic -Oaggressive --sanitizer leak
+// RUN: %cc %lsan_flags -c -x ir %t.opt.ll -o %t.opt.o
+// RUN: %cc %lsan_flags %t.opt.o %S/../frontend/while_unique_state_e2e.c %reussir_rt_lsan -o %t.opt.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: %lsan_env %t.opt.exe

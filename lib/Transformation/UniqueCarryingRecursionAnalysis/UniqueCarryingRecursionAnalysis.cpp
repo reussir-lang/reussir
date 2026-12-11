@@ -62,12 +62,42 @@
 /// Region results are traced only through operations whose results are
 /// *exhaustively* defined by their regions' yields: `scf.if`,
 /// `scf.index_switch`, `scf.execute_region`, and `reussir.record.dispatch`.
-/// Loop-carrying ops (`scf.for`, `scf.while`) are deliberately Unknown:
-/// their results may come from the *init* operands on a zero-trip count, a
-/// path the yield-only join would miss. `reussir.array.with_unique_view` is
-/// fresh only in its implicit-result form (an empty yield returns the
+/// `scf.for` results are deliberately Unknown: they may come from the *init*
+/// operands on a zero-trip count, a path the yield-only join would miss.
+/// `scf.while` follows the loop rules below. `reussir.array.with_unique_view`
+/// is fresh only in its implicit-result form (an empty yield returns the
 /// uniquified array itself, count 1 by construction); an explicit yield is
 /// traced like any other forward.
+///
+/// # Loops
+///
+/// A counted member of the state of an `scf.while` is a counted block
+/// argument, or a counted field that `reussir.record.extract` reads from the
+/// argument through `[value]` records. Each member gets a bit after the
+/// argument bits. The bit means that the member is unique when its region
+/// starts.
+///
+/// The pass finds the largest set S of members with these properties:
+///   - the condition forwards the member unchanged;
+///   - the uses of the member in the condition keep no reference to it;
+///   - the initial value is unique under the assumptions before the loop;
+///   - the body yields for the member a fresh value, an immediate, or a
+///     member in S that the body forwards once.
+/// It starts from all members and removes the members that fail until no
+/// member fails. By induction over the iterations, each member in S is unique
+/// when each region starts. A loop that runs zero times returns the initial
+/// values, which the third rule covers. The pass asserts S with
+/// `reussir.rc.assume_unique` at the start of both regions. A loop result is
+/// unique when the initial values of all members in S are unique.
+///
+/// The uses of a member are counted over all extracts of it. A retain, a
+/// release, a read, and a release of the whole state through
+/// `reussir.ref.spilled` and `reussir.ref.drop` keep the count. Any other use
+/// consumes the member, and at most one consumer is allowed. The ownership
+/// discipline releases or consumes each retained reference before the region
+/// ends, so the one consumer gets the only reference. A consumer in a loop
+/// below the definition of the value can run more than once, so it counts as
+/// sharing.
 ///
 /// # Fixpoint
 ///
@@ -103,13 +133,19 @@
 
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/DenseSet.h>
+#include <llvm/ADT/StringSet.h>
 #include <mlir/Dialect/Func/IR/FuncOps.h>
 #include <mlir/Dialect/LLVMIR/LLVMDialect.h>
 #include <mlir/Dialect/SCF/IR/SCF.h>
 #include <mlir/Dialect/UB/IR/UBOps.h>
 #include <mlir/IR/Location.h>
 #include <mlir/IR/SymbolTable.h>
+#include <mlir/Interfaces/ControlFlowInterfaces.h>
 #include <mlir/Pass/Pass.h>
+
+#include <map>
+#include <optional>
+#include <string>
 
 namespace reussir {
 
@@ -121,6 +157,9 @@ namespace {
 static constexpr llvm::StringLiteral kCarryingUniquenessAttr =
     "reussir.carrying_uniqueness";
 static constexpr llvm::StringLiteral kUniqueCloneAttr = "reussir.unique_clone";
+// Marks the `rc.assume_unique` ops that assert loop state members, so that a
+// rerun of the pass can remove them before it decides again.
+static constexpr llvm::StringLiteral kLoopCarriedAttr = "reussir.loop_carried";
 
 struct UniqueCarryingValue {
   bool unknown = false;
@@ -219,6 +258,170 @@ static bool hasRcResults(mlir::TypeRange types) {
   return llvm::any_of(types, isRcType);
 }
 
+static bool isCoveredBy(const llvm::BitVector &bits,
+                        const llvm::BitVector &assumed) {
+  for (int bit = bits.find_first(); bit >= 0; bit = bits.find_next(bit))
+    if (static_cast<unsigned>(bit) >= assumed.size() || !assumed.test(bit))
+      return false;
+  return true;
+}
+
+static bool hasBitFrom(const llvm::BitVector &bits, unsigned first) {
+  for (int bit = bits.find_first(); bit >= 0; bit = bits.find_next(bit))
+    if (static_cast<unsigned>(bit) >= first)
+      return true;
+  return false;
+}
+
+// Unique under `assumed`, or never a shared heap cell (bottom).
+static bool isUniqueOrImmediateUnder(const UniqueCarryingValue &value,
+                                     const llvm::BitVector &assumed) {
+  return !value.unknown && isCoveredBy(value.carriedArgs, assumed);
+}
+
+// Whether `user` can run more than once each time the code in `home` runs.
+static bool repeatsBelow(mlir::Operation *user, mlir::Region *home) {
+  mlir::Region *repetitive = mlir::getEnclosingRepetitiveRegion(user);
+  return repetitive && !repetitive->isAncestor(home);
+}
+
+using FieldPath = llvm::SmallVector<int64_t, 4>;
+
+// A state member of an `scf.while` as seen from `root`: a block argument of
+// one of its regions, or one of its results. `fields` leads from `root` to
+// the counted member through `[value]` records.
+struct MemberRef {
+  mlir::Value root;
+  FieldPath fields;
+};
+
+// A state member of a loop: the state operand and the fields inside it.
+// `types` holds the result types of the extracts that read it, when a region
+// of the loop reads it.
+struct StateMember {
+  unsigned operand;
+  FieldPath fields;
+  llvm::SmallVector<mlir::Type> types;
+};
+
+static std::string memberKey(unsigned operand, llvm::ArrayRef<int64_t> fields) {
+  std::string key = std::to_string(operand);
+  for (int64_t field : fields) {
+    key += '/';
+    key += std::to_string(field);
+  }
+  return key;
+}
+
+// The loop whose state `root` holds, and the state operand.
+static mlir::scf::WhileOp getStateLoop(mlir::Value root, unsigned &operand) {
+  if (auto arg = llvm::dyn_cast<mlir::BlockArgument>(root)) {
+    auto loop = llvm::dyn_cast_or_null<mlir::scf::WhileOp>(
+        arg.getOwner()->getParentOp());
+    if (!loop || !arg.getOwner()->isEntryBlock())
+      return {};
+    operand = arg.getArgNumber();
+    return loop;
+  }
+  auto result = llvm::cast<mlir::OpResult>(root);
+  auto loop = llvm::dyn_cast<mlir::scf::WhileOp>(result.getOwner());
+  if (loop)
+    operand = result.getResultNumber();
+  return loop;
+}
+
+// Follows `reussir.record.extract` from `value` back to loop state.
+static std::optional<MemberRef> traceToState(mlir::Value value) {
+  FieldPath reversed;
+  while (auto extract = value.getDefiningOp<ReussirRecordExtractOp>()) {
+    reversed.push_back(extract.getIndex().getZExtValue());
+    value = extract.getRecord();
+  }
+  unsigned operand;
+  if (!getStateLoop(value, operand))
+    return std::nullopt;
+  return MemberRef{value, FieldPath(llvm::reverse(reversed))};
+}
+
+// Whether the member at `ref` has at most one consumer, counted over all
+// extracts of it. See the loop rules in the file header.
+static bool hasExclusiveUses(const MemberRef &ref) {
+  mlir::Value root = ref.root;
+  mlir::Region *home = root.getParentRegion();
+  unsigned consumers = 0;
+  llvm::SmallVector<std::pair<mlir::Value, size_t>> worklist{{ref.root, 0}};
+  while (!worklist.empty()) {
+    auto [value, depth] = worklist.pop_back_val();
+    for (mlir::Operation *user : value.getUsers()) {
+      if (depth == ref.fields.size()) {
+        if (isUnsafeRcOperation(user))
+          return false;
+        if (llvm::isa<ReussirRcIncOp, ReussirRcDecOp, ReussirRcBorrowOp,
+                      ReussirRcFetchOp, ReussirRcIsUniqueOp,
+                      ReussirRcAssumeUniqueOp>(user))
+          continue;
+      } else if (auto extract = llvm::dyn_cast<ReussirRecordExtractOp>(user)) {
+        if (static_cast<int64_t>(extract.getIndex().getZExtValue()) ==
+            ref.fields[depth])
+          worklist.push_back({extract.getField(), depth + 1});
+        continue;
+      } else if (auto spilled = llvm::dyn_cast<ReussirRefSpilledOp>(user)) {
+        if (!llvm::all_of(spilled->getUsers(), [](mlir::Operation *drop) {
+              return llvm::isa<ReussirRefDropOp>(drop);
+            }))
+          return false;
+        continue;
+      }
+      if (repeatsBelow(user, home) || ++consumers > 1)
+        return false;
+    }
+  }
+  return true;
+}
+
+// The counted members of the state of `loop` that one of its regions reads.
+static llvm::SmallVector<StateMember>
+collectStateMembers(mlir::scf::WhileOp loop) {
+  llvm::SmallVector<StateMember> members;
+  llvm::StringSet<> seen;
+  auto add = [&](unsigned operand, const FieldPath &fields,
+                 llvm::ArrayRef<mlir::Type> types) {
+    if (seen.insert(memberKey(operand, fields)).second)
+      members.push_back({operand, fields, llvm::to_vector(types)});
+  };
+  for (mlir::Region *region : {&loop.getBefore(), &loop.getAfter()}) {
+    for (mlir::BlockArgument arg : region->front().getArguments()) {
+      if (isAssumableRcType(arg.getType())) {
+        add(arg.getArgNumber(), {}, {});
+        continue;
+      }
+      struct Pending {
+        mlir::Value value;
+        FieldPath fields;
+        llvm::SmallVector<mlir::Type> types;
+      };
+      llvm::SmallVector<Pending> worklist{{arg, {}, {}}};
+      while (!worklist.empty()) {
+        Pending pending = worklist.pop_back_val();
+        for (mlir::Operation *user : pending.value.getUsers()) {
+          auto extract = llvm::dyn_cast<ReussirRecordExtractOp>(user);
+          if (!extract)
+            continue;
+          Pending next = pending;
+          next.value = extract.getField();
+          next.fields.push_back(extract.getIndex().getZExtValue());
+          next.types.push_back(next.value.getType());
+          if (isAssumableRcType(next.value.getType()))
+            add(arg.getArgNumber(), next.fields, next.types);
+          else if (llvm::isa<RecordType>(next.value.getType()))
+            worklist.push_back(std::move(next));
+        }
+      }
+    }
+  }
+  return members;
+}
+
 using FunctionSummaryMap =
     llvm::StringMap<llvm::SmallVector<UniqueCarryingValue>>;
 using SpecializationEntry = std::pair<std::string, llvm::BitVector>;
@@ -261,6 +464,15 @@ public:
     if (!active.insert(value).second)
       return UniqueCarryingValue::getUnknown();
 
+    // Loop state members count their uses over all extracts, so the sharing
+    // check below does not apply to them.
+    if (std::optional<MemberRef> member = traceToState(value)) {
+      UniqueCarryingValue result = evaluateStateMember(*member);
+      active.erase(value);
+      cache[value] = result;
+      return result;
+    }
+
     UniqueCarryingValue result = UniqueCarryingValue::getUnknown();
     if (auto blockArg = llvm::dyn_cast<mlir::BlockArgument>(value)) {
       auto *owner = blockArg.getOwner();
@@ -297,11 +509,14 @@ public:
     for (mlir::Operation *user : value.getUsers()) {
       if (isUnsafeRcOperation(user) || llvm::isa<ReussirRcIncOp>(user))
         return true;
-      if (llvm::isa<mlir::scf::YieldOp, ReussirScfYieldOp,
-                    mlir::func::ReturnOp>(user))
-        continue;
       if (llvm::isa<ReussirRcBorrowOp, ReussirRcFetchOp, ReussirRcIsUniqueOp,
                     ReussirRcAssumeUniqueOp>(user))
+        continue;
+      // A use in a loop below the definition can run more than once.
+      if (repeatsBelow(user, value.getParentRegion()))
+        return true;
+      if (llvm::isa<mlir::scf::YieldOp, ReussirScfYieldOp,
+                    mlir::func::ReturnOp>(user))
         continue;
       if (++consumingUses > 1)
         return true;
@@ -309,7 +524,155 @@ public:
     return false;
   }
 
+  // The members of `candidates` in the largest set S of the loop rules (see
+  // the file header). `initIsUnique` decides the rule for initial values;
+  // `assumed` holds the bits proven before the loop.
+  llvm::SmallVector<StateMember> provenStateMembers(
+      mlir::scf::WhileOp loop, llvm::ArrayRef<StateMember> candidates,
+      llvm::function_ref<bool(const UniqueCarryingValue &)> initIsUnique,
+      const llvm::BitVector &assumed) {
+    mlir::Block &before = loop.getBefore().front();
+    mlir::scf::ConditionOp condition = loop.getConditionOp();
+    llvm::SmallVector<StateMember> members;
+    for (const StateMember &member : candidates) {
+      if (member.operand >= before.getNumArguments())
+        continue;
+      mlir::BlockArgument arg = before.getArgument(member.operand);
+      if (condition.getArgs()[member.operand] != arg ||
+          !hasExclusiveUses({arg, member.fields}) ||
+          !memberBit(loop, member.operand, member.fields) ||
+          !initIsUnique(
+              evaluateField(loop.getInits()[member.operand], member.fields)))
+        continue;
+      members.push_back(member);
+    }
+    mlir::scf::YieldOp yield = loop.getYieldOp();
+    while (true) {
+      llvm::BitVector allowed = assumed;
+      for (const StateMember &member : members) {
+        unsigned bit = *memberBit(loop, member.operand, member.fields);
+        allowed.resize(std::max<unsigned>(allowed.size(), bit + 1));
+        allowed.set(bit);
+      }
+      size_t before = members.size();
+      llvm::erase_if(members, [&](const StateMember &member) {
+        return !isUniqueOrImmediateUnder(
+            evaluateField(yield.getResults()[member.operand], member.fields),
+            allowed);
+      });
+      if (members.size() == before)
+        return members;
+    }
+  }
+
+  std::optional<unsigned> memberBit(mlir::scf::WhileOp loop, unsigned operand,
+                                    llvm::ArrayRef<int64_t> fields) {
+    auto funcOp = loop->getParentOfType<mlir::func::FuncOp>();
+    if (!funcOp)
+      return std::nullopt;
+    auto [it, inserted] =
+        memberBits[loop].try_emplace(memberKey(operand, fields), 0);
+    if (inserted)
+      it->second = funcOp.getNumArguments() + nextMemberBit[funcOp]++;
+    return it->second;
+  }
+
 private:
+  // The provenance of the member at `fields` inside the record `value`.
+  UniqueCarryingValue evaluateField(mlir::Value value,
+                                    llvm::ArrayRef<int64_t> fields) {
+    if (fields.empty())
+      return evaluate(value);
+    if (std::optional<MemberRef> member = traceToState(value)) {
+      member->fields.append(fields.begin(), fields.end());
+      return evaluateStateMember(*member);
+    }
+    // A record value that more than one use can read would share its
+    // members.
+    mlir::Operation *def = value.getDefiningOp();
+    if (!def || !value.hasOneUse() ||
+        repeatsBelow(*value.getUsers().begin(), value.getParentRegion()))
+      return UniqueCarryingValue::getUnknown();
+    if (auto compound = llvm::dyn_cast<ReussirRecordCompoundOp>(def)) {
+      if (static_cast<size_t>(fields.front()) >= compound.getFields().size())
+        return UniqueCarryingValue::getUnknown();
+      return evaluateField(compound.getFields()[fields.front()],
+                           fields.drop_front());
+    }
+    if (auto extract = llvm::dyn_cast<ReussirRecordExtractOp>(def)) {
+      FieldPath outer{static_cast<int64_t>(extract.getIndex().getZExtValue())};
+      outer.append(fields.begin(), fields.end());
+      return evaluateField(extract.getRecord(), outer);
+    }
+    unsigned resultIndex = llvm::cast<mlir::OpResult>(value).getResultNumber();
+    if (llvm::isa<ReussirRecordDispatchOp>(def))
+      return joinRegionYieldFields<ReussirScfYieldOp>(def, resultIndex, fields);
+    if (llvm::isa<mlir::scf::IfOp, mlir::scf::IndexSwitchOp,
+                  mlir::scf::ExecuteRegionOp>(def))
+      return joinRegionYieldFields<mlir::scf::YieldOp>(def, resultIndex,
+                                                       fields);
+    return UniqueCarryingValue::getUnknown();
+  }
+
+  template <typename YieldOpT>
+  UniqueCarryingValue joinRegionYieldFields(mlir::Operation *op,
+                                            unsigned resultIndex,
+                                            llvm::ArrayRef<int64_t> fields) {
+    UniqueCarryingValue joined = UniqueCarryingValue::getBottom();
+    for (mlir::Region &region : op->getRegions()) {
+      if (region.empty())
+        continue;
+      auto yieldOp = llvm::dyn_cast<YieldOpT>(region.front().getTerminator());
+      if (!yieldOp || resultIndex >= yieldOp->getNumOperands())
+        return UniqueCarryingValue::getUnknown();
+      joined = UniqueCarryingValue::join(
+          joined, evaluateField(yieldOp->getOperand(resultIndex), fields));
+    }
+    return joined;
+  }
+
+  // A member read from a region argument is its bit. A member read from a
+  // loop result is unique when the initial values of the proven members
+  // are.
+  UniqueCarryingValue evaluateStateMember(const MemberRef &ref) {
+    unsigned operand;
+    mlir::scf::WhileOp loop = getStateLoop(ref.root, operand);
+    if (!hasExclusiveUses(ref))
+      return UniqueCarryingValue::getUnknown();
+    if (llvm::isa<mlir::BlockArgument>(ref.root)) {
+      std::optional<unsigned> bit = memberBit(loop, operand, ref.fields);
+      return bit ? UniqueCarryingValue::getArgument(*bit)
+                 : UniqueCarryingValue::getUnknown();
+    }
+    auto key =
+        std::make_pair(loop.getOperation(), memberKey(operand, ref.fields));
+    if (auto it = loopResults.find(key); it != loopResults.end())
+      return it->second;
+    loopResults[key] = UniqueCarryingValue::getUnknown();
+
+    llvm::SmallVector<StateMember> candidates = collectStateMembers(loop);
+    std::string wanted = memberKey(operand, ref.fields);
+    if (llvm::none_of(candidates, [&](const StateMember &member) {
+          return memberKey(member.operand, member.fields) == wanted;
+        }))
+      candidates.push_back({operand, ref.fields, {}});
+    llvm::SmallVector<StateMember> proven = provenStateMembers(
+        loop, candidates,
+        [](const UniqueCarryingValue &init) { return !init.unknown; }, {});
+    UniqueCarryingValue result = UniqueCarryingValue::getUnknown();
+    if (llvm::any_of(proven, [&](const StateMember &member) {
+          return memberKey(member.operand, member.fields) == wanted;
+        })) {
+      result = UniqueCarryingValue::getFresh();
+      for (const StateMember &member : proven)
+        result = UniqueCarryingValue::join(
+            result,
+            evaluateField(loop.getInits()[member.operand], member.fields));
+    }
+    loopResults[key] = result;
+    return result;
+  }
+
   UniqueCarryingValue evaluateResult(mlir::Operation *op,
                                      unsigned resultIndex) {
     // Values that are never a live heap cell another reference can see
@@ -380,6 +743,11 @@ private:
       return evaluate(yieldOp.getOperand(resultIndex));
     }
 
+    if (auto extract = llvm::dyn_cast<ReussirRecordExtractOp>(op))
+      return evaluateField(
+          extract.getRecord(),
+          {static_cast<int64_t>(extract.getIndex().getZExtValue())});
+
     // A variant dispatch's results are exhaustively defined by its arms'
     // yields — the dominant control-flow shape of frontend-emitted code
     // (every `match`).
@@ -400,22 +768,16 @@ private:
   template <typename YieldOpT>
   UniqueCarryingValue joinRegionYields(mlir::Operation *op,
                                        unsigned resultIndex) {
-    UniqueCarryingValue joined = UniqueCarryingValue::getBottom();
-    for (mlir::Region &region : op->getRegions()) {
-      if (region.empty())
-        continue;
-      auto yieldOp = llvm::dyn_cast<YieldOpT>(region.front().getTerminator());
-      if (!yieldOp || resultIndex >= yieldOp->getNumOperands())
-        return UniqueCarryingValue::getUnknown();
-      joined = UniqueCarryingValue::join(
-          joined, evaluate(yieldOp->getOperand(resultIndex)));
-    }
-    return joined;
+    return joinRegionYieldFields<YieldOpT>(op, resultIndex, {});
   }
 
   const FunctionSummaryMap &summaries;
   llvm::DenseMap<mlir::Value, UniqueCarryingValue> cache;
   llvm::SmallDenseSet<mlir::Value, 16> active;
+  llvm::DenseMap<mlir::Operation *, llvm::StringMap<unsigned>> memberBits;
+  llvm::DenseMap<mlir::Operation *, unsigned> nextMemberBit;
+  std::map<std::pair<mlir::Operation *, std::string>, UniqueCarryingValue>
+      loopResults;
 };
 
 static void setCarryingUniquenessAttr(mlir::Operation *op, bool enabled) {
@@ -473,8 +835,11 @@ computeFunctionSummary(mlir::func::FuncOp funcOp,
     for (auto [index, operand] : llvm::enumerate(returnOp.getOperands())) {
       if (!isRcType(operand.getType()))
         continue;
-      summary[index] = UniqueCarryingValue::join(summary[index],
-                                                 evaluator.evaluate(operand));
+      UniqueCarryingValue value = evaluator.evaluate(operand);
+      // Only argument bits may leave the function.
+      if (hasBitFrom(value.carriedArgs, funcOp.getNumArguments()))
+        value = UniqueCarryingValue::getUnknown();
+      summary[index] = UniqueCarryingValue::join(summary[index], value);
     }
   });
   return summary;
@@ -686,6 +1051,83 @@ static void rewriteSelfCallsForSpecialization(
   });
 }
 
+// Removes the loop assertions of an earlier run, with the extracts that only
+// they read.
+static void removeLoopAssertions(mlir::ModuleOp moduleOp) {
+  llvm::SmallVector<ReussirRcAssumeUniqueOp> assertions;
+  moduleOp.walk([&](ReussirRcAssumeUniqueOp op) {
+    if (op->hasAttr(kLoopCarriedAttr))
+      assertions.push_back(op);
+  });
+  for (ReussirRcAssumeUniqueOp op : assertions) {
+    mlir::Value value = op.getRcPtr();
+    op.erase();
+    while (auto extract = value.getDefiningOp<ReussirRecordExtractOp>()) {
+      if (!extract->use_empty())
+        break;
+      value = extract.getRecord();
+      extract.erase();
+    }
+  }
+}
+
+// Asserts at the start of both regions of each `scf.while` in `funcOp` the
+// state members that are unique there. The assumptions in force are the
+// arguments that the entry block asserts and the members of the enclosing
+// loops.
+static void assertLoopCarriedUniqueness(mlir::func::FuncOp funcOp,
+                                        const FunctionSummaryMap &summaries) {
+  if (funcOp.isDeclaration())
+    return;
+  ProvenanceEvaluator evaluator(summaries);
+  mlir::Block &entry = funcOp.getBody().front();
+  llvm::BitVector assumed(funcOp.getNumArguments());
+  for (auto op : entry.getOps<ReussirRcAssumeUniqueOp>())
+    if (auto arg = llvm::dyn_cast<mlir::BlockArgument>(op.getRcPtr());
+        arg && arg.getOwner() == &entry)
+      assumed.set(arg.getArgNumber());
+
+  llvm::SmallVector<mlir::scf::WhileOp> loops;
+  funcOp.walk<mlir::WalkOrder::PreOrder>(
+      [&](mlir::scf::WhileOp loop) { loops.push_back(loop); });
+  llvm::DenseMap<mlir::Operation *, llvm::BitVector> provenBits;
+  for (mlir::scf::WhileOp loop : loops) {
+    llvm::BitVector allowed = assumed;
+    for (mlir::Operation *parent = loop->getParentOp(); parent != funcOp;
+         parent = parent->getParentOp()) {
+      auto it = provenBits.find(parent);
+      if (it == provenBits.end())
+        continue;
+      allowed.resize(std::max(allowed.size(), it->second.size()));
+      allowed |= it->second;
+    }
+    llvm::SmallVector<StateMember> proven = evaluator.provenStateMembers(
+        loop, collectStateMembers(loop),
+        [&](const UniqueCarryingValue &init) {
+          return isUniqueOrImmediateUnder(init, allowed);
+        },
+        allowed);
+
+    llvm::BitVector &bits = provenBits[loop];
+    for (const StateMember &member : proven) {
+      unsigned bit = *evaluator.memberBit(loop, member.operand, member.fields);
+      bits.resize(std::max<unsigned>(bits.size(), bit + 1));
+      bits.set(bit);
+      for (mlir::Region *region : {&loop.getBefore(), &loop.getAfter()}) {
+        mlir::OpBuilder builder =
+            mlir::OpBuilder::atBlockBegin(&region->front());
+        mlir::Value value = region->front().getArgument(member.operand);
+        for (auto [field, type] : llvm::zip(member.fields, member.types))
+          value = ReussirRecordExtractOp::create(
+              builder, loop.getLoc(), type, value, builder.getIndexAttr(field));
+        auto assertion =
+            ReussirRcAssumeUniqueOp::create(builder, loop.getLoc(), value);
+        assertion->setAttr(kLoopCarriedAttr, builder.getUnitAttr());
+      }
+    }
+  }
+}
+
 struct UniqueCarryingRecursionAnalysisPass
     : public impl::ReussirUniqueCarryingRecursionAnalysisPassBase<
           UniqueCarryingRecursionAnalysisPass> {
@@ -699,6 +1141,7 @@ struct UniqueCarryingRecursionAnalysisPass
           (op->getDialect() && op->getDialect()->getNamespace() == "scf"))
         op->removeAttr(kCarryingUniquenessAttr);
     });
+    removeLoopAssertions(moduleOp);
 
     // Calls to a symbol outside this map (not a `func.func`) are Unknown.
     FunctionSummaryMap summaries;
@@ -780,6 +1223,12 @@ struct UniqueCarryingRecursionAnalysisPass
                                           specializationNames);
       }
     }
+
+    llvm::SmallVector<mlir::func::FuncOp> functions;
+    moduleOp.walk(
+        [&](mlir::func::FuncOp funcOp) { functions.push_back(funcOp); });
+    for (mlir::func::FuncOp funcOp : functions)
+      assertLoopCarriedUniqueness(funcOp, summaries);
   }
 };
 
