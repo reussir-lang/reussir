@@ -193,7 +193,7 @@ fn classify_reussir(token: &ResolvedToken) -> Option<(SemanticKind, u32)> {
             K::LetExpr if name_after(parent, token, |candidate| candidate.kind() == K::LetKw) => {
                 Some(S::Variable)
             }
-            K::ImportStmt if name_after(parent, token, |candidate| candidate.kind() == K::AsKw) => {
+            K::ImportTree if name_after(parent, token, |candidate| candidate.kind() == K::AsKw) => {
                 Some(S::Namespace)
             }
             K::CtorArg | K::PatArg
@@ -285,7 +285,7 @@ fn classify_path(token: &ResolvedToken) -> (SemanticKind, u32) {
         Some(K::PathType | K::GenericParam) => (S::Type, 0),
         Some(K::FuncCallExpr | K::ExternTrampolineStmt) => (S::Function, 0),
         Some(K::CtorCallExpr | K::CtorPat) => (S::Type, 0),
-        Some(K::ImportStmt) => (S::Namespace, 0),
+        Some(K::ImportTree) => (S::Namespace, 0),
         Some(K::BindPat) => (S::Variable, modifier::DECLARATION),
         Some(K::VarExpr) => (S::Variable, 0),
         _ if ancestors().any(|kind| kind == K::PathType) => (S::Type, 0),

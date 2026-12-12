@@ -23,3 +23,9 @@ fn cyclic() -> i64 { a::z(1) }
 import core::intrinsic::array as arr;
 // CHECK: unknown array intrinsic `core::intrinsic::array::frobnicate`
 fn unknown_member() -> i64 { arr::frobnicate(1) }
+
+// Each binding of a group is checked like a plain import.
+// CHECK-DAG: `get` is already bound by an earlier import in this file
+import core::intrinsic::array::{get, set as get};
+// CHECK-DAG: `root` is a reserved path head and cannot be bound by an import
+import something::{self as root};

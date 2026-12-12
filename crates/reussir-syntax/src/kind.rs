@@ -134,8 +134,12 @@ pub enum SyntaxKind {
     ExternSourceStmt,
     /// A module-level `transform [{ ... }];` item.
     TransformStmt,
-    /// `import path (as name)?;` — a file-scoped path abbreviation.
+    /// `import import-tree;` — file-scoped path abbreviations.
     ImportStmt,
+    /// `path (as name)?`, or `path::` before an `ImportGroup`.
+    ImportTree,
+    /// `{ import-tree, ... }` — the trees that share the path before it.
+    ImportGroup,
     /// `impl<T: B> Type<T> { fn ... }` — an inherent-method block.
     ImplStmt,
     /// A trait declaration (method signatures only):

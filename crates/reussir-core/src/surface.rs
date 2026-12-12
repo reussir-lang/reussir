@@ -18,6 +18,7 @@
 //! conversion to character or line/column positions is a diagnostics-rendering
 //! concern handled elsewhere.
 
+use reussir_syntax::import::import_bindings;
 use reussir_syntax::kind::{ResolvedNode, ResolvedToken, SyntaxKind, TokenKey};
 use reussir_syntax::literal::{unescape_char, unescape_string};
 use smallvec::{SmallVec, smallvec};
@@ -1114,13 +1115,12 @@ pub struct ExternSource {
     pub block: SourceBlock,
 }
 
-/// A file-scoped path abbreviation, `import p (as n)?;`: `name` is the
+/// One file-scoped path abbreviation of an `import` statement: `name` is the
 /// identifier the binding introduces (the path's last segment when no rename
-/// is given) and `path` its target. Imports are always private; `visibility`
-/// is kept so the elaborator can reject `pub import` with a real diagnostic.
+/// is given) and `path` its target. An import group gives one `ImportDecl`
+/// for each binding, with the full target path.
 #[derive(Clone, Debug)]
 pub struct ImportDecl {
-    pub visibility: Visibility,
     pub name: Spanned<TokenKey>,
     pub path: Path,
 }
@@ -1134,7 +1134,9 @@ pub enum StmtKind {
     ExternTrampoline(ExternTrampoline),
     ExternSource(ExternSource),
     Transform(TransformScript),
-    Import(ImportDecl),
+    /// `import` declaration: `(visibility, bindings)`. Imports are always
+    /// private; the visibility lets the elaborator reject `pub import`.
+    Import(Visibility, Vec<ImportDecl>),
     Impl(ImplBlock),
     Trait(TraitDecl),
 }
@@ -1246,7 +1248,7 @@ impl Stmt {
             ExternTrampolineStmt => StmtKind::ExternTrampoline(extern_of(node)),
             ExternSourceStmt => StmtKind::ExternSource(extern_source_of(node)),
             TransformStmt => StmtKind::Transform(transform_of(node)),
-            ImportStmt => StmtKind::Import(import_of(node)),
+            ImportStmt => StmtKind::Import(visibility_of(node), imports_of(node)),
             ImplStmt => StmtKind::Impl(impl_of(node)),
             TraitStmt => StmtKind::Trait(trait_of(node)),
             k => unreachable!("unexpected statement node {k:?}"),
@@ -1633,31 +1635,24 @@ fn extern_source_of(node: &ResolvedNode) -> ExternSource {
     }
 }
 
-fn import_of(node: &ResolvedNode) -> ImportDecl {
-    let path_node = child_node(node, PathKind).expect("import target path");
-    let path = path_of(path_node);
-    // The bound name: the renaming identifier after `as` when present,
-    // otherwise the target path's last segment.
-    let name_token = tokens(node)
-        .skip_while(|t| t.kind() != AsKw)
-        .skip(1) // the `as` token itself is identifier-like
-        .find(|t| t.kind().is_ident_like())
-        .unwrap_or_else(|| {
-            tokens(path_node)
-                .filter(|t| t.kind().is_ident_like())
-                .last()
-                .expect("non-empty path")
-        });
-    let ns = token_span(name_token);
-    ImportDecl {
-        visibility: visibility_of(node),
-        name: Spanned {
-            value: key(name_token),
-            start: ns.start,
-            end: ns.end,
-        },
-        path,
-    }
+fn imports_of(node: &ResolvedNode) -> Vec<ImportDecl> {
+    import_bindings(node)
+        .into_iter()
+        .map(|binding| {
+            let mut segments: SmallVec<[TokenKey; 2]> =
+                binding.path.iter().copied().map(key).collect();
+            let basename = segments.pop().expect("non-empty path");
+            let site = token_span(binding.site);
+            ImportDecl {
+                name: Spanned {
+                    value: key(binding.name),
+                    start: site.start,
+                    end: site.end,
+                },
+                path: Path { basename, segments },
+            }
+        })
+        .collect()
 }
 
 fn transform_of(node: &ResolvedNode) -> TransformScript {
@@ -1974,13 +1969,45 @@ mod tests {
         assert_eq!(prog.len(), 3);
         let cases = [("math", "math"), ("arr", "array"), ("rt", "sqrt")];
         for (stmt, (name, basename)) in prog.iter().zip(cases) {
-            let StmtKind::Import(decl) = stmt.kind() else {
+            let StmtKind::Import(visibility, decls) = stmt.kind() else {
                 panic!("expected an import");
+            };
+            let [decl] = decls.as_slice() else {
+                panic!("expected one binding");
             };
             assert_eq!(parse.resolver().resolve(decl.name.value), name);
             assert_eq!(parse.resolver().resolve(decl.path.basename), basename);
-            assert_eq!(decl.visibility, Visibility::Private);
+            assert_eq!(visibility, Visibility::Private);
         }
+    }
+
+    #[test]
+    fn views_import_groups() {
+        let source = "import a::{b, c::{d as e, self}, self as f};";
+        let parse = parse(source);
+        let prog = program(&parse.root);
+        let StmtKind::Import(_, decls) = prog[0].kind() else {
+            panic!("expected an import");
+        };
+        let resolve = |key| parse.resolver().resolve(key);
+        let shown: Vec<(&str, String, &str)> = decls
+            .iter()
+            .map(|decl| {
+                let path = decl.path.segments.iter().chain([&decl.path.basename]);
+                let path: Vec<&str> = path.map(|key| resolve(*key)).collect();
+                let site = &source[decl.name.start as usize..decl.name.end as usize];
+                (resolve(decl.name.value), path.join("::"), site)
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("b", "a::b".to_owned(), "b"),
+                ("e", "a::c::d".to_owned(), "e"),
+                ("c", "a::c".to_owned(), "self"),
+                ("f", "a".to_owned(), "f"),
+            ]
+        );
     }
 
     #[test]
