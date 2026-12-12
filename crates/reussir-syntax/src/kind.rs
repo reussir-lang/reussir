@@ -136,10 +136,6 @@ pub enum SyntaxKind {
     TransformStmt,
     /// `import import-tree;` — file-scoped path abbreviations.
     ImportStmt,
-    /// `path (as name)?`, or `path::` before an `ImportGroup`.
-    ImportTree,
-    /// `{ import-tree, ... }` — the trees that share the path before it.
-    ImportGroup,
     /// `impl<T: B> Type<T> { fn ... }` — an inherent-method block.
     ImplStmt,
     /// A trait declaration (method signatures only):
@@ -249,6 +245,10 @@ pub enum SyntaxKind {
     AssocTypeStmt,
     /// `..` in place of an array type's extents: any extents (`[T; ..]`).
     AnyExtents,
+    /// `path (as name)?`, or `path::` before an `ImportGroup`.
+    ImportTree,
+    /// `{ import-tree, ... }` — the trees that share the path before it.
+    ImportGroup,
 
     /// End-of-file sentinel used by the parser; never stored in the tree.
     Eof,
