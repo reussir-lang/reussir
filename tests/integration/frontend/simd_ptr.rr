@@ -10,9 +10,7 @@
 // RUN: %rrc %S/Inputs/simd_ptr_scalable.rr --package-name vectors --extern core=%t.core.rri --target-triple aarch64-unknown-linux-gnu --target-features=+sve --emit llvm-ir -O aggressive -o %t.sve.ll
 // RUN: %FileCheck %S/Inputs/simd_ptr_scalable.rr < %t.sve.ll
 
-import core::ptr;
-import core::ptr::Generic;
-import core::ptr::PtrArithFlag;
+import core::ptr::{self, Generic, PtrArithFlag};
 import core::simd;
 
 // A vector is read at the alignment of one lane, not of the whole vector.

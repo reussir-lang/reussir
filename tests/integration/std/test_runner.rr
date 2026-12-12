@@ -35,16 +35,11 @@
 // CHECK: 1 example, 1 failure
 
 import std::console::ColorChoice;
-import std::format::Format;
-import std::format::Options;
+import std::format::{Format, Options};
 import std::text::Text;
 import test::domain::in_range;
-import test::expect::expect;
-import test::expect::pass;
-import test::expect::should_be;
-import test::expect::should_not_be;
-import test::runner::Config;
-import test::runner::run_with;
+import test::expect::{expect, pass, should_be, should_not_be};
+import test::runner::{Config, run_with};
 import test::tree::TestTree;
 
 fn int(n: i64) -> i64 { n }

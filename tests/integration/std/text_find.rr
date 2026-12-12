@@ -25,12 +25,8 @@ import core::intrinsic::array;
 import core::ptr::Generic;
 import std::collections::cow::vec::Vec;
 import std::text::search::two_way::TwoWay;
-import test::domain::tuple2;
-import test::domain::u64_domain;
-import test::domain::u8_domain;
-import test::expect::Outcome;
-import test::expect::expect;
-import test::expect::should_be;
+import test::domain::{tuple2, u64_domain, u8_domain};
+import test::expect::{Outcome, expect, should_be};
 import test::fuzz::fuzz_init;
 import test::tree::TestTree;
 

@@ -7,9 +7,7 @@
 // Reussir port from reussir-lang/benchmark at 2e1ec4fe82558112529c872733d3162a6e887e05.
 // Modified to run as a compiler integration test; see LICENSE at the repository root.
 
-import core::intrinsic::math;
-import core::intrinsic::array;
-import core::intrinsic::cell;
+import core::intrinsic::{math, array, cell};
 
 struct [value] Vec3 { x: f64, y: f64, z: f64 }
 struct [value] Ray { origin: Vec3, dir: Vec3 }

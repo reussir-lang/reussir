@@ -134,7 +134,7 @@ pub enum SyntaxKind {
     ExternSourceStmt,
     /// A module-level `transform [{ ... }];` item.
     TransformStmt,
-    /// `import path (as name)?;` — a file-scoped path abbreviation.
+    /// `import import-tree;` — file-scoped path abbreviations.
     ImportStmt,
     /// `impl<T: B> Type<T> { fn ... }` — an inherent-method block.
     ImplStmt,
@@ -245,6 +245,10 @@ pub enum SyntaxKind {
     AssocTypeStmt,
     /// `..` in place of an array type's extents: any extents (`[T; ..]`).
     AnyExtents,
+    /// `path (as name)?`, or `path::` before an `ImportGroup`.
+    ImportTree,
+    /// `{ import-tree, ... }` — the trees that share the path before it.
+    ImportGroup,
 
     /// End-of-file sentinel used by the parser; never stored in the tree.
     Eof,

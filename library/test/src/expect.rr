@@ -9,8 +9,7 @@
 //!     .and_then(|| expect(Text::from_str("hi").eq_str("hi"), "literal equality"))
 //! ```
 
-import std::format::Display;
-import std::format::Format;
+import std::format::{Display, Format};
 import std::text::Text;
 
 /// The result of running one case.

@@ -2,9 +2,7 @@
 
 import core::intrinsic::cell;
 import std::collections::pure::list::List;
-import std::format::Display;
-import std::format::Format;
-import std::format::call;
+import std::format::{Display, Format, call};
 import std::result::Result;
 import std::text::Text;
 

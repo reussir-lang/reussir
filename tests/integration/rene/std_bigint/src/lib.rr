@@ -1,12 +1,8 @@
 // Converts and hashes `Nat` and `Int` through `std::bigint` and prints
 // whether each property holds.
 
-import std::bigint::int_to_string;
-import std::bigint::nat_to_string;
-import std::bigint::parse_int;
-import std::bigint::parse_nat;
-import std::hash::fast_hash;
-import std::hash::strong_hash;
+import std::bigint::{int_to_string, nat_to_string, parse_int, parse_nat};
+import std::hash::{fast_hash, strong_hash};
 import std::option::Option;
 
 #[ffi(import)]

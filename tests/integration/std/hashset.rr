@@ -13,19 +13,13 @@
 // CHECK-NEXT: hashset/model equivalence (fuzz):
 // CHECK-NEXT: hashset/algebra laws with colliding values (fuzz):
 
-import std::collections::pure::hashset::HashSet;
-import std::collections::pure::hashset::TakeResult;
+import std::collections::pure::hashset::{HashSet, TakeResult};
 import std::collections::pure::list::List;
 import std::collections::pure::wavlset::WavlSet;
-import std::hash::Hash;
-import std::hash::Hasher;
+import std::hash::{Hash, Hasher};
 import std::option::Option;
-import test::domain::i64_domain;
-import test::domain::list_of;
-import test::domain::tuple2;
-import test::expect::Outcome;
-import test::expect::expect;
-import test::expect::should_be;
+import test::domain::{i64_domain, list_of, tuple2};
+import test::expect::{Outcome, expect, should_be};
 import test::fuzz::fuzz_init;
 import test::tree::TestTree;
 

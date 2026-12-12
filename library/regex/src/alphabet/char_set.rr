@@ -1,10 +1,7 @@
 //! A set of characters.
 
 import std::collections::pure::list::List;
-import std::collections::pure::wavlmap::Entry;
-import std::collections::pure::wavlmap::Iter;
-import std::collections::pure::wavlmap::Step;
-import std::collections::pure::wavlmap::WavlMap;
+import std::collections::pure::wavlmap::{Entry, Iter, Step, WavlMap};
 import std::option::Option;
 
 /// A stretch of code points: `start` up to `end`, `end` not included.

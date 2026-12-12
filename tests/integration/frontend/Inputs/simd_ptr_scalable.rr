@@ -1,6 +1,4 @@
-import core::ptr;
-import core::ptr::Generic;
-import core::ptr::PtrArithFlag;
+import core::ptr::{self, Generic, PtrArithFlag};
 import core::simd;
 
 // A scalable vector is loaded and its size is a run-time value.

@@ -81,18 +81,10 @@
 
 import std::collections::cow::vec::Vec;
 import std::collections::pure::list::List;
-import std::format::Display;
-import std::format::Format;
-import std::format::brackets;
-import std::format::call;
-import std::format::comma_list;
-import std::format::join;
-import std::format::parens;
+import std::format::{Display, Format, brackets, call, comma_list, join, parens};
 import std::option::Option;
-import std::random::RandomState;
-import std::random::Rng;
-import std::string::RawString;
-import std::string::String;
+import std::random::{RandomState, Rng};
+import std::string::{RawString, String};
 import std::text::Text;
 
 extern "rust" [{

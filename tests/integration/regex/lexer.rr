@@ -34,28 +34,16 @@
 // CHECK-NEXT: regex lexer/the limit: unit
 // CHECK-NEXT: regex lexer/lexer & the matches (fuzz):
 
-import regex::automaton::Automaton;
-import regex::automaton::Match;
-import regex::lexer::Action;
-import regex::lexer::Emit;
-import regex::lexer::Lexed;
-import regex::lexer::Lexeme;
-import regex::lexer::Lexer;
-import regex::lexer::Rule;
-import regex::lexer::Tokens;
-import regex::tree::ByteRegex;
-import regex::tree::Regex;
+import regex::automaton::{Automaton, Match};
+import regex::lexer::{Action, Emit, Lexed, Lexeme, Lexer, Rule, Tokens};
+import regex::tree::{ByteRegex, Regex};
 import std::collections::pure::list::List;
 import std::option::Option;
 import std::result::Result;
 import std::string::String;
-import std::text::Text;
-import std::text::TextView;
-import test::domain::tuple2;
-import test::domain::u8_domain;
-import test::expect::Outcome;
-import test::expect::expect;
-import test::expect::should_be;
+import std::text::{Text, TextView};
+import test::domain::{tuple2, u8_domain};
+import test::expect::{Outcome, expect, should_be};
 import test::fuzz::fuzz_init;
 import test::tree::TestTree;
 

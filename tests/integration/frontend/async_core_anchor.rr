@@ -8,8 +8,7 @@
 // BAD: `Token` is a built-in type; construct it with its own syntax
 // RRI-DAG: #[lang("tensor_future")] pub [shared] struct #core::intrinsic::tensor::Future<
 // RRI-DAG: #[lang("tensor_token")] pub [shared] struct #core::intrinsic::tensor::Token
-import core::intrinsic::tensor::Future as Pending;
-import core::intrinsic::tensor::Token as Ordered;
+import core::intrinsic::tensor::{Future as Pending, Token as Ordered};
 pub fn types() {
     let f: Pending<Tensor<f32>, Tensor<[i32; ?, 0]>> = core::intrinsic::panic::panic();
     let t: Ordered = core::intrinsic::panic::panic();

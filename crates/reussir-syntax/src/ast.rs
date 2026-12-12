@@ -17,6 +17,7 @@
 
 use serde_json::{Number, Value, json};
 
+use crate::import::import_bindings;
 use crate::kind::{ResolvedNode, ResolvedToken, SyntaxKind, SyntaxKind::*};
 use crate::literal::{unescape_char, unescape_string};
 use crate::source::CharMap;
@@ -341,22 +342,20 @@ impl Emitter<'_> {
         tagged("ModStmt", json!([self.visibility(node), name.text()]))
     }
 
-    /// `import p (as n)?;` encodes as the bound name and the target path: the
-    /// renaming identifier when `as` is present, otherwise the path's last
-    /// segment.
+    /// An import encodes as the `[name, path]` pair of each binding.
     fn import_stmt(&self, node: &ResolvedNode) -> Value {
-        let path = child_node(node, Path).expect("import target path");
-        let name = tokens(node)
-            .skip_while(|t| t.kind() != AsKw)
-            .skip(1) // the `as` token itself is identifier-like
-            .find(|t| is_ident_like(t.kind()))
-            .unwrap_or_else(|| {
-                tokens(path)
-                    .filter(|t| is_ident_like(t.kind()))
-                    .last()
-                    .expect("non-empty path")
-            });
-        tagged("ImportStmt", json!([name.text(), self.path(path)]))
+        let bindings = import_bindings(node)
+            .iter()
+            .map(|binding| {
+                let (basename, prefix) = binding.path.split_last().expect("non-empty path");
+                let segments: Vec<&str> = prefix.iter().map(|t| t.text()).collect();
+                json!([
+                    binding.name.text(),
+                    { "pathBasename": basename.text(), "pathSegments": segments },
+                ])
+            })
+            .collect();
+        tagged("ImportStmt", Value::Array(bindings))
     }
 
     fn impl_stmt(&self, node: &ResolvedNode) -> Value {

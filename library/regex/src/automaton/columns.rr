@@ -6,8 +6,7 @@
 import core::intrinsic::array;
 import std::collections::cow::vec::Vec;
 import std::collections::pure::hashmap::HashMap;
-import std::hash::Hash;
-import std::hash::Hasher;
+import std::hash::{Hash, Hasher};
 import std::option::Option;
 
 /// The columns of a table.

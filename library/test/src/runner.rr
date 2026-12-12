@@ -35,24 +35,13 @@
 
 import std::collections::cow::vec::Vec;
 import std::collections::pure::list::List;
-import std::console::Ansi;
-import std::console::Color;
-import std::console::ColorChoice;
-import std::format::Display;
-import std::format::Format;
-import std::format::Options;
-import std::format::join;
-import std::random::RandomState;
-import std::random::Rng;
-import std::random::Xoshiro256pp;
+import std::console::{Ansi, Color, ColorChoice};
+import std::format::{Display, Format, Options, join};
+import std::random::{RandomState, Rng, Xoshiro256pp};
 import std::text::Text;
-import test::cli::Command;
-import test::cli::format_path;
-import test::spec::CaseSpec;
-import test::spec::ValueSpec;
-import test::tree::Case;
-import test::tree::CaseResult;
-import test::tree::TestTree;
+import test::cli::{Command, format_path};
+import test::spec::{CaseSpec, ValueSpec};
+import test::tree::{Case, CaseResult, TestTree};
 
 /// How a run executes and renders its report.
 pub struct [value] Config {

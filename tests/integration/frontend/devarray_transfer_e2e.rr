@@ -6,8 +6,7 @@
 // RUN: %cc %t.opt.o %S/devarray_transfer_e2e.c %pjrt_runtime %extra_sys_libs -o %t.opt.exe
 // RUN: env XLA_FLAGS="--xla_force_host_platform_device_count=4" LD_LIBRARY_PATH="%pjrt_runtime_dir:$LD_LIBRARY_PATH" %t.opt.exe
 
-import core::intrinsic::pjrt;
-import core::intrinsic::array;
+import core::intrinsic::{pjrt, array};
 
 #[placement(devices = "3,1,2,0", sharding = "#ifrt.sharding_param<2x2 to [1,0] on 2x2>")]
 struct [value] Tiled {}

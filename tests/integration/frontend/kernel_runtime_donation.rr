@@ -2,8 +2,7 @@
 // RUN: %rrc %s --emit executable --runtime-linkage static --relocation-mode pic --polyffi-libdir %pjrt_runtime_dir/deps -O aggressive -o %t.exe
 // RUN: env LD_LIBRARY_PATH="%pjrt_runtime_dir:$LD_LIBRARY_PATH" %t.exe | %FileCheck %s
 // CHECK: 4192256 8384512 4192256
-import core::intrinsic::array;
-import core::intrinsic::pjrt;
+import core::intrinsic::{array, pjrt};
 #[kernel]
 fn add(x: Tensor<[i64; ?]>, y: Tensor<[i64; ?]>) -> Tensor<[i64; ?]> { x + y }
 fn sum(n: u64, keep: bool) -> i64 {

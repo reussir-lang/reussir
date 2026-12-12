@@ -1134,21 +1134,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
 
     // ----- module-aware reference resolution -----
 
-    /// Declare one `import` binding for `file`. Rejects `pub`
-    /// (bindings are file-private), the reserved path heads (`core`, `root`,
-    /// `super`), and a duplicate name within the same file.
-    pub(super) fn declare_import(
-        &mut self,
-        decl: &surface::ImportDecl,
-        span: Option<Span>,
-        file: FileId,
-    ) {
-        if decl.visibility == surface::Visibility::Public {
-            self.error(
-                span,
-                "imports are file-scoped and cannot be `pub`; re-exporting is not supported",
-            );
-        }
+    /// Declare one `import` binding for `file`. Rejects the reserved path
+    /// heads (`core`, `root`, `super`) and a duplicate name within the same
+    /// file.
+    pub(super) fn declare_import(&mut self, decl: &surface::ImportDecl, file: FileId) {
         let name = decl.name.value;
         let shown = self.sym(name);
         if matches!(shown, "core" | "root" | "super") {
@@ -2330,10 +2319,18 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     // Bindings register during this scan — before any
                     // resolution — so they apply file-wide regardless of
                     // declaration order.
-                    surface::StmtKind::Import(decl) => {
+                    surface::StmtKind::Import(visibility, decls) => {
                         self.validate_transform_anchor(&attrs, None);
                         self.reject_ffi_attr(ffi, span);
-                        self.declare_import(&decl, span, *file);
+                        if visibility == surface::Visibility::Public {
+                            self.error(
+                                span,
+                                "imports are file-scoped and cannot be `pub`; re-exporting is not supported",
+                            );
+                        }
+                        for decl in &decls {
+                            self.declare_import(decl, *file);
+                        }
                     }
                     surface::StmtKind::Transform(script) => {
                         self.validate_transform_anchor(&attrs, None);

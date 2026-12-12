@@ -2,14 +2,8 @@
 // RUN: %python %S/format_reference.py %std_rene_build/release/format_cases%exe_ext
 // RUN: %python %S/console_reference.py %std_rene_build/release/format_cases%exe_ext
 
-import std::format::Format;
-import std::console::Ansi;
-import std::console::Color;
-import std::console::ColorChoice;
-import std::console::Stream;
-import std::format::Display;
-import std::format::Options;
-import std::format::PrintSuccess;
+import std::format::{Format, Display, Options, PrintSuccess};
+import std::console::{Ansi, Color, ColorChoice, Stream};
 import std::collections::pure::list::List;
 import std::string::String;
 

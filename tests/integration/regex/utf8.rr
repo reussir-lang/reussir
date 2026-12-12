@@ -18,16 +18,10 @@
 
 import std::collections::pure::list::List;
 import std::option::Option;
-import regex::alphabet::char_set::CharSet;
-import regex::alphabet::char_set::Span;
-import regex::alphabet::utf8::Utf8Range;
-import regex::alphabet::utf8::Utf8Sequence;
-import regex::alphabet::utf8::fold_sequences;
-import test::domain::char_domain;
-import test::domain::tuple2;
-import test::expect::Outcome;
-import test::expect::expect;
-import test::expect::should_be;
+import regex::alphabet::char_set::{CharSet, Span};
+import regex::alphabet::utf8::{Utf8Range, Utf8Sequence, fold_sequences};
+import test::domain::{char_domain, tuple2};
+import test::expect::{Outcome, expect, should_be};
 import test::fuzz::fuzz_init;
 import test::tree::TestTree;
 

@@ -23,9 +23,7 @@ import core::intrinsic::array;
 import core::ptr::Generic;
 import std::option::Option;
 import std::string::String;
-import std::text::Text;
-import std::text::TextView;
-import std::text::search;
+import std::text::{Text, TextView, search};
 import std::text::search::two_way::TwoWay;
 
 // `count` bytes that are `a`, but `x` at the index `at`.

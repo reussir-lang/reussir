@@ -4,10 +4,7 @@
 import core::intrinsic::array;
 import std::option::Option;
 import regex::alphabet::bits::Bits;
-import regex::automaton::Automaton;
-import regex::automaton::Run;
-import regex::automaton::State;
-import regex::automaton::encoding;
+import regex::automaton::{Automaton, Run, State, encoding};
 import regex::automaton::vectors::stretches;
 
 impl Automaton {

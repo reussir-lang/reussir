@@ -16,24 +16,16 @@
 //! reference-count hooks, runner trampoline (`reussir_fuzz_run`), and
 //! serialized spec with `reussir-fuzzer`.
 
-import std::collections::cow::vec::RawVec;
-import std::collections::cow::vec::Vec;
+import std::collections::cow::vec::{RawVec, Vec};
 import std::collections::pure::list::List;
-import std::console::Ansi;
-import std::console::Color;
-import std::console::ColorChoice;
-import std::format::Display;
-import std::format::Format;
-import std::format::Options;
-import std::format::join;
+import std::console::{Ansi, Color, ColorChoice};
+import std::format::{Display, Format, Options, join};
 import std::option::Option;
 import std::text::Text;
 
 import root::cli::format_path;
 import root::spec::SuiteSpec;
-import root::tree::CaseResult;
-import root::tree::TestTree;
-import root::tree::PreparedSuite;
+import root::tree::{CaseResult, TestTree, PreparedSuite};
 
 /// Conversion into a [`TestTree`] for fuzz target initialization.
 pub trait FuzzSuite {

@@ -7,7 +7,8 @@
 //! stmt        ::= 'pub'? (fn-stmt | struct-stmt | enum-stmt | mod-stmt
 //!                           | extern-stmt | transform-stmt | import-stmt)
 //! transform-stmt ::= 'transform' RAW-MLIR-LITERAL ';'
-//! import-stmt ::= 'import' path ('as' name)? ';'
+//! import-stmt ::= 'import' import-tree ';'
+//! import-tree ::= path ('as' name | '::' '{' import-tree,* '}')?
 //! fn-stmt     ::= 'regional'? 'fn' name generics? '(' params ')' ('->' '[flex]'? type)?
 //!                     (block | ';' | RAW-MLIR-LITERAL ';')
 //! trait-stmt  ::= 'trait' name generics? (':' path ('+' path)*)? '{' (trait-method | trait-const)* '}'
@@ -580,16 +581,39 @@ impl Parser<'_> {
         m.complete(self, ModStmt);
     }
 
-    /// `import path (as name)?;`.
+    /// `import import-tree;`.
     fn import_stmt(&mut self, m: Marker) {
         self.expect(ImportKw);
-        self.path();
-        if self.at(AsKw) {
-            self.bump();
-            self.expect_ident("an import name");
-        }
+        self.import_tree();
         self.expect(Semicolon);
         m.complete(self, ImportStmt);
+    }
+
+    /// `path (as name)?`, or `path::{ import-tree, ... }` with a tolerated
+    /// trailing comma. In a group, the path `self` names the path before the
+    /// group.
+    fn import_tree(&mut self) {
+        stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW, || {
+            let m = self.start();
+            self.path_impl(true);
+            if self.at(AsKw) {
+                self.bump();
+                self.expect_ident("an import name");
+            } else if self.at(PathSep) {
+                self.bump();
+                let group = self.start();
+                self.expect(LBrace);
+                while !self.at(RBrace) && !self.at_eof() {
+                    self.import_tree();
+                    if !self.at(RBrace) && !self.expect(Comma) {
+                        break;
+                    }
+                }
+                self.expect(RBrace);
+                group.complete(self, ImportGroup);
+            }
+            m.complete(self, ImportTree);
+        });
     }
 
     /// `extern "ABI" trampoline "sym" = path<T,...>;` or an opaque foreign
@@ -712,9 +736,14 @@ impl Parser<'_> {
 
     /// `ident (:: ident)*`.
     pub(crate) fn path(&mut self) {
+        self.path_impl(false);
+    }
+
+    /// With `in_import`, a `::` before `{` stays for the import group.
+    fn path_impl(&mut self, in_import: bool) {
         let m = self.start();
         self.expect_ident("a path segment");
-        while self.at(PathSep) {
+        while self.at(PathSep) && !(in_import && self.nth(1) == LBrace) {
             self.bump();
             self.expect_ident("a path segment");
         }

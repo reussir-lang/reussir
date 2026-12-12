@@ -1,8 +1,7 @@
 //! A set of numbers below 256.
 
 import core::simd;
-import std::hash::Hash;
-import std::hash::Hasher;
+import std::hash::{Hash, Hasher};
 
 /// A set of numbers from 0 to 255, one bit each: a set of bytes, or a set of
 /// class numbers. The bits are four 64-bit words held as one vector, so a

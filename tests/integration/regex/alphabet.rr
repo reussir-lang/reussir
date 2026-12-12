@@ -23,20 +23,13 @@
 // CHECK-NEXT: regex alphabet/byte classes (fuzz):
 
 import std::collections::pure::list::List;
-import std::collections::pure::wavlmap::Iter;
-import std::collections::pure::wavlmap::Step;
+import std::collections::pure::wavlmap::{Iter, Step};
 import std::option::Option;
 import regex::alphabet::bits::Bits;
 import regex::alphabet::byte_classes::ByteClasses;
-import regex::alphabet::char_set::CharSet;
-import regex::alphabet::char_set::Span;
-import test::domain::char_domain;
-import test::domain::tuple2;
-import test::domain::tuple3;
-import test::domain::u8_domain;
-import test::expect::Outcome;
-import test::expect::expect;
-import test::expect::should_be;
+import regex::alphabet::char_set::{CharSet, Span};
+import test::domain::{char_domain, tuple2, tuple3, u8_domain};
+import test::expect::{Outcome, expect, should_be};
 import test::fuzz::fuzz_init;
 import test::tree::TestTree;
 

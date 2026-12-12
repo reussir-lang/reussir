@@ -8,8 +8,7 @@
 // RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s
 // RUN: %rrc %s -o %t.o
 
-import core::intrinsic::cell;
-import core::intrinsic::cell::RefCell as XCell;
+import core::intrinsic::cell::{self, RefCell as XCell};
 import core::intrinsic::nullable::Nullable as Opt;
 import core::intrinsic::arc::Arc as SharedRc;
 

@@ -10,8 +10,7 @@
 // RUN: %rrc %t.hir --emit mir --no-source-locations -o %t.mir
 // RUN: %rrc %t.mir --emit llvm-ir -o %t.ll
 
-import core::intrinsic::cell;
-import core::intrinsic::array;
+import core::intrinsic::{cell, array};
 
 struct [shared] Boxed { value: u64 }
 struct [value] Inline { pair: (Boxed, u64) }

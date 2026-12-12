@@ -16,11 +16,7 @@
 // CENTER: @
 // INVALID: expected positive M, N and iterations, each at most 2147483647
 
-import core::intrinsic::array;
-import core::intrinsic::math;
-import core::intrinsic::pjrt;
-import core::intrinsic::str;
-import core::intrinsic::tensor;
+import core::intrinsic::{array, math, pjrt, str, tensor};
 
 #[placement(devices = "0", layout = "default")]
 #[launch(constants = "0, 1")]

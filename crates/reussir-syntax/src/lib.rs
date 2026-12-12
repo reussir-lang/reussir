@@ -16,6 +16,7 @@
 
 pub mod ast;
 pub mod diagnostics;
+pub mod import;
 pub mod kind;
 pub mod lexer;
 pub mod literal;
@@ -601,9 +602,9 @@ mod tests {
 
     #[test]
     fn parses_import_items() {
-        // Both spellings encode as one `ImportStmt` of `[name, path]`: the
-        // bare form binds the last segment, `as` binds the given name — for
-        // modules and individual functions alike.
+        // Both spellings encode as one `ImportStmt` with one `[name, path]`
+        // binding: the bare form binds the last segment, `as` binds the given
+        // name — for modules and individual functions alike.
         let json = json_of(
             "import core::intrinsic::math;\nimport core::intrinsic::array as arr;\nimport core::intrinsic::math::sqrt as rt;",
         );
@@ -615,17 +616,47 @@ mod tests {
         for (item, (name, segments, basename)) in json.as_array().unwrap().iter().zip(cases) {
             let item = unwrap_span(item);
             assert_eq!(item["tag"], "ImportStmt");
-            assert_eq!(item["contents"][0], name);
-            assert_eq!(
-                item["contents"][1]["pathSegments"],
-                serde_json::json!(segments)
-            );
-            assert_eq!(item["contents"][1]["pathBasename"], basename);
+            let [binding] = item["contents"].as_array().unwrap().as_slice() else {
+                panic!("expected one binding");
+            };
+            assert_eq!(binding[0], name);
+            assert_eq!(binding[1]["pathSegments"], serde_json::json!(segments));
+            assert_eq!(binding[1]["pathBasename"], basename);
         }
         // `import` remains a contextual word in identifier positions.
         json_of("fn import(import: i32) -> i32 { import }");
         // The trailing semicolon is mandatory.
         assert!(!super::parse("import core::intrinsic::math").ok());
+    }
+
+    #[test]
+    fn parses_import_groups() {
+        // A group gives one binding for each leaf; `self` names the path
+        // before the group.
+        let json = json_of("import a::{b, c::{d as e, self,}, self as f};\nimport a::{};");
+        let bindings: Vec<(String, String)> = unwrap_span(&json[0])["contents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|binding| {
+                let mut path: Vec<&str> = binding[1]["pathSegments"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|segment| segment.as_str().unwrap())
+                    .collect();
+                path.push(binding[1]["pathBasename"].as_str().unwrap());
+                (binding[0].as_str().unwrap().to_owned(), path.join("::"))
+            })
+            .collect();
+        let expected = [("b", "a::b"), ("e", "a::c::d"), ("c", "a::c"), ("f", "a")]
+            .map(|(name, path)| (name.to_owned(), path.to_owned()));
+        assert_eq!(bindings, expected);
+        assert_eq!(unwrap_span(&json[1])["contents"], serde_json::json!([]));
+        // A group needs a path before it, and takes no rename.
+        assert!(!super::parse("import {a, b};").ok());
+        assert!(!super::parse("import a::{b} as c;").ok());
+        assert!(!super::parse("import a::{b c};").ok());
     }
 
     #[test]

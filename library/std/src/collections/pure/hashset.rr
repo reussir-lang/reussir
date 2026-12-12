@@ -5,8 +5,7 @@
 //! direct-indexed A32 nodes at dense levels. Iteration and list conversion have
 //! no stable ordering guarantee.
 
-import std::collections::pure::hashmap::HashMap;
-import std::collections::pure::hashmap::RemoveResult;
+import std::collections::pure::hashmap::{HashMap, RemoveResult};
 import std::collections::pure::list::List;
 import std::hash::Hash;
 import std::option::Option;

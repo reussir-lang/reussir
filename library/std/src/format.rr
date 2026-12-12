@@ -16,14 +16,10 @@
 //! "Pretty Printing" (1979), and prettyplease's conditional break tokens.
 
 import std::collections::pure::list::List;
-import std::string::String;
-import std::string::RawString;
+import std::string::{String, RawString};
 import std::option::Option;
 import std::result::Result;
-import std::console::Ansi;
-import std::console::Color;
-import std::console::ColorChoice;
-import std::console::Stream;
+import std::console::{Ansi, Color, ColorChoice, Stream};
 import std::text::Text;
 
 /// How optional breaks owned by a group are chosen.

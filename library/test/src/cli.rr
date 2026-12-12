@@ -11,15 +11,11 @@
 //! cases afterwards. Without `--match`, every case is selected.
 
 import std::collections::pure::list::List;
-import std::format::Display;
-import std::format::Format;
-import std::format::join;
+import std::format::{Display, Format, join};
 import std::string::String;
-import std::text::Text;
-import std::text::TextView;
+import std::text::{Text, TextView};
 import test::spec::SuiteSpec;
-import test::tree::Case;
-import test::tree::TestTree;
+import test::tree::{Case, TestTree};
 
 /// Which cases a run includes.
 pub struct Selection {

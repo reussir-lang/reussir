@@ -15,16 +15,11 @@
 
 import regex::alphabet::bits::Bits;
 import regex::automaton::TooManyStates;
-import regex::lexer::Action;
-import regex::lexer::Lexed;
-import regex::lexer::Lexer;
-import regex::lexer::Rule;
-import regex::lexer::Tokens;
+import regex::lexer::{Action, Lexed, Lexer, Rule, Tokens};
 import regex::tree::Regex;
 import std::collections::pure::list::List;
 import std::result::Result;
-import std::text::Text;
-import std::text::TextView;
+import std::text::{Text, TextView};
 
 pub enum Token {
     LeftBrace,

@@ -26,11 +26,8 @@
 
 import core::intrinsic::array;
 import core::ptr::Generic;
-import regex::automaton::Match;
-import regex::automaton::native;
-import regex::groups::Groups;
-import regex::groups::Program;
-import regex::groups::program;
+import regex::automaton::{Match, native};
+import regex::groups::{Groups, Program, program};
 
 /// The place of a group that is absent: no byte has this index.
 pub fn absent() -> u64 {

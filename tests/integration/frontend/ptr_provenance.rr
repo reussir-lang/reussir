@@ -8,8 +8,7 @@
 // RUN: %rrc %s --emit llvm-ir -O aggressive -o %t.ll
 // RUN: %FileCheck %s --check-prefix=LLVM < %t.ll
 
-import core::ptr;
-import core::ptr::Generic;
+import core::ptr::{self, Generic};
 
 // The address moves and the provenance stays that of the pointer.
 // HIR-DAG: intrinsic#ptr#with_provenance#0(v0 : ConstPtr<GenericAddrSpace>, v1 : u64) : ConstPtr<GenericAddrSpace>

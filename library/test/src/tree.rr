@@ -20,15 +20,9 @@ import std::collections::pure::list::List;
 import std::format::Format;
 import std::option::Option;
 import std::text::Text;
-import test::domain::Domain;
-import test::domain::tuple2;
-import test::domain::tuple3;
+import test::domain::{Domain, tuple2, tuple3};
 import test::expect::Outcome;
-import test::spec::ByteCursor;
-import test::spec::CaseSpec;
-import test::spec::SuiteSpec;
-import test::spec::ValueSpec;
-import test::spec::project_u64;
+import test::spec::{ByteCursor, CaseSpec, SuiteSpec, ValueSpec, project_u64};
 
 /// Result of executing a [`Case`] on a single `Vec<u8>` input buffer.
 pub enum [value] CaseResult {

@@ -29,22 +29,12 @@
 // CHECK-NEXT: intmap/boxed payload RC & persistent algebra (fuzz):
 
 import std::collections::cow::vec::Vec;
-import std::collections::pure::intmap::Entry;
-import std::collections::pure::intmap::InsertResult;
-import std::collections::pure::intmap::IntMap;
-import std::collections::pure::intmap::PopResult;
-import std::collections::pure::intmap::RemoveResult;
+import std::collections::pure::intmap::{Entry, InsertResult, IntMap, PopResult, RemoveResult};
 import std::collections::pure::list::List;
-import std::collections::pure::wavlmap::Entry as WavlEntry;
-import std::collections::pure::wavlmap::PopResult as WavlPop;
-import std::collections::pure::wavlmap::WavlMap;
+import std::collections::pure::wavlmap::{Entry as WavlEntry, PopResult as WavlPop, WavlMap};
 import std::option::Option;
-import test::domain::i64_domain;
-import test::domain::tuple2;
-import test::domain::tuple3;
-import test::expect::Outcome;
-import test::expect::expect;
-import test::expect::should_be;
+import test::domain::{i64_domain, tuple2, tuple3};
+import test::expect::{Outcome, expect, should_be};
 import test::fuzz::fuzz_init;
 import test::tree::TestTree;
 

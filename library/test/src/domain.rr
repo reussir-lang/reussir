@@ -25,28 +25,15 @@
 import core::intrinsic::array;
 import std::collections::cow::vec::Vec;
 import std::collections::pure::list::List;
-import std::format::Display;
-import std::format::Format;
-import std::format::brackets;
-import std::format::comma_list;
-import std::format::parens;
+import std::format::{Display, Format, brackets, comma_list, parens};
 import std::option::Option;
-import std::random::RandomState;
-import std::random::Rng;
+import std::random::{RandomState, Rng};
 import std::string::String;
 import std::text::Text;
-import test::spec::ByteCursor;
-import test::spec::Charset;
-import test::spec::FloatWidth;
-import test::spec::IntWidth;
-import test::spec::ValueSpec;
-import test::spec::f32_from_bits;
-import test::spec::f64_from_bits;
-import test::spec::format_f32;
-import test::spec::format_f64;
-import test::spec::project_f64;
-import test::spec::project_i64;
-import test::spec::project_u64;
+import test::spec::{
+    ByteCursor, Charset, FloatWidth, IntWidth, ValueSpec, f32_from_bits, f64_from_bits, format_f32,
+    format_f64, project_f64, project_i64, project_u64,
+};
 
 /// A typed input domain backed by a [`ValueSpec`].
 pub struct Domain<T> {

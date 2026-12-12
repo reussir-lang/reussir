@@ -10,8 +10,7 @@
 // RUN: %rrc %s -Oaggressive --relocation-mode pic -o %t.opt.o
 // RUN: %cc %t.opt.o %S/intrinsic_wrapper_inline.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
 // RUN: %t.opt.exe
-import core::intrinsic::cell;
-import core::intrinsic::str;
+import core::intrinsic::{cell, str};
 
 fn read_twice(c: Cell<u64>, ignored: ()) -> u64 {
     let value = cell::get(c);

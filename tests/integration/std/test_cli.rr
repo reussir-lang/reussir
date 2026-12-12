@@ -54,12 +54,8 @@
 import std::collections::pure::list::List;
 import std::string::String;
 import std::text::Text;
-import test::cli::Command;
-import test::cli::Selection;
-import test::expect::Outcome;
-import test::expect::expect;
-import test::expect::fail;
-import test::expect::pass;
+import test::cli::{Command, Selection};
+import test::expect::{Outcome, expect, fail, pass};
 import test::tree::TestTree;
 
 fn path3(a: str, b: str, c: str) -> List<Text> {

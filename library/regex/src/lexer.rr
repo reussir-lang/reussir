@@ -33,13 +33,8 @@
 //! of such a rule. `Constant` and `Skip` allocate nothing.
 
 import core::intrinsic::array;
-import regex::automaton::Automaton;
-import regex::automaton::Found;
-import regex::automaton::Match;
-import regex::automaton::Matches;
-import regex::automaton::TooManyStates;
-import regex::tree::ByteRegex;
-import regex::tree::Regex;
+import regex::automaton::{Automaton, Found, Match, Matches, TooManyStates};
+import regex::tree::{ByteRegex, Regex};
 import std::collections::pure::list::List;
 import std::result::Result;
 import std::text::TextView;
