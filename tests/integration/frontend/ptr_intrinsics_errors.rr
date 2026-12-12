@@ -2,8 +2,7 @@
 // RUN: %not %rrc %s --package-name ptrs --extern core=%t.core.rri --emit hir -o - 2>&1 | %FileCheck %s
 // RUN: %not %rrc %S/Inputs/ptr_intrinsics_instance_error.rr --package-name ptrs --extern core=%t.core.rri --emit mir -o - 2>&1 | %FileCheck %S/Inputs/ptr_intrinsics_instance_error.rr --check-prefix=MONO
 
-import core::ptr;
-import core::ptr::Generic;
+import core::ptr::{self, Generic};
 struct [shared] Box { value: i64 }
 
 // CHECK-DAG: `core::ptr::offset` takes a `Ptr` or a `ConstPtr`, found `i64`

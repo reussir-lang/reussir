@@ -3,8 +3,7 @@
 // reason there is none. Errors propagate outward through the match arms —
 // the first failing subexpression decides the line's report.
 
-import root::lexer;
-import root::parser;
+import root::{lexer, parser};
 
 pub enum Env {
     Bind(lexer::Chars, i64, Env),

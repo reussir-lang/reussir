@@ -3,67 +3,26 @@
 
 import core::intrinsic::array;
 import std::collections::cow::vec::Vec;
-import std::format::Format;
-import std::format::Options;
+import std::format::{Format, Options};
 import std::collections::pure::list::List;
 import std::option::Option;
-import std::random::Rng;
-import std::random::Xoshiro256pp;
+import std::random::{Rng, Xoshiro256pp};
 import std::string::String;
 import std::text::Text;
 import test::cli::Selection;
-import test::domain::alpha;
-import test::domain::alphanumeric;
-import test::domain::array_of;
-import test::domain::ascii;
-import test::domain::ascii_text;
-import test::domain::bool_array;
-import test::domain::bool_domain;
-import test::domain::char_domain;
-import test::domain::digits;
-import test::domain::f32_array;
-import test::domain::f32_domain;
-import test::domain::f64_array;
-import test::domain::f64_domain;
-import test::domain::i8_domain;
-import test::domain::i16_domain;
-import test::domain::i32_array;
-import test::domain::i32_domain;
-import test::domain::i64_array;
-import test::domain::i64_domain;
-import test::domain::identifier;
-import test::domain::in_range;
-import test::domain::in_range_f64;
-import test::domain::in_range_u64;
-import test::domain::list_of;
-import test::domain::string;
-import test::domain::text;
-import test::domain::tuple2;
-import test::domain::tuple3;
-import test::domain::tuple4;
-import test::domain::u8_array;
-import test::domain::u8_domain;
-import test::domain::u16_domain;
-import test::domain::u32_domain;
-import test::domain::u64_array;
-import test::domain::u64_domain;
-import test::domain::vec_of;
-import test::expect::Outcome;
-import test::expect::expect;
-import test::expect::fail;
-import test::expect::pass;
-import test::spec::Charset;
-import test::spec::ByteCursor;
-import test::spec::decode_utf8_range;
-import test::spec::FloatWidth;
-import test::spec::IntWidth;
-import test::spec::SuiteSpec;
-import test::spec::ValueSpec;
-import test::spec::write_u8;
-import test::spec::write_u64_le;
-import test::tree::Case;
-import test::tree::CaseResult;
-import test::tree::TestTree;
+import test::domain::{
+    alpha, alphanumeric, array_of, ascii, ascii_text, bool_array, bool_domain, char_domain, digits,
+    f32_array, f32_domain, f64_array, f64_domain, i8_domain, i16_domain, i32_array, i32_domain,
+    i64_array, i64_domain, identifier, in_range, in_range_f64, in_range_u64, list_of, string, text,
+    tuple2, tuple3, tuple4, u8_array, u8_domain, u16_domain, u32_domain, u64_array, u64_domain,
+    vec_of,
+};
+import test::expect::{Outcome, expect, fail, pass};
+import test::spec::{
+    Charset, ByteCursor, decode_utf8_range, FloatWidth, IntWidth, SuiteSpec, ValueSpec, write_u8,
+    write_u64_le,
+};
+import test::tree::{Case, CaseResult, TestTree};
 
 #[ffi(rust = "::reussir_rt::rc::Rc<::std::vec::Vec<i64>>")]
 pub struct ProbeBuffer;

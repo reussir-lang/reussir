@@ -11,9 +11,7 @@
 //! needle together, whatever they are, and nothing is stored but a few
 //! numbers.
 
-import core::ptr;
-import core::ptr::Generic;
-import core::ptr::PtrArithFlag;
+import core::ptr::{self, Generic, PtrArithFlag};
 import std::text::search::byte_at;
 
 /// What the search knows of a needle of one byte or more.

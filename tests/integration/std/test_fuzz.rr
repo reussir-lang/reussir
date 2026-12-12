@@ -21,50 +21,22 @@
 
 import core::intrinsic::array;
 import std::collections::cow::vec::Vec;
-import std::format::Format;
-import std::format::Options;
+import std::format::{Format, Options};
 import std::option::Option;
 import std::string::String;
 import std::text::Text;
-import test::domain::alphanumeric;
-import test::domain::char_domain;
-import test::domain::f64_domain;
-import test::domain::i64_domain;
-import test::domain::in_range;
-import test::domain::string;
-import test::domain::text;
-import test::domain::tuple2;
-import test::domain::tuple3;
-import test::domain::tuple4;
-import test::domain::u8_domain;
-import test::domain::u64_domain;
-import test::expect::Outcome;
-import test::expect::expect;
-import test::expect::fail;
-import test::expect::pass;
-import test::expect::should_be;
-import test::expect::should_satisfy;
+import test::domain::{
+    alphanumeric, char_domain, f64_domain, i64_domain, in_range, string, text, tuple2, tuple3,
+    tuple4, u8_domain, u64_domain,
+};
+import test::expect::{Outcome, expect, fail, pass, should_be, should_satisfy};
 import test::fuzz::fuzz_init;
-import test::spec::ByteCursor;
-import test::spec::Charset;
-import test::spec::IntWidth;
-import test::spec::empty_bytes;
-import test::spec::f32_from_bits;
-import test::spec::f32_to_bits;
-import test::spec::f64_from_bits;
-import test::spec::f64_to_bits;
-import test::spec::format_f32;
-import test::spec::format_f64;
-import test::spec::project_f64;
-import test::spec::project_i64;
-import test::spec::project_u64;
-import test::spec::write_u8;
-import test::spec::write_u16_le;
-import test::spec::write_u32_le;
-import test::spec::write_u64_le;
-import test::tree::Case;
-import test::tree::CaseResult;
-import test::tree::TestTree;
+import test::spec::{
+    ByteCursor, Charset, IntWidth, empty_bytes, f32_from_bits, f32_to_bits, f64_from_bits,
+    f64_to_bits, format_f32, format_f64, project_f64, project_i64, project_u64, write_u8,
+    write_u16_le, write_u32_le, write_u64_le,
+};
+import test::tree::{Case, CaseResult, TestTree};
 
 fn renders(doc: Format, expected: str) -> bool {
     doc.render(Options::default()).to_plain_string().eq_str(expected)

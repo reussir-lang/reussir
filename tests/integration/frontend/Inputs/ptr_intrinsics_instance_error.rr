@@ -1,5 +1,4 @@
-import core::ptr;
-import core::ptr::Generic;
+import core::ptr::{self, Generic};
 fn read<T>(p: Ptr<Generic>) -> T { ptr::load<T>(p) }
 fn write<T>(p: Ptr<Generic>, v: T) { ptr::store<T>(p, v) }
 fn size<T>() -> u64 { ptr::type_offset<T>() }

@@ -23,9 +23,7 @@
 //! The search for the last byte takes the same steps from the end.
 
 import core::intrinsic::math;
-import core::ptr;
-import core::ptr::Generic;
-import core::ptr::PtrArithFlag;
+import core::ptr::{self, Generic, PtrArithFlag};
 import core::simd;
 import std::option::Option;
 import std::text::TextView;

@@ -15,8 +15,7 @@
 // RUN: %cc %openmp_flags %t.opt.o %S/arc_reuse_parallel.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
 // RUN: %t.opt.exe
 
-import core::intrinsic::array;
-import core::intrinsic::cell;
+import core::intrinsic::{array, cell};
 import core::object;
 
 pub struct Leaf { v: i64 }

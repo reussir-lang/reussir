@@ -39,24 +39,13 @@
 
 import std::collections::cow::vec::Vec;
 import std::collections::pure::list::List;
-import std::collections::pure::wavlmap::Entry;
-import std::collections::pure::wavlmap::InsertResult;
-import std::collections::pure::wavlmap::Iter;
-import std::collections::pure::wavlmap::PopResult as MapPop;
-import std::collections::pure::wavlmap::RemoveResult;
-import std::collections::pure::wavlmap::Step;
-import std::collections::pure::wavlmap::Walker;
-import std::collections::pure::wavlmap::WavlMap;
-import std::collections::pure::wavlset::PopResult as SetPop;
-import std::collections::pure::wavlset::TakeResult;
-import std::collections::pure::wavlset::WavlSet;
+import std::collections::pure::wavlmap::{
+    Entry, InsertResult, Iter, PopResult as MapPop, RemoveResult, Step, Walker, WavlMap,
+};
+import std::collections::pure::wavlset::{PopResult as SetPop, TakeResult, WavlSet};
 import std::option::Option;
-import test::domain::i64_domain;
-import test::domain::tuple2;
-import test::domain::tuple3;
-import test::expect::Outcome;
-import test::expect::expect;
-import test::expect::should_be;
+import test::domain::{i64_domain, tuple2, tuple3};
+import test::expect::{Outcome, expect, should_be};
 import test::fuzz::fuzz_init;
 import test::tree::TestTree;
 

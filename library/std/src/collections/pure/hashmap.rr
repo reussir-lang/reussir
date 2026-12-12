@@ -17,11 +17,9 @@
 //! expected O(1), with O(n) worst-case behavior when many distinct keys have
 //! the same full hash.
 
-import core::intrinsic::array;
-import core::intrinsic::math;
+import core::intrinsic::{array, math};
 import std::collections::pure::list::List;
-import std::hash::Hash;
-import std::hash::Hasher;
+import std::hash::{Hash, Hasher};
 import std::option::Option;
 
 /// A key-value pair produced and accepted by `HashMap` operations.

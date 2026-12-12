@@ -13,9 +13,7 @@
 // RUN: %t.opt.exe
 // RUN: %not %rrc %S/Inputs/simd_gather_errors.rr --package-name gather --extern core=%t.core.rri --emit hir -o - 2>&1 | %FileCheck %S/Inputs/simd_gather_errors.rr --check-prefix=ERR
 
-import core::ptr;
-import core::ptr::Generic;
-import core::ptr::PtrArithFlag;
+import core::ptr::{self, Generic, PtrArithFlag};
 import core::simd;
 
 // Keep the positive elements of `from`, packed, in `to`; return how many.

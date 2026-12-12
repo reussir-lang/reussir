@@ -10,10 +10,8 @@
 // RUN: %FileCheck %s --check-prefix=LLVM < %t.ll
 // RUN: %not %rrc %S/Inputs/data_ptr_errors.rr --emit hir -o - 2>&1 | %FileCheck %S/Inputs/data_ptr_errors.rr --check-prefix=ERR
 
-import core::intrinsic::array;
-import core::intrinsic::str;
-import core::ptr;
-import core::ptr::Generic;
+import core::intrinsic::{array, str};
+import core::ptr::{self, Generic};
 
 // HIR-DAG: intrinsic#str#unsafe_data_ptr#0(v0 : str) : ConstPtr<GenericAddrSpace>
 // MIR-DAG: intrinsic#str#unsafe_data_ptr#0(v0 : str) : ConstPtr<GenericAddrSpace>

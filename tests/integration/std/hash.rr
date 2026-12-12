@@ -22,18 +22,9 @@
 // CHECK-NEXT: hash/narrow writes and strings: unit
 // CHECK-NEXT: hash/signed writes against their bits (fuzz):
 
-import std::hash::Hash;
-import std::hash::Hasher;
-import std::hash::FastHasher;
-import std::hash::StrongHasher;
-import test::domain::i16_domain;
-import test::domain::i64_domain;
-import test::domain::i8_domain;
-import test::domain::tuple3;
-import test::expect::Outcome;
-import test::expect::expect;
-import test::expect::should_be;
-import test::expect::should_not_be;
+import std::hash::{Hash, Hasher, FastHasher, StrongHasher};
+import test::domain::{i16_domain, i64_domain, i8_domain, tuple3};
+import test::expect::{Outcome, expect, should_be, should_not_be};
 import test::fuzz::fuzz_init;
 import test::tree::TestTree;
 

@@ -22,9 +22,7 @@ import std::collections::cow::vec::Vec;
 import std::collections::pure::list::List;
 import std::option::Option;
 import regex::alphabet::byte_classes::ByteClasses;
-import regex::automaton::TooManyStates;
-import regex::automaton::classify;
-import regex::automaton::explore;
+import regex::automaton::{TooManyStates, classify, explore};
 import regex::tree::ByteRegex;
 import std::result::Result;
 

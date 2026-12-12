@@ -2,8 +2,7 @@
 // RUN: %std_rene_build/release/text_view%exe_ext
 
 import std::string::String;
-import std::text::Text;
-import std::text::TextView;
+import std::text::{Text, TextView};
 
 fn check(value: bool) {
     if !value { core::intrinsic::panic::panic() }

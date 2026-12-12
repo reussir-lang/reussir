@@ -2,19 +2,10 @@
 // RUN: %std_rene_build/release/format%exe_ext | %FileCheck %s
 // CHECK: format tests passed
 
-import std::format::Format;
-import std::console::Ansi;
-import std::console::Color;
-import std::format::Display;
-import std::format::Options;
-import std::format::BreakSpec;
-import std::format::Chunk;
-import std::format::Field;
-import std::format::Fields;
-import std::format::PrintSuccess;
+import std::format::{Format, Display, Options, BreakSpec, Chunk, Field, Fields, PrintSuccess};
+import std::console::{Ansi, Color};
 import std::collections::pure::list::List;
-import std::string::String;
-import std::string::RawString;
+import std::string::{String, RawString};
 import std::option::Option;
 import std::result::Result;
 import std::text::Text;

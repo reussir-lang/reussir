@@ -36,21 +36,11 @@
 // CHECK-NEXT: fingertree/traversal, search & higher-order ops (fuzz):
 
 import std::collections::cow::vec::Vec;
-import std::collections::pure::fingertree::FingerTree;
-import std::collections::pure::fingertree::RemoveResult;
-import std::collections::pure::fingertree::ViewLeft;
-import std::collections::pure::fingertree::ViewRight;
+import std::collections::pure::fingertree::{FingerTree, RemoveResult, ViewLeft, ViewRight};
 import std::collections::pure::list::List;
 import std::option::Option;
-import test::domain::i32_domain;
-import test::domain::tuple2;
-import test::domain::tuple3;
-import test::domain::u64_domain;
-import test::expect::Outcome;
-import test::expect::expect;
-import test::expect::fail;
-import test::expect::pass;
-import test::expect::should_be;
+import test::domain::{i32_domain, tuple2, tuple3, u64_domain};
+import test::expect::{Outcome, expect, fail, pass, should_be};
 import test::fuzz::fuzz_init;
 import test::tree::TestTree;
 

@@ -3,15 +3,11 @@
 // JSON is reported on stderr with the line and column where it stops being
 // one, and the exit code is 1.
 
-import root::json;
-import root::json::Error;
+import root::json::{self, Error};
 import root::pretty;
-import std::format::Display;
-import std::format::Format;
-import std::format::Options;
+import std::format::{Display, Format, Options};
 import std::process::exit;
-import std::string::RawString;
-import std::string::String;
+import std::string::{RawString, String};
 import std::text::Text;
 
 mod json;

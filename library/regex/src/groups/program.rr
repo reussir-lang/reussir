@@ -34,8 +34,7 @@
 import std::collections::cow::vec::Vec;
 import std::collections::pure::list::List;
 import std::option::Option;
-import regex::tree::ByteRegex;
-import regex::tree::Regex;
+import regex::tree::{ByteRegex, Regex};
 
 /// Where the first of two parts ends: the automaton `first` matches up
 /// to there and the automaton `second` from there on.

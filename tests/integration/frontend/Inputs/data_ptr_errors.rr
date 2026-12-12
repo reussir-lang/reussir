@@ -1,5 +1,4 @@
-import core::intrinsic::array;
-import core::intrinsic::str;
+import core::intrinsic::{array, str};
 import core::ptr::Generic;
 
 // ERR-DAG: `unsafe_data_ptr` expects only the array

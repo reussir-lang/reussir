@@ -5,11 +5,9 @@
 //! integers cross the FFI boundary as raw handles that the Rust bodies
 //! borrow (*agentic-note*: design-polymorphic-ffi).
 
-import std::hash::Hash;
-import std::hash::Hasher;
+import std::hash::{Hash, Hasher};
 import std::option::Option;
-import std::string::RawString;
-import std::string::String;
+import std::string::{RawString, String};
 
 extern "rust" [{
     use reussir_rt::collections::string::String as RString;

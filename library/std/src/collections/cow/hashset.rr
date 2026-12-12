@@ -7,8 +7,7 @@
 //! the only bridged callback. See the map's module header for the
 //! copy-on-write trade-off and the FFI-crossing restrictions on `T`.
 
-import std::hash::Hash;
-import std::hash::Hasher;
+import std::hash::{Hash, Hasher};
 
 extern "rust" [{
     use reussir_rt::collections::hash_set::HashSet as RHashSet;

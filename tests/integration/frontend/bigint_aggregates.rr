@@ -13,8 +13,7 @@
 // RUN: %cc %t.opt.o %S/bigint_aggregates.c -o %t.opt.exe -L%library_path -lreussir_rt %rcgmp_runtime %rpath_flag %extra_sys_libs
 // RUN: %t.opt.exe
 
-import core::intrinsic::array;
-import core::intrinsic::cell;
+import core::intrinsic::{array, cell};
 
 fn big() -> Nat { 2305843009213693952 }
 
