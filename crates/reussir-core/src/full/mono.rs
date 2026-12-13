@@ -872,7 +872,7 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
                              argument: {err}"
                         ),
                     );
-                    mir::RecordLayout::Compound(&[])
+                    mir::RecordLayout::Compound(crate::surface::CtorForm::Unit, &[])
                 }
             };
             records.push(mir::RecordInstance {
@@ -897,7 +897,10 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
                 &driver.mangler,
                 &mut driver.symbols,
             ),
-            None => (DefaultCap::Value, mir::RecordLayout::Compound(&[])),
+            None => (
+                DefaultCap::Value,
+                mir::RecordLayout::Compound(crate::surface::CtorForm::Unit, &[]),
+            ),
         };
         // `#[repr(fixed)]` is carried straight from the collected record; a
         // missing definition (elaboration failure) is treated as non-fixed.
@@ -1033,7 +1036,10 @@ fn resolve_layout<'tcx>(
                     name: Some(mir::Symbol(symbols.get_or_intern(resolver.resolve(*name)))),
                 })
                 .collect();
-            mir::RecordLayout::Compound(tcx.alloc_slice(&members))
+            mir::RecordLayout::Compound(
+                crate::surface::CtorForm::Named(()),
+                tcx.alloc_slice(&members),
+            )
         }
         Some(RecordFields::Unnamed(fields)) => {
             let members: Vec<mir::Member<'tcx>> = fields
@@ -1044,7 +1050,7 @@ fn resolve_layout<'tcx>(
                     name: None,
                 })
                 .collect();
-            mir::RecordLayout::Compound(tcx.alloc_slice(&members))
+            mir::RecordLayout::Compound(crate::surface::CtorForm::Tuple, tcx.alloc_slice(&members))
         }
         Some(RecordFields::Variants(variants)) => {
             let vdefs: Vec<mir::VariantDef<'tcx>> = variants
@@ -1055,6 +1061,13 @@ fn resolve_layout<'tcx>(
                     let name = resolver.resolve(v.name);
                     let symbol = mangler.mangle_variant(record.def, name, args);
                     mir::VariantDef {
+                        form: v.form.map_names(|names| {
+                            let names = names
+                                .iter()
+                                .map(|&n| mir::Symbol(symbols.get_or_intern(resolver.resolve(n))))
+                                .collect::<Vec<_>>();
+                            tcx.alloc_slice(&names)
+                        }),
                         name: mir::Symbol(symbols.get_or_intern(name)),
                         symbol: mir::Symbol(symbols.get_or_intern(&symbol)),
                         fields: tcx.intern_tys(&fields),
@@ -1067,7 +1080,9 @@ fn resolve_layout<'tcx>(
         // rendering context); a record that failed field population
         // elaborates with no fields. Both get an empty compound so lowering
         // still has a well-formed layout.
-        Some(RecordFields::Opaque) | None => mir::RecordLayout::Compound(&[]),
+        Some(RecordFields::Unit | RecordFields::Opaque) | None => {
+            mir::RecordLayout::Compound(crate::surface::CtorForm::Unit, &[])
+        }
     };
     (record.default_cap, layout)
 }
@@ -1208,7 +1223,7 @@ impl<'tcx> SyncEnv<'tcx> for MonoSyncEnv<'_, 'tcx> {
                 .collect(),
             // The foreign payload is invisible; `foreign` refutes before
             // members are ever consulted.
-            RecordFields::Opaque => Vec::new(),
+            RecordFields::Unit | RecordFields::Opaque => Vec::new(),
         })
     }
 
@@ -1223,7 +1238,7 @@ impl<'tcx> SyncEnv<'tcx> for MonoSyncEnv<'_, 'tcx> {
             RecordFields::Variants(vs) => vs
                 .iter()
                 .for_each(|v| v.fields.iter().for_each(|t| walk(*t))),
-            RecordFields::Opaque => {}
+            RecordFields::Unit | RecordFields::Opaque => {}
         }
         Some(out)
     }
@@ -2620,7 +2635,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                     .iter()
                     .flat_map(|v| v.fields.iter().copied())
                     .collect(),
-                Some(RecordFields::Opaque) | None => Vec::new(),
+                Some(RecordFields::Unit | RecordFields::Opaque) | None => Vec::new(),
             };
             for field_ty in field_tys {
                 let ground = self.ground.ty(field_ty, &subst);
@@ -2660,7 +2675,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                 .iter()
                 .flat_map(|v| v.fields.iter().copied())
                 .collect(),
-            Some(RecordFields::Opaque) | None => Vec::new(),
+            Some(RecordFields::Unit | RecordFields::Opaque) | None => Vec::new(),
         };
         let mut pending: Vec<_> = field_tys
             .into_iter()
@@ -3401,7 +3416,9 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                         RecordFields::Unnamed(fields) => fields.get(*index as usize)?.0,
                         // Enum payload positions require a preceding variant
                         // refinement; they are not fields of the whole enum.
-                        RecordFields::Variants(_) | RecordFields::Opaque => return None,
+                        RecordFields::Variants(_) | RecordFields::Unit | RecordFields::Opaque => {
+                            return None;
+                        }
                     };
                     let subst: Subst<'tcx> = record
                         .ty_params
@@ -5746,7 +5763,7 @@ mod tests {
                     .iter()
                     .find(|r| full.symbol(r.symbol) == "_RNvC3dep6Hidden")
                     .expect("imported record instance collected");
-                let mir::RecordLayout::Compound(members) = hidden.layout else {
+                let mir::RecordLayout::Compound(_, members) = hidden.layout else {
                     panic!("compound layout expected, got {:?}", hidden.layout);
                 };
                 assert_eq!(members.len(), 1, "fields resolved, not defaulted");

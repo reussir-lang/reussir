@@ -788,10 +788,14 @@ impl<'tcx> Remapper<'_, '_, 'tcx> {
                 vs.iter()
                     .map(|v| Variant {
                         name: self.key(v.name),
+                        form: v
+                            .form
+                            .map_names(|names| names.iter().map(|&n| self.key(n)).collect()),
                         fields: self.tys(&v.fields),
                     })
                     .collect(),
             ),
+            RecordFields::Unit => RecordFields::Unit,
             RecordFields::Opaque => RecordFields::Opaque,
         }
     }

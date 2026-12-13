@@ -1223,7 +1223,7 @@ impl<'tcx> SyncEnv<'tcx> for ElabSyncEnv<'_, '_, 'tcx> {
                 .collect(),
             // The foreign payload is invisible; `foreign` refutes before
             // members are ever consulted.
-            RecordFields::Opaque => Vec::new(),
+            RecordFields::Unit | RecordFields::Opaque => Vec::new(),
         })
     }
 
@@ -1238,7 +1238,7 @@ impl<'tcx> SyncEnv<'tcx> for ElabSyncEnv<'_, '_, 'tcx> {
             RecordFields::Variants(vs) => vs
                 .iter()
                 .for_each(|v| v.fields.iter().for_each(|t| walk(*t))),
-            RecordFields::Opaque => {}
+            RecordFields::Unit | RecordFields::Opaque => {}
         }
         Some(out)
     }

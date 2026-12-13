@@ -23,6 +23,7 @@ use crate::semi::hir::{Expr, ExprId, ExprKind};
 use crate::semi::ty::{DefId, Ty, TyCtxt, TyKind};
 use crate::surface::{self, Const, Span, UnaryOp};
 
+use super::constructor::{CtorArgs, CtorUse};
 use super::ctxt::{DefaultCap, Elaborator, Record, RecordFields};
 
 /// A scalar constant, representable in the type it was evaluated against.
@@ -152,12 +153,13 @@ fn const_ty_rejection_in<'tcx>(
             .iter()
             .flat_map(|v| {
                 let name = sym(v.name);
-                v.fields
-                    .iter()
-                    .enumerate()
-                    .map(move |(k, &f)| (format!("{name}.{k}"), f))
+                v.fields.iter().enumerate().map(move |(k, &f)| {
+                    let field = v.field_name(k).map_or_else(|| k.to_string(), sym);
+                    (format!("{name}.{field}"), f)
+                })
             })
             .collect(),
+        Some(RecordFields::Unit) => Vec::new(),
         Some(RecordFields::Opaque) | None => return here,
     };
     enclosing.push((def, seqs));
@@ -181,19 +183,21 @@ pub fn is_const_scalar_ty(ty: Ty<'_>) -> bool {
     }
 }
 
-/// The fields a constructor of `record` supplies, in declaration order: the
-/// struct's own, or those of variant `variant` of an enum, which are
-/// positional.
+/// The fields of a struct or variant in declaration order.
 fn ctor_fields<'tcx>(
     record: &Record<'tcx>,
     variant: Option<usize>,
 ) -> Vec<(Option<TokenKey>, Ty<'tcx>)> {
     match (&record.fields, variant) {
+        (Some(RecordFields::Unit), None) => Vec::new(),
         (Some(RecordFields::Named(fs)), None) => fs.iter().map(|f| (Some(f.0), f.1)).collect(),
         (Some(RecordFields::Unnamed(fs)), None) => fs.iter().map(|f| (None, f.0)).collect(),
-        (Some(RecordFields::Variants(vs)), Some(v)) => {
-            vs[v].fields.iter().map(|&ty| (None, ty)).collect()
-        }
+        (Some(RecordFields::Variants(vs)), Some(v)) => vs[v]
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, &ty)| (vs[v].field_name(i), ty))
+            .collect(),
         _ => unreachable!("a struct value names no variant, and an enum value names one"),
     }
 }
@@ -363,25 +367,30 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         def: DefId,
     ) -> Option<ConstValue<'tcx>> {
         let span = Some(expr.span());
-        let (path, args) = match expr.kind() {
-            surface::ExprKind::CtorCallExpr(ctor) => (ctor.name, ctor.args.into_vec()),
-            surface::ExprKind::FuncCallExpr(call)
-                if self.resolve_function_ref(&call.name).is_none() =>
-            {
-                (
-                    call.name,
-                    call.args.into_iter().map(|e| (None, e)).collect(),
-                )
-            }
-            // A qualified path without arguments: a unit variant.
-            surface::ExprKind::Var(path) if !path.segments.is_empty() => (path, Vec::new()),
+        let kind = expr.kind();
+        let (path, args) = match &kind {
+            surface::ExprKind::CtorCallExpr(ctor) => (&ctor.name, CtorArgs::from(ctor.as_ref())),
+            surface::ExprKind::FuncCallExpr(call) => (&call.name, CtorArgs::Tuple(&call.args)),
+            surface::ExprKind::Var(path) => (path, CtorArgs::Unit),
             _ => {
                 self.expected_const_error(expr, ty);
                 return None;
             }
         };
-        let path = self.expand_path(&path).unwrap_or(path);
-        let (ctor_def, variant) = self.resolve_ctor_path(&path, span)?;
+        if !matches!(kind, surface::ExprKind::CtorCallExpr(_))
+            && ((path.segments.is_empty() && self.vars.lookup(path.basename).is_some())
+                || self.resolve_function_ref(path).is_some())
+        {
+            self.expected_const_error(expr, ty);
+            return None;
+        }
+        let expanded = self.expand_path(path);
+        let path = expanded.as_ref().unwrap_or(path);
+        if path.segments.is_empty() && self.lookup_ctor(path).is_none() {
+            self.expected_const_error(expr, ty);
+            return None;
+        }
+        let (ctor_def, variant) = self.resolve_ctor_path(path, span)?;
         if ctor_def != def {
             let found = self.defs.path(ctor_def).display(self.resolver);
             self.error(
@@ -413,13 +422,17 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             }
         };
         let fields = ctor_fields(&self.records[&def], variant);
-        let names: Vec<Option<TokenKey>> = fields.iter().map(|&(name, _)| name).collect();
-        let (by_field, exact) = self.match_ctor_args(path.basename, &args, &names, span);
+        let form = match (self.records[&def].fields.as_ref()?, variant) {
+            (RecordFields::Variants(vs), Some(i)) => vs[i].form.form(),
+            (decl, _) => decl.struct_form(),
+        };
+        let (by_field, exact) =
+            self.match_ctor_fields(path.basename, form, &fields, CtorUse::Call(args), span);
         // Evaluate every supplied field, so each invalid one is reported.
         let values: Vec<_> = by_field
             .iter()
             .zip(&fields)
-            .map(|(&arg, &(_, field_ty))| arg.and_then(|i| self.eval_const(&args[i].1, field_ty)))
+            .map(|(&arg, &(_, field_ty))| arg.and_then(|i| self.eval_const(args.expr(i), field_ty)))
             .collect();
         let values = values.into_iter().collect::<Option<_>>()?;
         exact.then_some(ConstValue::Record {

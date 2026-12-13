@@ -392,7 +392,7 @@ pub fn parse_program<'tcx>(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Parsed<'tcx
         if r.placement.is_some()
             && (!matches!(r.default_cap, raw::DefaultCap::Value)
                 || !r.generics.is_empty()
-                || !matches!(&r.body, raw::RecordBody::Compound(fields) if fields.is_empty()))
+                || !matches!(&r.body, raw::RecordBody::Compound(_, fields) if fields.is_empty()))
         {
             return Err("a placement marker must be a non-generic, zero-field value struct".into());
         }
@@ -643,8 +643,8 @@ impl<'tcx> Builder<'_, 'tcx> {
             raw::DefaultCap::Regional => DefaultCap::Regional,
         };
         let fields = match &r.body {
-            // Named when the fields carry names (a struct), unnamed for a tuple.
-            raw::RecordBody::Compound(members) if members.iter().any(|m| m.name.is_some()) => {
+            raw::RecordBody::Compound(crate::surface::CtorForm::Unit, _) => RecordFields::Unit,
+            raw::RecordBody::Compound(crate::surface::CtorForm::Named(()), members) => {
                 RecordFields::Named(
                     members
                         .iter()
@@ -655,17 +655,22 @@ impl<'tcx> Builder<'_, 'tcx> {
                         .collect(),
                 )
             }
-            raw::RecordBody::Compound(members) => RecordFields::Unnamed(
-                members
-                    .iter()
-                    .map(|m| (self.ty(&m.ty), m.is_field, member_vis(m)))
-                    .collect(),
-            ),
+            raw::RecordBody::Compound(crate::surface::CtorForm::Tuple, members) => {
+                RecordFields::Unnamed(
+                    members
+                        .iter()
+                        .map(|m| (self.ty(&m.ty), m.is_field, member_vis(m)))
+                        .collect(),
+                )
+            }
             raw::RecordBody::Variant(variants) => RecordFields::Variants(
                 variants
                     .iter()
                     .map(|v| Variant {
                         name: self.names.intern(&v.name),
+                        form: v.form.map_names(|names| {
+                            names.iter().map(|n| self.names.intern(n)).collect()
+                        }),
                         fields: v.fields.iter().map(|t| self.ty(t)).collect(),
                     })
                     .collect(),
@@ -2270,10 +2275,32 @@ mod tests {
     }
 
     #[test]
+    fn roundtrips_constructor_forms_and_named_variants() {
+        let source = r#"
+            pub struct [value] Unit;
+            pub struct [value] Empty();
+            pub struct [value] Named {}
+            pub enum [value] Item<T> { Missing, Empty(), Blank {}, Pair(T, T), Entry { key: T, value: T } }
+            pub fn make(k: i32) -> (Unit, Empty, Named, Item<i32>) {
+                (Unit, Empty(), Named {}, Item::Entry { value: 1, key: k })
+            }
+            pub fn read(item: Item<i32>) -> i32 {
+                match item {
+                    Item::Entry { value, .. } => value,
+                    Item::Pair(.., last) => last,
+                    _ => 0,
+                }
+            }
+        "#;
+        roundtrip(source);
+        roundtrip_with_locations(source);
+    }
+
+    #[test]
     fn roundtrips_field_visibility() {
         with_tcx(|tcx| {
             let source = "pub struct [value] S { pub x: i64, y: i64 }\n\
-                          pub struct T(pub i64, i64)\n\
+                          pub struct T(pub i64, i64);\n\
                           pub struct [regional] R { pub c: [field] R, d: i64 }";
             let interner = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
             let parse = reussir_syntax::parse_with_interner(source, interner.clone());
@@ -2296,7 +2323,7 @@ mod tests {
                 "{text}"
             );
             assert!(
-                text.contains("pub [shared] struct #T { pub i64, i64 };"),
+                text.contains("pub [shared] struct #T(pub i64, i64);"),
                 "{text}"
             );
             assert!(text.contains("pub \"c\": field "), "{text}");
@@ -2304,7 +2331,7 @@ mod tests {
         // And the marker survives print -> parse -> print byte-identically.
         roundtrip(
             "pub struct [value] S { pub x: i64, y: i64 }\n\
-             pub struct T(pub i64, i64)\n\
+             pub struct T(pub i64, i64);\n\
              pub struct [regional] R { pub c: [field] R, d: i64 }",
         );
     }

@@ -529,6 +529,69 @@ mod tests {
     }
 
     #[test]
+    fn constructor_forms_and_rest_positions_survive_parsing() {
+        let json = json_of(
+            r#"
+            struct Flag;
+            struct Pair<T>(T, T);
+            enum Item<T> { Unit, Empty(), Record { pair: Pair<T>, id: i32 } }
+            fn make(id: i32) -> Item<i32> {
+                Item::<i32>::Record { pair: Pair { 1: 2, 0: 1 }, id, }
+            }
+            fn read(item: Item<i32>) -> i32 {
+                match item {
+                    Item::Record { pair: Pair(x, ..), .. } => x,
+                    Item::Empty() => 1,
+                    Item::Unit => 0,
+                }
+            }
+        "#,
+        );
+        assert_eq!(
+            unwrap_span(&json[0])["contents"]["recordFields"]["tag"],
+            "Unit"
+        );
+        assert_eq!(
+            unwrap_span(&json[1])["contents"]["recordFields"]["tag"],
+            "Unnamed"
+        );
+        let variants = &unwrap_span(&json[2])["contents"]["recordFields"]["contents"];
+        for (i, tag) in ["Unit", "Unnamed", "Named"].iter().enumerate() {
+            assert_eq!(variants[i]["spanValue"][1]["tag"], *tag);
+        }
+        let text = json.to_string();
+        for fragment in [
+            r#""pathBasename":"Record""#,
+            r#""pathSegments":["Item"]"#,
+            r#""patCtorRestIndex":1"#,
+            r#""patCtorHasArgs":false"#,
+            r#""patCtorHasArgs":true"#,
+            r#""ctorHasBraces":true"#,
+        ] {
+            assert!(text.contains(fragment), "{text}");
+        }
+        json_of(
+            "fn f(x: (i32, i32, i32)) { let (.., n) = x; let Pair { 1: y, .. } = Pair(1, n); }",
+        );
+    }
+
+    #[test]
+    fn rejects_misplaced_rest_and_positional_braces() {
+        for source in [
+            "fn f() { Pair { 1, 2 } }",
+            "fn f(x: i32) { Pair { x + 1, x } }",
+            "fn f(x: i32) { Pair { 01: x, 0: x } }",
+            "fn f(x: Pair) { let Pair(.., a, ..) = x; }",
+            "fn f(x: Pair) { let Pair { .., x } = x; }",
+            "fn f(x: Pair) { match x { Pair { 0, .. } => 1 } }",
+            "fn f(x: (i32, i32)) { let (.., ..) = x; }",
+            "enum E { V { pub x: i32 } }",
+        ] {
+            assert!(!parse(source).ok(), "parsed {source}");
+        }
+    }
+
+    #[test]
     fn parses_generics_and_match() {
         json_of(
             "enum List<T> { Nil, Cons(T, List<T>) }\nfn append(a : List<i32>, b : List<i32>) -> List<i32> {\n    match a {\n        List::Nil => b,\n        List::Cons(x, xs) => List::Cons(x, append(xs, b))\n    }\n}",

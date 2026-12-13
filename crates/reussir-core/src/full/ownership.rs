@@ -270,7 +270,7 @@ impl<'tcx> RecordTable<'tcx> {
                 DefaultCap::Regional => Managed::Regional,
             };
             let fields = match r.layout {
-                mir::RecordLayout::Compound(members) => members.iter().map(|m| m.ty).collect(),
+                mir::RecordLayout::Compound(_, members) => members.iter().map(|m| m.ty).collect(),
                 mir::RecordLayout::Variant(variants) => {
                     let payloads = variants.iter().map(|v| v.fields).collect();
                     table.variants.insert(r.ty, payloads);

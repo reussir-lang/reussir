@@ -14,7 +14,7 @@ fn even(n : Nat) -> bool {
     }
 }
 
-// CHECK:      [shared] enum #Nat { Zero(), Succ(#Nat) };
+// CHECK:      [shared] enum #Nat { Zero, Succ(#Nat) };
 // CHECK:      fn #even(v0 (n): #Nat) -> bool {
 // CHECK-NEXT:     match v0 : #Nat {
 // CHECK-NEXT:         switch scrut {

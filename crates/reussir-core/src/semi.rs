@@ -27,6 +27,7 @@ pub mod ty;
 // The elaboration passes.
 pub mod check;
 pub mod const_eval;
+mod constructor;
 pub mod ctxt;
 pub mod externs;
 pub mod feature_use;
@@ -4465,6 +4466,126 @@ pub struct Rect { pub w: i64 }",
             fn call() -> i32 { Upper(1) }
             "#,
             |_, _| {},
+        );
+    }
+
+    #[test]
+    fn constructor_patterns_use_the_declared_fields_and_arguments() {
+        check(
+            r#"
+            struct Marker;
+            struct Wrap<T>(T);
+            struct Pair<T> { first: T, second: bool }
+            enum Item<T> { Empty, Named { id: i32, data: T }, Tuple(T, bool, i32) }
+            import Item::Named as Entry;
+            import Item::Empty as Nothing;
+            fn make(id: i32) -> Item<Wrap<Marker>> {
+                Entry { data: Wrap::<Marker>(Marker), id }
+            }
+            fn read(x: Item<Wrap<Marker>>) -> i32 {
+                match x {
+                    Entry { data: Wrap(Marker), id } => id,
+                    Item::Tuple(.., n) => n,
+                    Nothing => 0,
+                }
+            }
+            fn destructure(x: Pair<(i32, bool, i32)>) -> i32 {
+                let Pair { first: (a, .., b), .. } = x;
+                let Wrap { 0: result } = Wrap { 0: a + b };
+                result
+            }
+            fn split(x: Pair<i32>) -> i32 {
+                match x {
+                    Pair { second: true, first } => first,
+                    Pair { second: false, .. } => 0,
+                }
+            }
+            "#,
+            |_, _| {},
+        );
+    }
+
+    #[test]
+    fn invalid_constructor_shapes_and_patterns_are_diagnostics() {
+        for (source, error) in [
+            (
+                "struct S { x: i32 } fn f() -> S { S(1) }",
+                "requires braces",
+            ),
+            (
+                "struct S(i32); fn f(x: i32) -> S { S { x } }",
+                "has no field `x`",
+            ),
+            ("struct S(); fn f() -> S { S }", "requires parentheses"),
+            ("struct S; fn f() -> S { S() }", "unit constructor"),
+            ("struct S {} fn f() -> S { S }", "requires braces"),
+            ("enum E { V { x: i32, x: i32 } }", "duplicate field"),
+            (
+                "enum E { V(i32) } fn f(x: E) { match x { E::V { a } => {} } }",
+                "has no field `a`",
+            ),
+            (
+                "enum E { A, B } fn f(x: E) { let E::A = x; }",
+                "irrefutable pattern",
+            ),
+            (
+                "struct A(i32); struct B(i32); fn f(x: A) { let B(_) = x; }",
+                "does not match",
+            ),
+            (
+                "enum A { X } enum B { Y, X } fn f(x: A) { match x { B::X => {} } }",
+                "does not match",
+            ),
+            (
+                "struct P { x: i32, y: bool } fn f(p: P) { let P { x } = p; }",
+                "missing field `y`",
+            ),
+            (
+                "struct P { x: i32 } fn f(p: P) { let P { x, x: y } = p; }",
+                "given more than once",
+            ),
+            (
+                "struct P { b: bool } fn f(p: P) { match p { P { b: true } => {} } }",
+                "non-exhaustive",
+            ),
+            (
+                "fn f(x: Nullable<str>) { match x { Nullable::Null() => {}, _ => {} } }",
+                "unit constructor",
+            ),
+        ] {
+            assert!(
+                has_error(source, error),
+                "{source}: {:?}",
+                reports_of(source)
+            );
+        }
+    }
+
+    #[test]
+    fn patterns_may_omit_private_fields() {
+        vis_package(
+            "pub fn read(s: super::a::S, t: super::a::P) -> i64 {
+                let super::a::S { a, .. } = s;
+                match t { super::a::P(b, ..) => a + b }
+            }",
+            |reports| assert!(reports.is_empty(), "{reports:#?}"),
+        );
+        vis_package(
+            "pub fn read(s: super::a::S, t: super::a::P) -> i64 {
+                let super::a::S { b, .. } = s;
+                match t { super::a::P(.., c) => b + c }
+            }",
+            |reports| {
+                for expected in [
+                    "field `b` of record `p::a::S` is private",
+                    "field `1` of record `p::a::P` is private",
+                ] {
+                    assert!(
+                        reports.iter().any(|r| r.message == expected),
+                        "{reports:#?}"
+                    );
+                }
+            },
         );
     }
 

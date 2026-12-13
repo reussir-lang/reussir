@@ -6,6 +6,7 @@
 //! `semi::hir::build` re-interns into the HIR.
 
 use std::borrow::Cow;
+use crate::surface::CtorForm;
 
 use crate::ir_lex::{LexError, Token, unescape_debug_str};
 use crate::literal::{FloatLit, Integer};
@@ -69,7 +70,7 @@ LaunchConfig: crate::launch::LaunchConfig = "launch" <l:@L> <s:"quoted"> <r:@R>
 
 RecordDecl: raw::Record = {
     <lang:LangAttr?> <placement:("placement" <"quoted">)?> <launch:LaunchConfig?> <p:"pub"?> <default_cap:DefaultCap> "struct" "#" <path:QPath> <generics:Generics?> <loc:ItemLoc?>
-    "{" <ms:Comma<Member>> "}" ";"
+    <body:StructBody> ";"
     => raw::Record {
         lang,
         placement: placement.map(|p| unescape_debug_str(p).into_owned()), launch,
@@ -81,7 +82,7 @@ RecordDecl: raw::Record = {
         generics: generics.unwrap_or_default(),
         file: loc.map(|l| l.0),
         span: loc.and_then(|l| l.1),
-        body: raw::RecordBody::Compound(ms),
+        body,
     },
     // An opaque `#[ffi]` record: `[shared] struct #Vec<$0> { ffi "path" };`.
     <lang:LangAttr?> <placement:("placement" <"quoted">)?> <launch:LaunchConfig?> <p:"pub"?> <default_cap:DefaultCap> "struct" "#" <path:QPath> <generics:Generics?> <loc:ItemLoc?>
@@ -123,6 +124,15 @@ DefaultCap: raw::DefaultCap = {
     "[" "regional" "]" => raw::DefaultCap::Regional,
 };
 
+StructBody: raw::RecordBody = {
+    "{" <ms:Comma<Member>> "}" => {
+        let form = if ms.iter().any(|m| m.name.is_none()) { CtorForm::Tuple } else { CtorForm::Named(()) };
+        raw::RecordBody::Compound(form, ms)
+    },
+    "(" <ms:Comma<Member>> ")" => raw::RecordBody::Compound(CtorForm::Tuple, ms),
+    => raw::RecordBody::Compound(CtorForm::Unit, vec![]),
+};
+
 /// A compound field: an optional `pub` visibility marker, an optional `name:`
 /// prefix (absent for a tuple field), an optional `field` marker (a mutable
 /// `[field]` link), and its type.
@@ -131,7 +141,19 @@ Member: raw::Member = <p:"pub"?> <n:(<"quoted"> ":")?> <f:"field"?> <t:Ty>
 
 /// An enum variant: its source name and ordered field types.
 Variant: raw::Variant =
-    <name:DebugName> "(" <fs:Comma<Ty>> ")" => raw::Variant { name: name.into(), fields: fs };
+    <name:DebugName> <payload:VariantFields>
+        => raw::Variant { name: name.into(), form: payload.0, fields: payload.1 };
+
+VariantFields: (CtorForm<Vec<String>>, Vec<raw::Ty>) = {
+    "(" <fs:Comma<Ty>> ")" => (CtorForm::Tuple, fs),
+    "{" <fs:Comma<NamedPayload>> "}" => {
+        let (names, tys) = fs.into_iter().unzip();
+        (CtorForm::Named(names), tys)
+    },
+    => (CtorForm::Unit, vec![]),
+};
+
+NamedPayload: (String, raw::Ty) = <name:"quoted"> ":" <ty:Ty> => (name.into(), ty);
 
 TrampDecl: raw::Tramp =
     "extern" <abi:"quoted"> "trampoline" <name:"quoted"> "=" "#" <target:PathArgs> <loc:ItemLoc?> ";"

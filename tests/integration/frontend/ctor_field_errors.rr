@@ -1,7 +1,6 @@
 // RUN: %not %rrc %s --emit hir -o - 2>&1 | %FileCheck %s
 
-// A constructor supplies every field exactly once: arguments match the
-// fields by name, or by position, and a variant's payload is positional.
+// Each constructor argument must supply exactly one field.
 
 struct Tiling { dims: u64, axis: u64 }
 struct Pair(u64, u64);

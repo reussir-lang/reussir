@@ -1,0 +1,20 @@
+pub struct [value] Marker;
+pub struct [value] Empty();
+pub struct [value] Blank {}
+pub struct [shared] Pair<T>(pub T, pub T);
+pub struct [value] Point { pub x: i64, pub y: i64 }
+pub enum [shared] Event<T> {
+    Quit,
+    Empty(),
+    Blank {},
+    Move(Point, T),
+    Click { at: Point, value: T },
+}
+
+pub fn moved<T>(at: Point, a: T, b: T) -> Event<Pair<T>> {
+    Event::Move(at, Pair(a, b))
+}
+
+pub fn markers() -> (Marker, Empty, Blank) {
+    (Marker, Empty(), Blank {})
+}

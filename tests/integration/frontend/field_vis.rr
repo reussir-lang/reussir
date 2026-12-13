@@ -10,7 +10,7 @@
 // MIR is deliberately unaffected: visibility is erased before layout.
 
 // HIR-DAG: pub [value] struct #Named { pub "x": i64, "y": i64 };
-// HIR-DAG: pub [shared] struct #Tuple { pub i64, i64 };
+// HIR-DAG: pub [shared] struct #Tuple(pub i64, i64);
 // HIR-DAG: pub [regional] struct #Link { pub "next": field Nullable<[regional] #Link>, "v": i64 };
 
 pub struct [value] Named {
