@@ -1742,7 +1742,7 @@ mod tests {
         use crate::surface::Visibility::{Private, Public};
 
         check(
-            "pub struct S { pub a: i64, b: i64 }\nstruct P(pub i64, bool)",
+            "pub struct S { pub a: i64, b: i64 }\nstruct P(pub i64, bool);",
             |elab, _| {
                 let fields_of = |name: &str| {
                     elab.records
@@ -4347,7 +4347,7 @@ pub struct Rect { pub w: i64 }",
     fn vis_package(consumer: &str, f: impl Fn(&[crate::semi::ctxt::Report])) {
         let defs = r#"
             pub struct S { pub a: i64, b: i64 }
-            pub struct P(pub i64, i64)
+            pub struct P(pub i64, i64);
             pub struct [regional] R { hidden: [field] R }
         "#;
         check_package(
@@ -4499,6 +4499,20 @@ pub struct Rect { pub w: i64 }",
                     Pair { second: true, first } => first,
                     Pair { second: false, .. } => 0,
                 }
+            }
+            "#,
+            |_, _| {},
+        );
+    }
+
+    #[test]
+    fn unqualified_patterns_prefer_the_scrutinees_variants() {
+        check(
+            r#"
+            struct Case { number: i32 }
+            enum Entry { Case(i32), Other }
+            fn read(e: Entry) -> i32 {
+                match e { Case(n) => n, Other => 0 }
             }
             "#,
             |_, _| {},

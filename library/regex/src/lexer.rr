@@ -5,10 +5,10 @@
 //! or nothing at all.
 //!
 //! ```text
-//! let word = Action::InvokeOnLexeme { |lexeme: Lexeme| Emit::Value { Token::Word { lexeme.view() } } };
-//! let rules = List::Cons { Rule::new(letters, word),
-//!     List::Cons { Rule::new(plus, Action::Constant { Token::Plus }),
-//!     List::Cons { Rule::new(spaces, Action::Skip), List::Nil } } };
+//! let word = Action::InvokeOnLexeme(|lexeme: Lexeme| Emit::Value(Token::Word(lexeme.view())));
+//! let rules = List::Cons(Rule::new(letters, word),
+//!     List::Cons(Rule::new(plus, Action::Constant(Token::Plus)),
+//!         List::Cons(Rule::new(spaces, Action::Skip), List::Nil)));
 //! match Lexer::build(rules, 100) {
 //!     Ok(lexer) => {
 //!         let (rest, lexed) = lexer.tokens(input, 0).next();

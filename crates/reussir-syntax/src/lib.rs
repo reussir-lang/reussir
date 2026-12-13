@@ -792,7 +792,7 @@ mod tests {
         assert_eq!(y[2], true);
         assert_eq!(y[3], "Private");
 
-        let json = json_of("struct P(pub i64, bool)");
+        let json = json_of("struct P(pub i64, bool);");
         let unnamed = &unwrap_span(&json[0])["contents"]["recordFields"];
         assert_eq!(unnamed["tag"], "Unnamed");
         assert_eq!(unnamed["contents"][0]["spanValue"][2], "Public");
@@ -812,7 +812,7 @@ mod tests {
         assert_eq!(second[0], "pub");
         assert_eq!(second[3], "Public");
 
-        let json = json_of("struct T(pub, pub i64)");
+        let json = json_of("struct T(pub, pub i64);");
         let unnamed = &unwrap_span(&json[0])["contents"]["recordFields"]["contents"];
         let first = &unnamed[0]["spanValue"];
         let second = &unnamed[1]["spanValue"];

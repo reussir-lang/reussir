@@ -7,7 +7,7 @@
 //! breaks.
 //!
 //! ```text
-//! let doc = Format::Tuple { List::Cons { value.fmt(), List::Nil } };
+//! let doc = Format::Tuple(List::Cons(value.fmt(), List::Nil));
 //! let result = doc.dump_stdout(Options::default());
 //! ```
 //!
