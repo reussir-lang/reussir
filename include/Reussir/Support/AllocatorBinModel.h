@@ -44,6 +44,9 @@ namespace reussir {
 // roughly in step with
 // the linked allocator to keep the heuristic sharp (see #325: the previous
 // SnMalloc-derived model paired across mimalloc bins, so its reallocs copied).
+//
+// The opt-in snmalloc backend is built with `SNMALLOC_MIN_ALLOC_STEP_SIZE=8`
+// and has the same bins, except that its smallest block is 16 bytes.
 constexpr std::size_t allocatorBinSize(std::size_t size) {
   if (size <= 64)
     return (size + 7) & ~std::size_t{7};
