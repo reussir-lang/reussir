@@ -14,7 +14,7 @@ enum List {
 }
 
 fn build(n: i64, acc: List) -> List {
-    if n == 0 { acc } else { build(n - 1, List::Cons{n, acc}) }
+    if n == 0 { acc } else { build(n - 1, List::Cons(n, acc)) }
 }
 
 fn length(xs: List) -> i64 {

@@ -216,7 +216,7 @@ fn a32_to_a4<K, V>(
 
 fn one_child<K, V>(node : Node<K, V>, hash : u64, shift : u64) -> Node<K, V> {
     let bit = slot_bit(slot(hash, shift));
-    Node::A4 { bit, array::set(empty4(), 0, node) }
+    Node::A4(bit, array::set(empty4(), 0, node))
 }
 
 fn bucket_get<K : Eq, V>(
@@ -227,7 +227,7 @@ fn bucket_get<K : Eq, V>(
         List::Nil => Option::None,
         List::Cons(entry, rest) => {
             if entry.key == key {
-                Option::Some { entry.value }
+                Option::Some(entry.value)
             } else {
                 bucket_get(rest, key)
             }
@@ -243,7 +243,7 @@ fn bucket_get_entry<K : Eq, V>(
         List::Nil => Option::None,
         List::Cons(entry, rest) => {
             if entry.key == key {
-                Option::Some { entry }
+                Option::Some(entry)
             } else {
                 bucket_get_entry(rest, key)
             }
@@ -267,27 +267,27 @@ fn bucket_insert<K : Eq, V>(
 ) -> BucketInserted<K, V> {
     match entries {
         List::Nil => BucketInserted {
-            entries: List::Cons {
+            entries: List::Cons(
                 Entry { key, value },
                 List::Nil
-            },
+            ),
             previous: Option::None
         },
         List::Cons(entry, rest) => {
             if entry.key == key {
                 BucketInserted {
-                    entries: List::Cons {
+                    entries: List::Cons(
                         Entry { key: entry.key, value },
                         rest
-                    },
-                    previous: Option::Some { entry.value }
+                    ),
+                    previous: Option::Some(entry.value)
                 }
             } else {
                 let below = bucket_insert(rest, key, value);
                 let tail = below.entries;
                 let previous = below.previous;
                 BucketInserted {
-                    entries: List::Cons { entry, tail },
+                    entries: List::Cons(entry, tail),
                     previous
                 }
             }
@@ -308,14 +308,14 @@ fn bucket_delete<K : Eq, V>(
             if entry.key == key {
                 BucketDeleted {
                     entries: rest,
-                    removed: Option::Some { entry }
+                    removed: Option::Some(entry)
                 }
             } else {
                 let below = bucket_delete(rest, key);
                 let tail = below.entries;
                 let removed = below.removed;
                 BucketDeleted {
-                    entries: List::Cons { entry, tail },
+                    entries: List::Cons(entry, tail),
                     removed
                 }
             }
@@ -327,8 +327,8 @@ fn bucket_node<K, V>(hash : u64, entries : List<Entry<K, V>>) -> Node<K, V> {
     match entries {
         List::Nil => Node::Empty,
         List::Cons(entry, List::Nil) =>
-            Node::Leaf { hash, entry.key, entry.value },
-        kept => Node::Bucket { hash, kept }
+            Node::Leaf(hash, entry.key, entry.value),
+        kept => Node::Bucket(hash, kept)
     }
 }
 
@@ -351,27 +351,27 @@ fn insert_a4<K : Eq, V>(
         let inserted = below.node;
         let previous = below.previous;
         Inserted {
-            node: Node::A4 { bitmap, array::set(rest, index, inserted) },
+            node: Node::A4(bitmap, array::set(rest, index, inserted)),
             previous
         }
     } else {
         let count = math::ctpop(bitmap) as i64;
-        let leaf = Node::Leaf { hash, key, value };
+        let leaf = Node::Leaf(hash, key, value);
         if count < 4 {
             Inserted {
-                node: Node::A4 {
+                node: Node::A4(
                     bitmap | bit,
                     a4_insert_at(nodes, index, count, leaf)
-                },
+                ),
                 previous: Option::None
             }
         } else {
             let wide = a4_to_a32(bitmap, 0, nodes, empty32());
             Inserted {
-                node: Node::A32 {
+                node: Node::A32(
                     bitmap | bit,
                     array::set(wide, logical as i64, leaf)
-                },
+                ),
                 previous: Option::None
             }
         }
@@ -395,10 +395,10 @@ fn insert_a32<K : Eq, V>(
     let inserted = below.node;
     let previous = below.previous;
     Inserted {
-        node: Node::A32 {
+        node: Node::A32(
             bitmap | bit,
             array::set(rest, logical as i64, inserted)
-        },
+        ),
         previous
     }
 }
@@ -412,35 +412,35 @@ fn insert_node<K : Eq, V>(
 ) -> Inserted<K, V> {
     match node {
         Node::Empty => Inserted {
-            node: Node::Leaf { hash, key, value },
+            node: Node::Leaf(hash, key, value),
             previous: Option::None
         },
         Node::Leaf(old_hash, old_key, old_value) => {
             if old_hash == hash {
                 if old_key == key {
                     Inserted {
-                        node: Node::Leaf { old_hash, old_key, value },
-                        previous: Option::Some { old_value }
+                        node: Node::Leaf(old_hash, old_key, value),
+                        previous: Option::Some(old_value)
                     }
                 } else {
                     Inserted {
-                        node: Node::Bucket {
+                        node: Node::Bucket(
                             hash,
-                            List::Cons {
+                            List::Cons(
                                 Entry { key: old_key, value: old_value },
-                                List::Cons {
+                                List::Cons(
                                     Entry { key, value },
                                     List::Nil
-                                }
-                            }
-                        },
+                                )
+                            )
+                        ),
                         previous: Option::None
                     }
                 }
             } else {
                 insert_node(
                     one_child(
-                        Node::Leaf { old_hash, old_key, old_value },
+                        Node::Leaf(old_hash, old_key, old_value),
                         old_hash,
                         shift
                     ),
@@ -461,12 +461,12 @@ fn insert_node<K : Eq, V>(
                 let kept = below.entries;
                 let previous = below.previous;
                 Inserted {
-                    node: Node::Bucket { old_hash, kept },
+                    node: Node::Bucket(old_hash, kept),
                     previous
                 }
             } else {
                 insert_node(
-                    one_child(Node::Bucket { old_hash, entries }, old_hash, shift),
+                    one_child(Node::Bucket(old_hash, entries), old_hash, shift),
                     hash,
                     shift,
                     key,
@@ -487,7 +487,7 @@ fn get_node<K : Eq, V>(
         Node::Empty => Option::None,
         Node::Leaf(old_hash, old_key, value) => {
             if old_hash == hash && old_key == key {
-                Option::Some { value }
+                Option::Some(value)
             } else {
                 Option::None
             }
@@ -539,7 +539,7 @@ fn get_entry_node<K : Eq, V>(
         Node::Empty => Option::None,
         Node::Leaf(old_hash, old_key, value) => {
             if old_hash == hash && old_key == key {
-                Option::Some { Entry { key: old_key, value } }
+                Option::Some(Entry { key: old_key, value })
             } else {
                 Option::None
             }
@@ -624,7 +624,7 @@ fn delete_a4<K : Eq, V>(
     let bit = slot_bit(slot(hash, shift));
     if bitmap & bit == 0 {
         Deleted {
-            node: Node::A4 { bitmap, nodes },
+            node: Node::A4(bitmap, nodes),
             removed: Option::None
         }
     } else {
@@ -638,7 +638,7 @@ fn delete_a4<K : Eq, V>(
         let removed = below.removed;
         match removed {
             Option::None => Deleted {
-                node: Node::A4 { bitmap, array::set(rest, index, kept) },
+                node: Node::A4(bitmap, array::set(rest, index, kept)),
                 removed: Option::None
             },
             Option::Some(entry) => match kept {
@@ -649,14 +649,14 @@ fn delete_a4<K : Eq, V>(
                         node: if next_bitmap == 0 {
                             Node::Empty
                         } else {
-                            Node::A4 { next_bitmap, shifted }
+                            Node::A4(next_bitmap, shifted)
                         },
-                        removed: Option::Some { entry }
+                        removed: Option::Some(entry)
                     }
                 },
                 node => Deleted {
-                    node: Node::A4 { bitmap, array::set(rest, index, node) },
-                    removed: Option::Some { entry }
+                    node: Node::A4(bitmap, array::set(rest, index, node)),
+                    removed: Option::Some(entry)
                 }
             }
         }
@@ -674,7 +674,7 @@ fn delete_a32<K : Eq, V>(
     let bit = slot_bit(logical);
     if bitmap & bit == 0 {
         Deleted {
-            node: Node::A32 { bitmap, nodes },
+            node: Node::A32(bitmap, nodes),
             removed: Option::None
         }
     } else {
@@ -686,10 +686,10 @@ fn delete_a32<K : Eq, V>(
         let removed = below.removed;
         match removed {
             Option::None => Deleted {
-                node: Node::A32 {
+                node: Node::A32(
                     bitmap,
                     array::set(rest, logical as i64, kept)
-                },
+                ),
                 removed: Option::None
             },
             Option::Some(entry) => match kept {
@@ -699,22 +699,22 @@ fn delete_a32<K : Eq, V>(
                         Node::Empty
                     } else {
                         if math::ctpop(next_bitmap) <= 4 {
-                            Node::A4 {
+                            Node::A4(
                                 next_bitmap,
                                 a32_to_a4(next_bitmap, 0, rest, empty4())
-                            }
+                            )
                         } else {
-                            Node::A32 { next_bitmap, rest }
+                            Node::A32(next_bitmap, rest)
                         }
                     };
-                    Deleted { node, removed: Option::Some { entry } }
+                    Deleted { node, removed: Option::Some(entry) }
                 },
                 node => Deleted {
-                    node: Node::A32 {
+                    node: Node::A32(
                         bitmap,
                         array::set(rest, logical as i64, node)
-                    },
-                    removed: Option::Some { entry }
+                    ),
+                    removed: Option::Some(entry)
                 }
             }
         }
@@ -736,13 +736,13 @@ fn delete_node<K : Eq, V>(
             if old_hash == hash && old_key == key {
                 Deleted {
                     node: Node::Empty,
-                    removed: Option::Some {
+                    removed: Option::Some(
                         Entry { key: old_key, value }
-                    }
+                    )
                 }
             } else {
                 Deleted {
-                    node: Node::Leaf { old_hash, old_key, value },
+                    node: Node::Leaf(old_hash, old_key, value),
                     removed: Option::None
                 }
             }
@@ -760,13 +760,13 @@ fn delete_node<K : Eq, V>(
                     node: if removed.is_some() {
                         bucket_node(old_hash, kept)
                     } else {
-                        Node::Bucket { old_hash, kept }
+                        Node::Bucket(old_hash, kept)
                     },
                     removed
                 }
             } else {
                 Deleted {
-                    node: Node::Bucket { old_hash, entries },
+                    node: Node::Bucket(old_hash, entries),
                     removed: Option::None
                 }
             }
@@ -949,8 +949,8 @@ impl<K : Hash + Eq, V> HashMap<K, V> {
         let map = put.map;
         let previous = put.previous;
         match previous {
-            Option::Some(value) => InsertResult::Replaced { value, map },
-            Option::None => InsertResult::Added { map }
+            Option::Some(value) => InsertResult::Replaced(value, map),
+            Option::None => InsertResult::Added(map)
         }
     }
 
@@ -996,8 +996,8 @@ impl<K : Hash + Eq, V> HashMap<K, V> {
         let map = deleted.map;
         let removed = deleted.removed;
         match removed {
-            Option::Some(entry) => RemoveResult::Removed { entry, map },
-            Option::None => RemoveResult::Missing { map }
+            Option::Some(entry) => RemoveResult::Removed(entry, map),
+            Option::None => RemoveResult::Missing(map)
         }
     }
 
@@ -1038,20 +1038,20 @@ impl<K : Hash + Eq, V> HashMap<K, V> {
 
     /// Returns every entry in unspecified order. O(n).
     pub fn to_list(self : Self) -> List<Entry<K, V>> {
-        self.fold_left(List::Nil, |entries, key, value| List::Cons {
+        self.fold_left(List::Nil, |entries, key, value| List::Cons(
             Entry { key, value },
             entries
-        })
+        ))
     }
 
     /// Returns every key in unspecified order. O(n).
     pub fn keys(self : Self) -> List<K> {
-        self.fold_left(List::Nil, |keys, key, ignored_value| List::Cons { key, keys })
+        self.fold_left(List::Nil, |keys, key, ignored_value| List::Cons(key, keys))
     }
 
     /// Returns every value in unspecified order. O(n).
     pub fn values(self : Self) -> List<V> {
-        self.fold_left(List::Nil, |values, ignored_key, value| List::Cons { value, values })
+        self.fold_left(List::Nil, |values, ignored_key, value| List::Cons(value, values))
     }
 
     /// Creates a map from entries. Later duplicates replace earlier values
@@ -1145,7 +1145,7 @@ impl<K : Hash + Eq, V> HashMap<K, V> {
             Option::Some(_) => found,
             Option::None => {
                 if predicate(key, value) {
-                    Option::Some { Entry { key, value } }
+                    Option::Some(Entry { key, value })
                 } else {
                     Option::None
                 }

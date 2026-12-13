@@ -97,7 +97,7 @@ impl<T : Ord> BTreeSet<T> {
     /// Returns the least element, or `None` when empty. O(log n).
     pub fn first(self : Self) -> Option<T> {
         if raw_len(self.raw) > 0 {
-            Option::Some { raw_first(self.raw) }
+            Option::Some(raw_first(self.raw))
         } else {
             Option::None
         }
@@ -106,7 +106,7 @@ impl<T : Ord> BTreeSet<T> {
     /// Returns the greatest element, or `None` when empty. O(log n).
     pub fn last(self : Self) -> Option<T> {
         if raw_len(self.raw) > 0 {
-            Option::Some { raw_last(self.raw) }
+            Option::Some(raw_last(self.raw))
         } else {
             Option::None
         }

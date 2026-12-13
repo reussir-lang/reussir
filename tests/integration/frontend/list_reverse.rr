@@ -9,12 +9,12 @@ pub enum List<T> {
 fn reverse_impl(list : List<i32>, acc : List<i32>) -> List<i32> {
     match list {
         List::Nil => acc,
-        List::Cons(x, xs) => reverse_impl(xs, List::Cons{x, acc})
+        List::Cons(x, xs) => reverse_impl(xs, List::Cons(x, acc))
     }
 }
 
 pub fn reverse(list : List<i32>) -> List<i32> {
-    reverse_impl(list, List::Nil {})
+    reverse_impl(list, List::Nil)
 }
 
 // CHECK:      [shared] enum #List<$0 (T)> { Nil(), Cons($0, #List::<$0>) };

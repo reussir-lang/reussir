@@ -76,7 +76,7 @@ fn tuple_inside_a_recursive_managed_record_preserves_debug_recursion() {
         r#"
         enum List { Nil, Cons((i64, List)) }
         fn read(t: (List, i64)) -> i64 { t.1 }
-        pub fn run(n: i64) -> i64 { read((List::Cons{(n, List::Nil)}, n)) }
+        pub fn run(n: i64) -> i64 { read((List::Cons((n, List::Nil)), n)) }
         extern "C" trampoline "tuple_recursive_debug_ffi" = run;
     "#,
     );

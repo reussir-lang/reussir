@@ -36,7 +36,7 @@ fn max_of_names(n: Names, acc: i32) -> i32 {
 
 fn names_of_env(env: Env, acc: Names) -> Names {
     match env {
-        Env::EnvCons(id, _, env1) => names_of_env(env1, Names::NameCons{id, acc}),
+        Env::EnvCons(id, _, env1) => names_of_env(env1, Names::NameCons(id, acc)),
         Env::EnvNil => acc
     }
 }
@@ -49,7 +49,7 @@ fn lookup(env: Env, id: i32) -> Value {
     match env {
         Env::EnvCons(id1, v, env1) =>
             if id == id1 { v } else { lookup(env1, id) },
-        Env::EnvNil => Value::VVar{id}
+        Env::EnvNil => Value::VVar(id)
     }
 }
 
@@ -57,25 +57,25 @@ fn eval(env: Env, x: Term) -> Value {
     match x {
         Term::Var(id) => lookup(env, id),
         Term::App(t, u) => vapp(eval(env, t), eval(env, u)),
-        Term::Lam(x, t) => Value::VLam{x, |u: Value| eval(Env::EnvCons{x, u, env}, t)},
-        Term::Let(x, t, u) => eval(Env::EnvCons{x, eval(env, t), env}, u)
+        Term::Lam(x, t) => Value::VLam(x, |u: Value| eval(Env::EnvCons(x, u, env), t)),
+        Term::Let(x, t, u) => eval(Env::EnvCons(x, eval(env, t), env), u)
     }
 }
 
 fn vapp(v1: Value, v2: Value) -> Value {
     match v1 {
         Value::VLam(_, body) => body(v2),
-        _ => Value::VApp{v1, v2}
+        _ => Value::VApp(v1, v2)
     }
 }
 
 fn quote(n: Names, v: Value) -> Term {
     match v {
-        Value::VVar(i) => Term::Var{i},
-        Value::VApp(v1, v2) => Term::App{quote(n, v1), quote(n, v2)},
+        Value::VVar(i) => Term::Var(i),
+        Value::VApp(v1, v2) => Term::App(quote(n, v1), quote(n, v2)),
         Value::VLam(_, f) => {
             let y = fresh(n);
-            Term::Lam{y, quote(Names::NameCons{y, n}, f(Value::VVar{y}))}
+            Term::Lam(y, quote(Names::NameCons(y, n), f(Value::VVar(y))))
         }
     }
 }
@@ -85,88 +85,88 @@ fn norm_form(env: Env, t: Term) -> Term {
 }
 
 fn five() -> Term {
-    Term::Lam{
+    Term::Lam(
         0,
-        Term::Lam{
+        Term::Lam(
             1,
-            Term::App{
-                Term::Var{0},
-                Term::App{
-                    Term::Var{0},
-                    Term::App{
-                        Term::Var{0},
-                        Term::App{
-                            Term::Var{0},
-                            Term::App{Term::Var{0}, Term::Var{1}}
-                        }
-                    }
-                }
-            }
-        }
-    }
+            Term::App(
+                Term::Var(0),
+                Term::App(
+                    Term::Var(0),
+                    Term::App(
+                        Term::Var(0),
+                        Term::App(
+                            Term::Var(0),
+                            Term::App(Term::Var(0), Term::Var(1))
+                        )
+                    )
+                )
+            )
+        )
+    )
 }
 
 fn add() -> Term {
-    Term::Lam{
+    Term::Lam(
         0,
-        Term::Lam{
+        Term::Lam(
             1,
-            Term::Lam{
+            Term::Lam(
                 2,
-                Term::Lam{
+                Term::Lam(
                     3,
-                    Term::App{
-                        Term::App{Term::Var{0}, Term::Var{2}},
-                        Term::App{Term::App{Term::Var{1}, Term::Var{2}}, Term::Var{3}}
-                    }
-                }
-            }
-        }
-    }
+                    Term::App(
+                        Term::App(Term::Var(0), Term::Var(2)),
+                        Term::App(Term::App(Term::Var(1), Term::Var(2)), Term::Var(3))
+                    )
+                )
+            )
+        )
+    )
 }
 
 fn mul() -> Term {
-    Term::Lam{
+    Term::Lam(
         0,
-        Term::Lam{
+        Term::Lam(
             1,
-            Term::Lam{
+            Term::Lam(
                 2,
-                Term::Lam{
+                Term::Lam(
                     3,
-                    Term::App{
-                        Term::App{Term::Var{0}, Term::App{Term::Var{1}, Term::Var{2}}},
-                        Term::Var{3}
-                    }
-                }
-            }
-        }
-    }
+                    Term::App(
+                        Term::App(Term::Var(0), Term::App(Term::Var(1), Term::Var(2))),
+                        Term::Var(3)
+                    )
+                )
+            )
+        )
+    )
 }
 
 fn ten() -> Term {
     let x = five();
     let y = add();
-    Term::App{Term::App{y, x}, x}
+    Term::App(Term::App(y, x), x)
 }
 
 fn hundred() -> Term {
     let x = ten();
     let y = mul();
-    Term::App{Term::App{y, x}, x}
+    Term::App(Term::App(y, x), x)
 }
 
 fn two_hundred() -> Term {
     let x = hundred();
     let y = add();
-    Term::App{Term::App{y, x}, x}
+    Term::App(Term::App(y, x), x)
 }
 
 fn thousand() -> Term {
     let x = hundred();
     let z = ten();
     let y = mul();
-    Term::App{Term::App{y, x}, z}
+    Term::App(Term::App(y, x), z)
 }
 
 fn nf_to_int(t: Term, acc: i32) -> i32 {

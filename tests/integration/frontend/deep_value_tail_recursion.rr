@@ -23,7 +23,7 @@ enum [value] Out {
 
 fn spin(n : i64, acc : i64) -> Out {
     if n == 0 {
-        Out::Done{acc, acc, acc}
+        Out::Done(acc, acc, acc)
     } else {
         spin(n - 1, (acc + n) % 1000000007)
     }

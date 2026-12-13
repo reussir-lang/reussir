@@ -10,15 +10,15 @@ struct [regional] DLLink<T> {
 regional fn new<T>(val: T) -> [flex] DLLink<T> {
     DLLink {
         val: val,
-        next: Nullable::Null {},
-        prev: Nullable::Null {}
+        next: Nullable::Null,
+        prev: Nullable::Null
     }
 }
 
 regional fn push_back_assuming_tail<T>(cursor : [flex] DLLink<T>, elem : T) {
     let new_node = new(elem);
-    new_node->prev := Nullable::NonNull{cursor};
-    cursor->next := Nullable::NonNull{new_node};
+    new_node->prev := Nullable::NonNull(cursor);
+    cursor->next := Nullable::NonNull(new_node);
 }
 
 fn foo() -> DLLink<i32> {

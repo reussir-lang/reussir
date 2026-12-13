@@ -192,9 +192,9 @@ impl Automaton {
                 let next = array::tabulate<[u32; ?]>(cells.len(), |at: i64| cells.get_or(at as u64, 0));
                 let arranged = arrange::arrange(found, next, classify::kinds(found, next));
                 let shared = columns::share(arranged.next, arranged.states, arranged.classes);
-                Result::Ok { pack::pack(arranged, shared, lookahead::runs(arranged, sets), sets) }
+                Result::Ok(pack::pack(arranged, shared, lookahead::runs(arranged, sets), sets))
             },
-            Err(error) => Result::Err { error }
+            Err(error) => Result::Err(error)
         }
     }
 }

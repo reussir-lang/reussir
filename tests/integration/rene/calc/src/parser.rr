@@ -31,7 +31,7 @@ fn add_rest(lhs: Expr, ts: lexer::Toks) -> Parsed {
     match ts {
         lexer::Toks::Cons(lexer::Tok::Plus, rest) => bin_step(43, lhs, rest, true),
         lexer::Toks::Cons(lexer::Tok::Minus, rest) => bin_step(45, lhs, rest, true),
-        rest => Parsed::POk{lhs, rest}
+        rest => Parsed::POk(lhs, rest)
     }
 }
 
@@ -40,7 +40,7 @@ fn mul_rest(lhs: Expr, ts: lexer::Toks) -> Parsed {
         lexer::Toks::Cons(lexer::Tok::Star, rest) => bin_step(42, lhs, rest, false),
         lexer::Toks::Cons(lexer::Tok::Slash, rest) => bin_step(47, lhs, rest, false),
         lexer::Toks::Cons(lexer::Tok::Percent, rest) => bin_step(37, lhs, rest, false),
-        rest => Parsed::POk{lhs, rest}
+        rest => Parsed::POk(lhs, rest)
     }
 }
 
@@ -51,11 +51,11 @@ fn bin_step(op: i64, lhs: Expr, ts: lexer::Toks, additive: bool) -> Parsed {
         Parsed::POk(rhs, rest) =>
             if additive {
                 match mul_rest(rhs, rest) {
-                    Parsed::POk(rhs1, rest1) => add_rest(Expr::Bin{op, lhs, rhs1}, rest1),
+                    Parsed::POk(rhs1, rest1) => add_rest(Expr::Bin(op, lhs, rhs1), rest1),
                     Parsed::PErr => Parsed::PErr
                 }
             } else {
-                mul_rest(Expr::Bin{op, lhs, rhs}, rest)
+                mul_rest(Expr::Bin(op, lhs, rhs), rest)
             },
         Parsed::PErr => Parsed::PErr
     }
@@ -72,7 +72,7 @@ fn parse_unary(ts: lexer::Toks) -> Parsed {
     match ts {
         lexer::Toks::Cons(lexer::Tok::Minus, rest) =>
             match parse_unary(rest) {
-                Parsed::POk(e, rest1) => Parsed::POk{Expr::Neg{e}, rest1},
+                Parsed::POk(e, rest1) => Parsed::POk(Expr::Neg(e), rest1),
                 Parsed::PErr => Parsed::PErr
             },
         rest => parse_atom(rest)
@@ -81,12 +81,12 @@ fn parse_unary(ts: lexer::Toks) -> Parsed {
 
 fn parse_atom(ts: lexer::Toks) -> Parsed {
     match ts {
-        lexer::Toks::Cons(lexer::Tok::Num(v), rest) => Parsed::POk{Expr::Lit{v}, rest},
-        lexer::Toks::Cons(lexer::Tok::Ident(name), rest) => Parsed::POk{Expr::Var{name}, rest},
+        lexer::Toks::Cons(lexer::Tok::Num(v), rest) => Parsed::POk(Expr::Lit(v), rest),
+        lexer::Toks::Cons(lexer::Tok::Ident(name), rest) => Parsed::POk(Expr::Var(name), rest),
         lexer::Toks::Cons(lexer::Tok::LParen, rest) =>
             match parse_expr(rest) {
                 Parsed::POk(e, lexer::Toks::Cons(lexer::Tok::RParen, rest1)) =>
-                    Parsed::POk{e, rest1},
+                    Parsed::POk(e, rest1),
                 _ => Parsed::PErr
             },
         _ => Parsed::PErr

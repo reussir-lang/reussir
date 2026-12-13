@@ -21,7 +21,7 @@ import std::option::Option;
 #[main]
 pub fn entry() {
     let none : Option<i64> = Option::None;
-    let some : Option<i64> = Option::Some { 3 };
+    let some : Option<i64> = Option::Some(3);
     let a = none.map(|v : i64| v * 2);
     let b = some.map(|v : i64| v + 1);
 }

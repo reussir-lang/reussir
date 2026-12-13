@@ -720,7 +720,7 @@ mod tests {
     /// variant inside a struct, plus a tuple struct and a unit variant.
     const NESTED: &str = r#"
         enum [value] Memory { Device, Host }
-        struct [value] Tiling(ConstSeq<u64>, u64)
+        struct [value] Tiling(ConstSeq<u64>, u64);
         enum [value] Sharding { Replicated, Tiled(Tiling) }
         struct [value] Placement { devices: ConstSeq<i32>, sharding: Sharding, memory: Memory }
     "#;
@@ -731,7 +731,7 @@ mod tests {
             let placement = record_ty(elab, "Placement");
             let source = r#"Placement {
                 memory: Memory::Host,
-                sharding: Sharding::Tiled { Tiling { [2, 1], 0 } },
+                sharding: Sharding::Tiled(Tiling([2, 1], 0)),
                 devices: [3, -1],
             }"#;
             let value = elab.eval_const(&expr(source), placement);
@@ -776,7 +776,7 @@ mod tests {
             let placement = record_ty(elab, "Placement");
             let source = r#"Placement {
                 devices: [x],
-                sharding: Sharding::Tiled { Tiling { [1], 2, 3 } },
+                sharding: Sharding::Tiled(Tiling([1], 2, 3)),
                 memory: Sharding::Replicated,
             }"#;
             assert_eq!(elab.eval_const(&expr(source), placement), None);
@@ -843,7 +843,7 @@ mod tests {
     fn a_record_value_becomes_its_constructor_call() {
         with_records(NESTED, |elab, record_ty, expr| {
             let ty = record_ty(elab, "Sharding");
-            let source = "Sharding::Tiled { Tiling { [7], 1 } }";
+            let source = "Sharding::Tiled(Tiling([7], 1))";
             let value = elab.eval_const(&expr(source), ty).expect("a constant");
             let built = elab.const_value_expr(&value, ty, None);
             assert_eq!(built.ty, ty);

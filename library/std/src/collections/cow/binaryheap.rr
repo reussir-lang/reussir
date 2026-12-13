@@ -89,7 +89,7 @@ impl<T : Ord> BinaryHeap<T> {
     /// Returns the greatest element, or `None` when empty. O(1).
     pub fn peek(self : Self) -> Option<T> {
         if raw_len(self.raw) > 0 {
-            Option::Some { raw_peek(self.raw) }
+            Option::Some(raw_peek(self.raw))
         } else {
             Option::None
         }

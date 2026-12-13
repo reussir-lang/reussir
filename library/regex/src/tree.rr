@@ -60,7 +60,7 @@ fn before(first: Regex, rest: Regex) -> Regex {
     match rest {
         Epsilon => first,
         // Anything that takes input.
-        _ => Regex::Concat { first, rest }
+        _ => Regex::Concat(first, rest)
     }
 }
 
@@ -70,10 +70,10 @@ fn spell(text: Text, at: u64) -> Regex {
         match text.decode_char(at) {
             Some(decoded) => {
                 let (character, next) = decoded;
-                before(Regex::Chars { CharSet::single(character) }, spell(text, next))
+                before(Regex::Chars(CharSet::single(character)), spell(text, next))
             },
             // No character starts here: the byte stands for itself.
-            None => before(Regex::Bytes { Bits::single(text.byte_at(at) as u64) }, spell(text, at + 1))
+            None => before(Regex::Bytes(Bits::single(text.byte_at(at) as u64)), spell(text, at + 1))
         }
     }
 }
@@ -91,30 +91,30 @@ impl Regex {
 
     /// One byte of `set`.
     pub fn bytes(set: Bits) -> Self {
-        Regex::Bytes { set }
+        Regex::Bytes(set)
     }
 
     pub fn byte(byte: u8) -> Self {
-        Regex::Bytes { Bits::single(byte as u64) }
+        Regex::Bytes(Bits::single(byte as u64))
     }
 
     /// One byte from `lo` to `hi`, both included.
     pub fn range(lo: u8, hi: u8) -> Self {
-        Regex::Bytes { Bits::range(lo as u64, hi as u64) }
+        Regex::Bytes(Bits::range(lo as u64, hi as u64))
     }
 
     /// One character of `set`.
     pub fn chars(set: CharSet) -> Self {
-        Regex::Chars { set }
+        Regex::Chars(set)
     }
 
     pub fn char(character: char) -> Self {
-        Regex::Chars { CharSet::single(character) }
+        Regex::Chars(CharSet::single(character))
     }
 
     /// One character, whichever.
     pub fn any_char() -> Self {
-        Regex::Chars { CharSet::full() }
+        Regex::Chars(CharSet::full())
     }
 
     /// The characters of `text`, one after another.
@@ -124,24 +124,24 @@ impl Regex {
 
     /// `self`, then `next`.
     pub fn then(self: Self, next: Self) -> Self {
-        Regex::Concat { self, next }
+        Regex::Concat(self, next)
     }
 
     /// `self` or `other`. Two sets of one kind become one set.
     pub fn or(self: Self, other: Self) -> Self {
         match self {
             Bytes(mine) => match other {
-                Bytes(theirs) => Regex::Bytes { mine.union(theirs) },
+                Bytes(theirs) => Regex::Bytes(mine.union(theirs)),
                 // Anything but a set of bytes.
-                _ => Regex::Union { self, other }
+                _ => Regex::Union(self, other)
             },
             Chars(mine) => match other {
-                Chars(theirs) => Regex::Chars { mine.union(theirs) },
+                Chars(theirs) => Regex::Chars(mine.union(theirs)),
                 // Anything but a set of characters.
-                _ => Regex::Union { self, other }
+                _ => Regex::Union(self, other)
             },
             // `self` is no set.
-            _ => Regex::Union { self, other }
+            _ => Regex::Union(self, other)
         }
     }
 
@@ -149,17 +149,17 @@ impl Regex {
     pub fn and(self: Self, other: Self) -> Self {
         match self {
             Bytes(mine) => match other {
-                Bytes(theirs) => Regex::Bytes { mine.intersect(theirs) },
+                Bytes(theirs) => Regex::Bytes(mine.intersect(theirs)),
                 // Anything but a set of bytes.
-                _ => Regex::Intersect { self, other }
+                _ => Regex::Intersect(self, other)
             },
             Chars(mine) => match other {
-                Chars(theirs) => Regex::Chars { mine.intersect(theirs) },
+                Chars(theirs) => Regex::Chars(mine.intersect(theirs)),
                 // Anything but a set of characters.
-                _ => Regex::Intersect { self, other }
+                _ => Regex::Intersect(self, other)
             },
             // `self` is no set.
-            _ => Regex::Intersect { self, other }
+            _ => Regex::Intersect(self, other)
         }
     }
 
@@ -167,29 +167,29 @@ impl Regex {
     /// of characters that is every string of whole characters it does not
     /// match; for any other regex, every string of bytes.
     pub fn not(self: Self) -> Self {
-        Regex::Not { self }
+        Regex::Not(self)
     }
 
     /// `self` any number of times.
     pub fn star(self: Self) -> Self {
-        Regex::Star { self }
+        Regex::Star(self)
     }
 
     /// `self` once or more.
     pub fn plus(self: Self) -> Self {
-        Regex::Plus { self }
+        Regex::Plus(self)
     }
 
     /// `self` or the empty string.
     pub fn optional(self: Self) -> Self {
-        Regex::Union { Regex::Epsilon, self }
+        Regex::Union(Regex::Epsilon, self)
     }
 
     /// `self` as a group. It matches what `self` matches, and `to_bytes`
     /// leaves the mark out, so an automaton does not know of it. The groups
     /// of a rule are numbered from 1, in the order they begin in.
     pub fn group(self: Self) -> Self {
-        Regex::Group { self }
+        Regex::Group(self)
     }
 
     /// The same regex with every set of characters replaced by the UTF-8
@@ -205,7 +205,7 @@ fn follow(first: ByteRegex, rest: ByteRegex) -> ByteRegex {
     match rest {
         Epsilon => first,
         // Anything that takes bytes.
-        _ => ByteRegex::Concat { first, rest }
+        _ => ByteRegex::Concat(first, rest)
     }
 }
 
@@ -214,7 +214,7 @@ fn either(one: ByteRegex, others: ByteRegex) -> ByteRegex {
     match others {
         Empty => one,
         // Anything that matches something.
-        _ => ByteRegex::Union { one, others }
+        _ => ByteRegex::Union(one, others)
     }
 }
 
@@ -270,7 +270,7 @@ fn strings(sequences: List<Utf8Sequence>, count: u64, place: u64) -> (ByteRegex,
             let same = sharing(sequences, head, place, count);
             let (tails, rest) = strings(sequences, same, place + 1);
             let (others, after) = strings(rest, count - same, place);
-            let set = ByteRegex::Set { Bits::range(head.start as u64, head.end as u64) };
+            let set = ByteRegex::Set(Bits::range(head.start as u64, head.end as u64));
             (either(follow(set, tails), others), after)
         },
         // None of the `count` is left.
@@ -290,39 +290,39 @@ fn lower(regex: Regex) -> (ByteRegex, bool) {
     match regex {
         Empty => (ByteRegex::Empty, true),
         Epsilon => (ByteRegex::Epsilon, true),
-        Bytes(set) => (ByteRegex::Set { set }, false),
+        Bytes(set) => (ByteRegex::Set(set), false),
         Chars(set) => (encodings(set), true),
         Concat(first, second) => {
             let (a, a_text) = lower(first);
             let (b, b_text) = lower(second);
-            (ByteRegex::Concat { a, b }, a_text && b_text)
+            (ByteRegex::Concat(a, b), a_text && b_text)
         },
         Union(first, second) => {
             let (a, a_text) = lower(first);
             let (b, b_text) = lower(second);
-            (ByteRegex::Union { a, b }, a_text && b_text)
+            (ByteRegex::Union(a, b), a_text && b_text)
         },
         Intersect(first, second) => {
             let (a, a_text) = lower(first);
             let (b, b_text) = lower(second);
-            (ByteRegex::Intersect { a, b }, a_text && b_text)
+            (ByteRegex::Intersect(a, b), a_text && b_text)
         },
         Star(inner) => {
             let (a, text) = lower(inner);
-            (ByteRegex::Star { a }, text)
+            (ByteRegex::Star(a), text)
         },
         Plus(inner) => {
             // Lowered once: both places hold the same regex over bytes.
             let (a, text) = lower(inner);
-            (ByteRegex::Concat { a, ByteRegex::Star { a } }, text)
+            (ByteRegex::Concat(a, ByteRegex::Star(a)), text)
         },
         Not(inner) => {
             let (a, text) = lower(inner);
-            let all = ByteRegex::Not { a };
+            let all = ByteRegex::Not(a);
             if text {
                 // Over text, only strings of whole characters.
-                let whole = ByteRegex::Star { encodings(CharSet::full()) };
-                (ByteRegex::Intersect { whole, all }, true)
+                let whole = ByteRegex::Star(encodings(CharSet::full()));
+                (ByteRegex::Intersect(whole, all), true)
             } else {
                 (all, false)
             }

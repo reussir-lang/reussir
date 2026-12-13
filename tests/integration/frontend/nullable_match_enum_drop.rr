@@ -17,20 +17,20 @@ fn head(t : T) -> u64 {
     match t { T::L => 1, T::N(a, l, r) => a }
 }
 
-fn tree(v : u64) -> T { T::N{v, T::N{v + 1, T::L{}, T::L{}}, T::L{}} }
+fn tree(v : u64) -> T { T::N(v, T::N(v + 1, T::L, T::L), T::L) }
 
 // The Null arm releases `x`.
 fn pick(nb : Nullable<B>, x : T) -> T {
     match nb {
         Nullable::NonNull(b) => { x },
-        Nullable::Null => { T::L{} }
+        Nullable::Null => { T::L }
     }
 }
 
 // The NonNull arm releases `x`.
 fn pick_flipped(nb : Nullable<B>, x : T) -> T {
     match nb {
-        Nullable::NonNull(b) => { T::N{b.v, T::L{}, T::L{}} },
+        Nullable::NonNull(b) => { T::N(b.v, T::L, T::L) },
         Nullable::Null => { x }
     }
 }
@@ -44,11 +44,11 @@ fn head_or_zero(nb : Nullable<B>, x : T) -> u64 {
 }
 
 pub fn null_drops(v : u64) -> u64 { head(pick(Nullable::Null, tree(v))) }
-pub fn nonnull_keeps(v : u64) -> u64 { head(pick(Nullable::NonNull{B{v}}, tree(v + 10))) }
+pub fn nonnull_keeps(v : u64) -> u64 { head(pick(Nullable::NonNull(B{v}), tree(v + 10))) }
 pub fn flipped_null(v : u64) -> u64 { head(pick_flipped(Nullable::Null, tree(v))) }
-pub fn flipped_nonnull(v : u64) -> u64 { head(pick_flipped(Nullable::NonNull{B{v}}, tree(v + 10))) }
+pub fn flipped_nonnull(v : u64) -> u64 { head(pick_flipped(Nullable::NonNull(B{v}), tree(v + 10))) }
 pub fn scalar_null(v : u64) -> u64 { head_or_zero(Nullable::Null, tree(v)) }
-pub fn scalar_nonnull(v : u64) -> u64 { head_or_zero(Nullable::NonNull{B{v}}, tree(v + 10)) }
+pub fn scalar_nonnull(v : u64) -> u64 { head_or_zero(Nullable::NonNull(B{v}), tree(v + 10)) }
 
 extern "C" trampoline "null_drops_ffi" = null_drops;
 extern "C" trampoline "nonnull_keeps_ffi" = nonnull_keeps;

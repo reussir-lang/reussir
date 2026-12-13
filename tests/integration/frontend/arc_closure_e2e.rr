@@ -76,7 +76,7 @@ fn choose(flag: bool, k: i64) -> Arc<(i64) -> i64> {
 pub fn test_tree_and_match() -> i64 {
     let f = id(choose(true, 10));
     let g = id(choose(false, 3));
-    let t = Arc<Tree>::Node{Arc<Tree>::Leaf{f}, Arc<Tree>::Leaf{g}};
+    let t = Arc<Tree>::Node(Arc<Tree>::Leaf(f), Arc<Tree>::Leaf(g));
     match t {
         Tree::Node(Tree::Leaf(a), Tree::Leaf(b)) => a(5) + b(5),
         _ => 0

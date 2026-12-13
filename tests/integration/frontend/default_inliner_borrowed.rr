@@ -17,17 +17,17 @@ fn infer_binder(a: Expr, b: Expr) -> Value {
     let i = sort(a);
     if i < 0 { Value::Error } else {
         let j = sort(b);
-        if j < 0 { Value::Error } else { Value::U{if i > j { i } else { j }} }
+        if j < 0 { Value::Error } else { Value::U(if i > j { i } else { j }) }
     }
 }
 fn infer(e: Expr) -> Value {
     match e {
-        Expr::Num(i) => Value::U{i + 1},
+        Expr::Num(i) => Value::U(i + 1),
         Expr::Pi(a, b) => infer_binder(a, b)
     }
 }
 fn run(n: i64) -> i64 {
-    let e = Expr::Pi{Expr::Num{n}, Expr::Num{n + 1}};
+    let e = Expr::Pi(Expr::Num(n), Expr::Num(n + 1));
     sort(e) + sort(e)
 }
 extern "C" trampoline "demo" = run;

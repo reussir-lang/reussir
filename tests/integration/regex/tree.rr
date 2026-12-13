@@ -57,13 +57,13 @@ fn derive(regex: ByteRegex, byte: u64) -> ByteRegex {
         Epsilon => ByteRegex::Empty,
         Set(set) => if set.contains(byte) { ByteRegex::Epsilon } else { ByteRegex::Empty },
         Concat(a, b) => {
-            let after = ByteRegex::Concat { derive(a, byte), b };
-            if nullable(a) { ByteRegex::Union { after, derive(b, byte) } } else { after }
+            let after = ByteRegex::Concat(derive(a, byte), b);
+            if nullable(a) { ByteRegex::Union(after, derive(b, byte)) } else { after }
         },
-        Union(a, b) => ByteRegex::Union { derive(a, byte), derive(b, byte) },
-        Intersect(a, b) => ByteRegex::Intersect { derive(a, byte), derive(b, byte) },
-        Star(a) => ByteRegex::Concat { derive(a, byte), ByteRegex::Star { a } },
-        Not(a) => ByteRegex::Not { derive(a, byte) }
+        Union(a, b) => ByteRegex::Union(derive(a, byte), derive(b, byte)),
+        Intersect(a, b) => ByteRegex::Intersect(derive(a, byte), derive(b, byte)),
+        Star(a) => ByteRegex::Concat(derive(a, byte), ByteRegex::Star(a)),
+        Not(a) => ByteRegex::Not(derive(a, byte))
     }
 }
 
@@ -88,24 +88,24 @@ fn later(point: u32, bits: u32) -> u8 {
 fn encode(character: char) -> List<u8> {
     let point = character as u32;
     match 1 + above(point, 0x7F) + above(point, 0x7FF) + above(point, 0xFFFF) {
-        1 => List::Cons { point as u8, List::Nil },
-        2 => List::Cons { (0xC0 | (point >> 6)) as u8, List::Cons { later(point, 0), List::Nil } },
-        3 => List::Cons {
+        1 => List::Cons(point as u8, List::Nil),
+        2 => List::Cons((0xC0 | (point >> 6)) as u8, List::Cons(later(point, 0), List::Nil)),
+        3 => List::Cons(
             (0xE0 | (point >> 12)) as u8,
-            List::Cons { later(point, 6), List::Cons { later(point, 0), List::Nil } }
-        },
+            List::Cons(later(point, 6), List::Cons(later(point, 0), List::Nil))
+        ),
         // Four bytes: U+10000 and above.
-        _ => List::Cons {
+        _ => List::Cons(
             (0xF0 | (point >> 18)) as u8,
-            List::Cons { later(point, 12), List::Cons { later(point, 6), List::Cons { later(point, 0), List::Nil } } }
-        }
+            List::Cons(later(point, 12), List::Cons(later(point, 6), List::Cons(later(point, 0), List::Nil)))
+        )
     }
 }
 
 fn join(first: List<u8>, second: List<u8>) -> List<u8> {
     match first {
         Nil => second,
-        Cons(byte, rest) => List::Cons { byte, join(rest, second) }
+        Cons(byte, rest) => List::Cons(byte, join(rest, second))
     }
 }
 
@@ -117,23 +117,23 @@ fn text(characters: List<char>) -> List<u8> {
 }
 
 fn chars2(a: char, b: char) -> List<char> {
-    List::Cons { a, List::Cons { b, List::Nil } }
+    List::Cons(a, List::Cons(b, List::Nil))
 }
 
 fn chars3(a: char, b: char, c: char) -> List<char> {
-    List::Cons { a, chars2(b, c) }
+    List::Cons(a, chars2(b, c))
 }
 
 fn bytes1(a: u8) -> List<u8> {
-    List::Cons { a, List::Nil }
+    List::Cons(a, List::Nil)
 }
 
 fn bytes2(a: u8, b: u8) -> List<u8> {
-    List::Cons { a, bytes1(b) }
+    List::Cons(a, bytes1(b))
 }
 
 fn bytes3(a: u8, b: u8, c: u8) -> List<u8> {
-    List::Cons { a, bytes2(b, c) }
+    List::Cons(a, bytes2(b, c))
 }
 
 // ------------------------------ Unit cases ------------------------------
@@ -195,10 +195,10 @@ fn test_characters() -> Outcome {
 fn test_any() -> Outcome {
     let any = Regex::any_char().to_bytes();
     expect(
-        matches(any, text(List::Cons { 'a', List::Nil }))
-            && matches(any, text(List::Cons { 'é', List::Nil }))
-            && matches(any, text(List::Cons { '€', List::Nil }))
-            && matches(any, text(List::Cons { '😀', List::Nil })),
+        matches(any, text(List::Cons('a', List::Nil)))
+            && matches(any, text(List::Cons('é', List::Nil)))
+            && matches(any, text(List::Cons('€', List::Nil)))
+            && matches(any, text(List::Cons('😀', List::Nil))),
         "characters of one to four bytes"
     )
         .and_then(|| expect(!matches(any, bytes1(0x80)), "a later byte alone"))
@@ -211,8 +211,8 @@ fn test_literal() -> Outcome {
     let keyword = Regex::literal(Text::from_str("while")).to_bytes();
     let greek = Regex::literal(Text::from_str("αβ"));
     expect(
-        matches(keyword, text(List::Cons { 'w', List::Cons { 'h', chars3('i', 'l', 'e') } }))
-            && !matches(keyword, text(List::Cons { 'w', chars3('h', 'i', 'l') }))
+        matches(keyword, text(List::Cons('w', List::Cons('h', chars3('i', 'l', 'e')))))
+            && !matches(keyword, text(List::Cons('w', chars3('h', 'i', 'l'))))
             && !matches(keyword, List::Nil),
         "a keyword and nothing shorter"
     )
@@ -239,9 +239,9 @@ fn test_complement() -> Outcome {
     let not_61 = Regex::byte(97).not().to_bytes();
     expect(
         matches(not_a, List::Nil)
-            && matches(not_a, text(List::Cons { 'b', List::Nil }))
+            && matches(not_a, text(List::Cons('b', List::Nil)))
             && matches(not_a, text(chars2('a', 'b')))
-            && matches(not_a, text(List::Cons { 'é', List::Nil })),
+            && matches(not_a, text(List::Cons('é', List::Nil))),
         "strings that are not `a`"
     )
         .and_then(|| expect(!matches(not_a, bytes1(97)), "`a` itself"))
@@ -286,7 +286,7 @@ fn pair_of(characters: List<char>, first: CharSet, second: CharSet) -> bool {
 fn cut(bytes: List<u8>) -> List<u8> {
     match bytes {
         Nil => List::Nil,
-        Cons(byte, rest) => if rest.is_nil() { List::Nil } else { List::Cons { byte, cut(rest) } }
+        Cons(byte, rest) => if rest.is_nil() { List::Nil } else { List::Cons(byte, cut(rest)) }
     }
 }
 

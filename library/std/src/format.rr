@@ -90,14 +90,14 @@ impl Format {
             Empty => other,
             _ => match other {
                 Empty => self,
-                _ => Format::Append { self, other }
+                _ => Format::Append(self, other)
             }
         }
     }
-    pub fn nest(self: Self, amount: u64) -> Self { Format::Nest { amount, self } }
-    pub fn group(self: Self) -> Self { Format::Group { BreakMode::Consistent, self } }
-    pub fn fill(self: Self) -> Self { Format::Group { BreakMode::Fill, self } }
-    pub fn ansi(self: Self, style: Ansi) -> Self { Format::Ansi { style, self } }
+    pub fn nest(self: Self, amount: u64) -> Self { Format::Nest(amount, self) }
+    pub fn group(self: Self) -> Self { Format::Group(BreakMode::Consistent, self) }
+    pub fn fill(self: Self) -> Self { Format::Group(BreakMode::Fill, self) }
+    pub fn ansi(self: Self, style: Ansi) -> Self { Format::Ansi(style, self) }
 
     /// Width counts Unicode scalars, not bytes or terminal cells. Literal LF
     /// breaks lines; tabs and other control characters are preserved.
@@ -140,7 +140,7 @@ pub fn join(separator: Format, items: List<Format>) -> Format {
 }
 
 fn literal(s: str) -> Format {
-    Format::Text { Text::Literal { s } }
+    Format::Text(Text::Literal(s))
 }
 
 pub fn parens(body: Format) -> Format {
@@ -161,9 +161,9 @@ fn comma_join(items: List<Format>) -> Format {
 }
 
 fn closing_break(flat: str, comma: bool) -> Format {
-    Format::Break { BreakSpec {
+    Format::Break(BreakSpec {
         flat: flat, before: if comma { "," } else { "" }, after: "", offset: 0
-    } }
+    })
 }
 
 fn delimited(open: Format, close: str, items: List<Format>, indent: u64,
@@ -200,9 +200,9 @@ fn field_formats(fields: List<Field>) -> List<Format> {
     let (_, reversed) = while [rest = fields, out = List::Nil] (!rest.is_nil()) {
         match rest {
             Nil => (rest, out),
-            Cons(field, tail) => (tail, List::Cons {
-                Format::Text { field.name }.append(literal(": ")).append(field.value), out
-            })
+            Cons(field, tail) => (tail, List::Cons(
+                Format::Text(field.name).append(literal(": ")).append(field.value), out
+            ))
         }
     };
     reversed.reverse()
@@ -217,18 +217,18 @@ fn text_info(text: Text) -> (u64, bool) {
 }
 
 fn fragment_width(s: str) -> u64 {
-    let (width, lines) = text_info(Text::Literal { s });
+    let (width, lines) = text_info(Text::Literal(s));
     if lines { core::intrinsic::panic::panic() } else { width }
 }
 
 struct [value] BreakWidths { flat: u64, before: u64, after: u64 }
 
 fn break_token(spec: BreakSpec) -> Token {
-    Token::Break { spec, BreakWidths {
+    Token::Break(spec, BreakWidths {
         flat: fragment_width(spec.flat),
         before: fragment_width(spec.before),
         after: fragment_width(spec.after)
-    }, 0 }
+    }, 0)
 }
 
 fn plain_break(flat: str) -> BreakSpec {
@@ -255,55 +255,55 @@ fn text_tokens(text: Text, out: List<Token>) -> List<Token> {
         let (scalar, next) = text.decode_char(i).unwrap_or_panic();
         if scalar == '\n' {
             let tokens = if i == start { tokens } else {
-                List::Cons { Token::Text { text, start, i, width }, tokens }
+                List::Cons(Token::Text(text, start, i, width), tokens)
             };
-            (next, next, 0, List::Cons { Token::Hardline, tokens })
+            (next, next, 0, List::Cons(Token::Hardline, tokens))
         } else { (next, start, width + 1, tokens) }
     };
     if start == end { tokens } else {
-        List::Cons { Token::Text { text, start, end, width }, tokens }
+        List::Cons(Token::Text(text, start, end, width), tokens)
     }
 }
 
 fn tokenize(document: Format, indent: u64) -> List<Token> {
-    let (_, result) = while [work = List::Cons { Task::Visit { document }, List::Nil },
+    let (_, result) = while [work = List::Cons(Task::Visit(document), List::Nil),
                             out = List::Nil] (!work.is_nil()) {
         match work {
             Nil => (work, out),
             Cons(task, rest) => match task {
-                Emit(token) => (rest, List::Cons { token, out }),
+                Emit(token) => (rest, List::Cons(token, out)),
                 Visit(doc) => match doc {
                     Empty => (rest, out),
                     Format::Text(text) => (rest, text_tokens(text, out)),
-                    Character(ch) => (rest, List::Cons {
-                        if ch == '\n' { Token::Hardline } else { Token::Character { ch } }, out }),
-                    Hardline => (rest, List::Cons { Token::Hardline, out }),
-                    Line => (rest, List::Cons { break_token(plain_break(" ")), out }),
-                    Softline => (rest, List::Cons { break_token(plain_break("")), out }),
-                    Break(spec) => (rest, List::Cons { break_token(spec), out }),
-                    Append(left, right) => (List::Cons { Task::Visit { left },
-                        List::Cons { Task::Visit { right }, rest } }, out),
-                    Nest(n, body) => (List::Cons { Task::Visit { body },
-                        List::Cons { Task::Emit { Token::Unnest }, rest } },
-                        List::Cons { Token::Nest { n }, out }),
-                    Group(mode, body) => (List::Cons { Task::Visit { body },
-                        List::Cons { Task::Emit { Token::End }, rest } },
-                        List::Cons { Token::Begin { mode, 0 }, out }),
-                    Format::Ansi(style, body) => (List::Cons { Task::Visit { body },
-                        List::Cons { Task::Emit { Token::PopAnsi }, rest } },
-                        List::Cons { Token::PushAnsi { style }, out }),
-                    Tuple(items) => (List::Cons { Task::Visit {
+                    Character(ch) => (rest, List::Cons(
+                        if ch == '\n' { Token::Hardline } else { Token::Character(ch) }, out)),
+                    Hardline => (rest, List::Cons(Token::Hardline, out)),
+                    Line => (rest, List::Cons(break_token(plain_break(" ")), out)),
+                    Softline => (rest, List::Cons(break_token(plain_break("")), out)),
+                    Break(spec) => (rest, List::Cons(break_token(spec), out)),
+                    Append(left, right) => (List::Cons(Task::Visit(left),
+                        List::Cons(Task::Visit(right), rest)), out),
+                    Nest(n, body) => (List::Cons(Task::Visit(body),
+                        List::Cons(Task::Emit(Token::Unnest), rest)),
+                        List::Cons(Token::Nest(n), out)),
+                    Group(mode, body) => (List::Cons(Task::Visit(body),
+                        List::Cons(Task::Emit(Token::End), rest)),
+                        List::Cons(Token::Begin(mode, 0), out)),
+                    Format::Ansi(style, body) => (List::Cons(Task::Visit(body),
+                        List::Cons(Task::Emit(Token::PopAnsi), rest)),
+                        List::Cons(Token::PushAnsi(style), out)),
+                    Tuple(items) => (List::Cons(Task::Visit(
                         delimited(literal("("), ")", items, indent, false, true)
-                    }, rest }, out),
+                    ), rest), out),
                     Struct(name, fields) => {
                         let items = match fields {
                             Named(fs) => field_formats(fs),
                             Positional(fs) => fs
                         };
-                        (List::Cons { Task::Visit {
-                            delimited(Format::Text { name }.append(literal(" {")),
+                        (List::Cons(Task::Visit(
+                            delimited(Format::Text(name).append(literal(" {")),
                                       "}", items, indent, true, false)
-                        }, rest }, out)
+                        ), rest), out)
                     }
                 }
             }
@@ -325,23 +325,23 @@ fn measure(reversed: List<Token>, cap: u64) -> List<Token> {
         match rest {
             Nil => (rest, total, segment, stack, out),
             Cons(token, tail) => match token {
-                End => (tail, 0, 0, List::Cons { Measure { total: total, segment: segment }, stack },
-                        List::Cons { token, out }),
+                End => (tail, 0, 0, List::Cons(Measure { total: total, segment: segment }, stack),
+                        List::Cons(token, out)),
                 Begin(mode, _) => match stack {
                     Nil => core::intrinsic::panic::panic(),
                     Cons(parent, parents) => (tail, capped_add(parent.total, total, cap),
                         capped_add(parent.segment, total, cap), parents,
-                        List::Cons { Token::Begin { mode, total }, out })
+                        List::Cons(Token::Begin(mode, total), out))
                 },
                 Break(spec, widths, _) => (tail, capped_add(total, widths.flat, cap),
                     widths.before, stack,
-                    List::Cons { Token::Break { spec, widths, capped_add(widths.flat, segment, cap) }, out }),
-                Hardline => (tail, cap, cap, stack, List::Cons { token, out }),
+                    List::Cons(Token::Break(spec, widths, capped_add(widths.flat, segment, cap)), out)),
+                Hardline => (tail, cap, cap, stack, List::Cons(token, out)),
                 Token::Text(_, _, _, n) => (tail, capped_add(total, n, cap), capped_add(segment, n, cap), stack,
-                               List::Cons { token, out }),
+                               List::Cons(token, out)),
                 Character(_) => (tail, capped_add(total, 1, cap), capped_add(segment, 1, cap), stack,
-                                  List::Cons { token, out }),
-                _ => (tail, total, segment, stack, List::Cons { token, out })
+                                  List::Cons(token, out)),
+                _ => (tail, total, segment, stack, List::Cons(token, out))
             }
         }
     };
@@ -371,7 +371,7 @@ impl RenderedText {
                 Nil => (rest, out, style, stack),
                 Cons(chunk, tail) => match chunk {
                     PushAnsi(change) => if ansi {
-                        (tail, out.push_str(change.escape()), style.apply(change), List::Cons { style, stack })
+                        (tail, out.push_str(change.escape()), style.apply(change), List::Cons(style, stack))
                     } else { (tail, out, style, stack) },
                     PopAnsi => if ansi {
                         match stack {
@@ -443,10 +443,10 @@ impl AnsiState {
         let out = if self.reverse { out.push_str(Ansi::Reverse.escape()) } else { out };
         let out = if self.strikethrough { out.push_str(Ansi::Strikethrough.escape()) } else { out };
         let out = match self.foreground {
-            Default => out, _ => out.push_str(Ansi::Foreground { self.foreground }.escape())
+            Default => out, _ => out.push_str(Ansi::Foreground(self.foreground).escape())
         };
         match self.background {
-            Default => out, _ => out.push_str(Ansi::Background { self.background }.escape())
+            Default => out, _ => out.push_str(Ansi::Background(self.background).escape())
         }
     }
 }
@@ -473,15 +473,15 @@ fn add_indent(a: u64, b: u64) -> u64 {
 impl Printer {
     fn control(self: Self, chunk: Chunk) -> Self {
         Printer { out: self.out, column: self.column, indent: self.indent,
-            pending: List::Cons { chunk, self.pending }, width: self.width }
+            pending: List::Cons(chunk, self.pending), width: self.width }
     }
     // Delay controls with layout spaces to preserve their order. At line ends,
     // discard spaces while retaining controls that close or restore ANSI scopes.
     fn flush_pending(self: Self, spaces: bool) -> List<Chunk> {
         self.pending.reverse().fold_left(self.out, |out: List<Chunk>, chunk: Chunk|
             match chunk {
-                Spaces(_) => if spaces { List::Cons { chunk, out } } else { out },
-                _ => List::Cons { chunk, out }
+                Spaces(_) => if spaces { List::Cons(chunk, out) } else { out },
+                _ => List::Cons(chunk, out)
             })
     }
     fn text(self: Self, text: Text, width: u64) -> Self {
@@ -489,13 +489,13 @@ impl Printer {
     }
     fn text_range(self: Self, text: Text, start: u64, end: u64, width: u64) -> Self {
         if start == end { self } else {
-            Printer { out: List::Cons { Chunk::Text { text, start, end }, self.flush_pending(true) },
+            Printer { out: List::Cons(Chunk::Text(text, start, end), self.flush_pending(true)),
                 column: capped_add(self.column, width, self.width + 1),
                 indent: self.indent, pending: List::Nil, width: self.width }
         }
     }
     fn scalar(self: Self, ch: char) -> Self {
-        Printer { out: List::Cons { Chunk::Character { ch }, self.flush_pending(true) },
+        Printer { out: List::Cons(Chunk::Character(ch), self.flush_pending(true)),
             column: capped_add(self.column, 1, self.width + 1),
             indent: self.indent, pending: List::Nil, width: self.width }
     }
@@ -504,9 +504,9 @@ impl Printer {
             let magnitude = ((0 as u64) - (offset as u64));
             if magnitude >= self.indent { 0 } else { self.indent - magnitude }
         } else { add_indent(self.indent, offset as u64) };
-        Printer { out: List::Cons { Chunk::Newline, self.flush_pending(false) },
+        Printer { out: List::Cons(Chunk::Newline, self.flush_pending(false)),
             column: indent, indent: self.indent,
-            pending: if indent == 0 { List::Nil } else { List::Cons { Chunk::Spaces { indent }, List::Nil } },
+            pending: if indent == 0 { List::Nil } else { List::Cons(Chunk::Spaces(indent), List::Nil) },
             width: self.width }
     }
     fn with_indent(self: Self, indent: u64) -> Self {
@@ -521,9 +521,9 @@ impl Printer {
         if spaces {
             Printer { out: self.out, column: capped_add(self.column, n, self.width + 1),
                 indent: self.indent,
-                pending: if n == 0 { self.pending } else { List::Cons { Chunk::Spaces { n }, self.pending } },
+                pending: if n == 0 { self.pending } else { List::Cons(Chunk::Spaces(n), self.pending) },
                 width: self.width }
-        } else { self.text(Text::Literal { text }, width) }
+        } else { self.text(Text::Literal(text), width) }
     }
     fn fits(self: Self, n: u64) -> bool {
         self.column <= self.width && n <= self.width - self.column
@@ -534,7 +534,7 @@ fn print_tokens(tokens: List<Token>, width: u64) -> RenderedText {
     let initial = Printer { out: List::Nil, column: 0, indent: 0, pending: List::Nil, width: width };
     // The root frame fills, so top-level breaks outside any group pack lines.
     let (_, printer, _, _) = while [rest = tokens, p = initial,
-        groups = List::Cons { PrintFrame { flat: false, mode: BreakMode::Fill }, List::Nil },
+        groups = List::Cons(PrintFrame { flat: false, mode: BreakMode::Fill }, List::Nil),
         indents = List::Nil] (!rest.is_nil()) {
         match rest {
             Nil => (rest, p, groups, indents),
@@ -542,17 +542,17 @@ fn print_tokens(tokens: List<Token>, width: u64) -> RenderedText {
                 Token::Text(text, start, end, n) => (tail, p.text_range(text, start, end, n), groups, indents),
                 Character(ch) => (tail, p.scalar(ch), groups, indents),
                 Hardline => (tail, p.newline(0), groups, indents),
-                PushAnsi(style) => (tail, p.control(Chunk::PushAnsi { style }), groups, indents),
+                PushAnsi(style) => (tail, p.control(Chunk::PushAnsi(style)), groups, indents),
                 PopAnsi => (tail, p.control(Chunk::PopAnsi), groups, indents),
                 Nest(n) => (tail, p.with_indent(add_indent(p.indent, n)), groups,
-                            List::Cons { p.indent, indents }),
+                            List::Cons(p.indent, indents)),
                 Unnest => match indents {
                     Nil => core::intrinsic::panic::panic(),
                     Cons(n, ns) => (tail, p.with_indent(n), groups, ns)
                 },
                 Begin(mode, n) => {
                     let parent = groups.head().unwrap_or_panic();
-                    (tail, p, List::Cons { PrintFrame { flat: parent.flat || p.fits(n), mode: mode }, groups }, indents)
+                    (tail, p, List::Cons(PrintFrame { flat: parent.flat || p.fits(n), mode: mode }, groups), indents)
                 },
                 End => (tail, p, groups.tail(), indents),
                 Break(spec, widths, n) => {
@@ -562,9 +562,9 @@ fn print_tokens(tokens: List<Token>, width: u64) -> RenderedText {
                         Fill => p.fits(n)
                     };
                     let next = if flat { p.flat_break(spec.flat, widths.flat) } else {
-                        p.text(Text::Literal { spec.before }, widths.before)
+                        p.text(Text::Literal(spec.before), widths.before)
                             .newline(spec.offset)
-                            .text(Text::Literal { spec.after }, widths.after)
+                            .text(Text::Literal(spec.after), widths.after)
                     };
                     (tail, next, groups, indents)
                 }
@@ -576,8 +576,8 @@ fn print_tokens(tokens: List<Token>, width: u64) -> RenderedText {
 
 // Decodes the status from `reussir_rt::print`; keep the codes in sync.
 fn print_result(code: i32) -> Result<PrintSuccess, PrintError> {
-    if code == 0 { Result::Ok { PrintSuccess::Complete } } else {
-        Result::Err { PrintError {
+    if code == 0 { Result::Ok(PrintSuccess::Complete) } else {
+        Result::Err(PrintError {
             operation: if code >= 256 { PrintOperation::Flush } else { PrintOperation::Write },
             kind: match code % 256 {
                 1 => PrintErrorKind::BrokenPipe,
@@ -585,7 +585,7 @@ fn print_result(code: i32) -> Result<PrintSuccess, PrintError> {
                 3 => PrintErrorKind::WriteZero,
                 _ => PrintErrorKind::Other
             }
-        } }
+        })
     }
 }
 
@@ -599,10 +599,10 @@ fn write_stderr(text: RawString) -> i32 [{
 }];
 
 impl Display for Format { fn fmt(self: Self) -> Format { self } }
-impl Display for Text { fn fmt(self: Self) -> Format { Format::Text { self } } }
+impl Display for Text { fn fmt(self: Self) -> Format { Format::Text(self) } }
 impl Display for str { fn fmt(self: Self) -> Format { literal(self) } }
-impl Display for String { fn fmt(self: Self) -> Format { Format::Text { Text::Owned { self } } } }
-impl Display for char { fn fmt(self: Self) -> Format { Format::Character { self } } }
+impl Display for String { fn fmt(self: Self) -> Format { Format::Text(Text::Owned(self)) } }
+impl Display for char { fn fmt(self: Self) -> Format { Format::Character(self) } }
 impl Display for bool {
     fn fmt(self: Self) -> Format { literal(if self { "true" } else { "false" }) }
 }
@@ -610,10 +610,10 @@ impl Display for bool {
 fn unsigned_decimal(value: u64) -> Format {
     if value == 0 { literal("0") } else {
         let (_, out) = while [n = value, out = Format::Empty] (n != 0) {
-            (n / 10, Format::Character { match n % 10 {
+            (n / 10, Format::Character(match n % 10 {
                 0 => '0', 1 => '1', 2 => '2', 3 => '3', 4 => '4',
                 5 => '5', 6 => '6', 7 => '7', 8 => '8', _ => '9'
-            } }.append(out))
+            }).append(out))
         };
         out
     }
@@ -637,7 +637,7 @@ impl<T: Display> Display for List<T> {
         let (_, reversed) = while [rest = self, out = List::Nil] (!rest.is_nil()) {
             match rest {
                 Nil => (rest, out),
-                Cons(value, tail) => (tail, List::Cons { value.fmt(), out })
+                Cons(value, tail) => (tail, List::Cons(value.fmt(), out))
             }
         };
         brackets(comma_join(reversed.reverse())).fill()
@@ -647,15 +647,15 @@ impl<T: Display> Display for Option<T> {
     fn fmt(self: Self) -> Format {
         match self {
             None => literal("None"),
-            Some(value) => call(literal("Some"), List::Cons { value.fmt(), List::Nil }, 4)
+            Some(value) => call(literal("Some"), List::Cons(value.fmt(), List::Nil), 4)
         }
     }
 }
 impl<T: Display, E: Display> Display for Result<T, E> {
     fn fmt(self: Self) -> Format {
         match self {
-            Ok(value) => call(literal("Ok"), List::Cons { value.fmt(), List::Nil }, 4),
-            Err(error) => call(literal("Err"), List::Cons { error.fmt(), List::Nil }, 4)
+            Ok(value) => call(literal("Ok"), List::Cons(value.fmt(), List::Nil), 4),
+            Err(error) => call(literal("Err"), List::Cons(error.fmt(), List::Nil), 4)
         }
     }
 }

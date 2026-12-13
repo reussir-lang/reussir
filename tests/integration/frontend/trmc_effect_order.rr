@@ -13,7 +13,7 @@ fn store_after(n: i64, c: Cell<i64>) -> List {
     if n == 0 { List::Nil } else {
         let rest = store_after(n - 1, c);
         cell::set(c, n);
-        List::Cons { n, rest }
+        List::Cons(n, rest)
     }
 }
 fn last_store(n: i64) -> i64 {
@@ -27,7 +27,7 @@ extern "C" trampoline "last_store" = last_store;
 fn read_after(n: i64, c: Cell<i64>) -> List {
     if n == 0 { cell::set(c, 7); List::Nil } else {
         let rest = read_after(n - 1, c);
-        List::Cons { cell::get(c), rest }
+        List::Cons(cell::get(c), rest)
     }
 }
 fn sum(l: List) -> i64 {

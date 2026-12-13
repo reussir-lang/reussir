@@ -11,7 +11,7 @@ fn foo(x : Foo, flag: bool) -> Foo {
         _ if flag => x,
         Foo::Qux(Foo::Qux(_, _), z) => z,
         Foo::Bar(y) => foo(y, flag),
-        Foo::Baz => Foo::Baz{}
+        Foo::Baz => Foo::Baz
     }
 }
 

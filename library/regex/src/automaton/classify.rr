@@ -12,7 +12,7 @@ import regex::automaton::explore::Explored;
 // `into` with `from` among the sources of `target`.
 fn entered(into: [List<u32>; ?], target: i64, from: u32) -> [List<u32>; ?] {
     let known = array::get(into, target);
-    array::set(into, target, List::Cons { from, known })
+    array::set(into, target, List::Cons(from, known))
 }
 
 // `into` with the state of every transition of `next` from its cell `at` on
@@ -44,7 +44,7 @@ fn mark(live: [bool; ?], into: [List<u32>; ?], pending: List<u32>) -> [bool; ?] 
         Cons(state, rest) => {
             let at = state as i64;
             if array::get(live, at) { mark(live, into, rest) } else {
-                let more = array::get(into, at).fold_left(rest, |rest: List<u32>, from: u32| List::Cons { from, rest });
+                let more = array::get(into, at).fold_left(rest, |rest: List<u32>, from: u32| List::Cons(from, rest));
                 mark(array::set(live, at, true), into, more)
             }
         }
@@ -94,7 +94,7 @@ fn live_states(found: Explored, next: [u32; ?]) -> [bool; ?] {
     let (_, accepting) = while [state = 0, accepting = List::Nil] (state < states) {
         let accepts = found.winners.get_or(state, Option::None).is_some();
         let accepting = if accepts {
-            List::Cons { state as u32, accepting }
+            List::Cons(state as u32, accepting)
         } else {
             accepting
         };

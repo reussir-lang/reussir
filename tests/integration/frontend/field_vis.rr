@@ -18,7 +18,7 @@ pub struct [value] Named {
     y: i64,
 }
 
-pub struct Tuple(pub i64, i64)
+pub struct Tuple(pub i64, i64);
 
 pub struct [regional] Link {
     pub next: [field] Link,
@@ -34,5 +34,5 @@ fn use_tuple(t: Tuple) -> i64 {
 }
 
 fn main() -> i64 {
-    use_named(Named { x: 1, y: 2 }) + use_tuple(Tuple { 3, 4 })
+    use_named(Named { x: 1, y: 2 }) + use_tuple(Tuple(3, 4))
 }

@@ -107,13 +107,13 @@ fn observe_ping(p: Ping) -> i64 {
 }
 
 fn run(n: i64) -> i64 {
-    let a = inspect_shape(Shape::Rect{n, n + 1});
-    let b = inspect_shape(Shape::Circle{n * 2});
+    let a = inspect_shape(Shape::Rect(n, n + 1));
+    let b = inspect_shape(Shape::Circle(n * 2));
     let c = inspect_shape(Shape::Dot);
-    let d = inspect_list(List::Cons{n, List::Cons{n + 1, List::Nil}});
+    let d = inspect_list(List::Cons(n, List::Cons(n + 1, List::Nil)));
     let e = inspect_snapshot(Snapshot{
         origin: Point{x: n, y: n + 1},
-        shape: Shape::Circle{n + 2},
+        shape: Shape::Circle(n + 2),
         flag: true
     });
     let f = inspect_packed(Packed{small: 33, big: n * 100, tiny: true});
@@ -122,11 +122,11 @@ fn run(n: i64) -> i64 {
         observe_cell(cell)
     };
     let h = regional {
-        let r : [flex] RTag = RTag::Pair{n, n + 1};
+        let r : [flex] RTag = RTag::Pair(n, n + 1);
         observe_rtag(r)
     };
-    let i = observe_fixed(Fixed::Two{n, n + 1, n + 2});
-    let j = observe_ping(Ping::Next{Pong::Wrap{n * 3, Ping::Stop}});
+    let i = observe_fixed(Fixed::Two(n, n + 1, n + 2));
+    let j = observe_ping(Ping::Next(Pong::Wrap(n * 3, Ping::Stop)));
     a + b + c + d + e + f + g + h + i + j
 }
 

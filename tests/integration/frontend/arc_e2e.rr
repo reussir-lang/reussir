@@ -34,7 +34,7 @@ extern "C" trampoline "test_share_ffi" = test_share;
 // An arc'd enum: the variant constructor is the inner enum's own, matching
 // peels the coloring, and drop releases the tagged payload atomically.
 pub fn test_enum() -> i64 {
-    let l = Arc<Opt<i64>>::Some{42};
+    let l = Arc<Opt<i64>>::Some(42);
     match l {
         Opt::Some(x) => x,
         Opt::None => 0
@@ -44,7 +44,7 @@ extern "C" trampoline "test_enum_ffi" = test_enum;
 
 // An arc is pointer-like, so it sits behind a nullable unchanged.
 pub fn test_nullable() -> i64 {
-    let n = Nullable::NonNull{Arc<Data> { value: 11 }};
+    let n = Nullable::NonNull(Arc<Data> { value: 11 });
     match n {
         Nullable::NonNull(a) => a.value,
         Nullable::Null => 0
@@ -69,7 +69,7 @@ fn sum(l: Arc<List<i64>>) -> i64 {
 }
 
 pub fn test_recursive() -> i64 {
-    let l = Arc<List<i64>>::Cons{7, Arc<List<i64>>::Cons{35, Arc<List<i64>>::Nil}};
+    let l = Arc<List<i64>>::Cons(7, Arc<List<i64>>::Cons(35, Arc<List<i64>>::Nil));
     sum(l)
 }
 extern "C" trampoline "test_recursive_ffi" = test_recursive;
@@ -91,10 +91,10 @@ fn tree_sum(t: Arc<Tree>) -> i64 {
 }
 
 pub fn test_tree() -> i64 {
-    let l = Arc<Tree>::Node{Arc<Data> { value: 30 }, Arc<Tree>::Leaf, Arc<Tree>::Leaf};
+    let l = Arc<Tree>::Node(Arc<Data> { value: 30 }, Arc<Tree>::Leaf, Arc<Tree>::Leaf);
     let shared_header = Arc<Data> { value: 5 };
-    let r = Arc<Tree>::Node{shared_header, Arc<Tree>::Leaf, Arc<Tree>::Leaf};
-    let root = Arc<Tree>::Node{Arc<Data> { value: 7 }, l, r};
+    let r = Arc<Tree>::Node(shared_header, Arc<Tree>::Leaf, Arc<Tree>::Leaf);
+    let root = Arc<Tree>::Node(Arc<Data> { value: 7 }, l, r);
     tree_sum(root)
 }
 extern "C" trampoline "test_tree_ffi" = test_tree;

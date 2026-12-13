@@ -81,9 +81,9 @@ impl<R> Action<R> {
     // The text is asked for only by the form that reads it.
     fn run(self: Self, matches: Matches, found: Match) -> Emit<R> {
         match self {
-            Constant(value) => Emit::Value { value },
+            Constant(value) => Emit::Value(value),
             Skip => Emit::Skipped,
-            InvokeOnView(make) => Emit::Value { make(Lexeme { input: matches.input(), found }.view()) },
+            InvokeOnView(make) => Emit::Value(make(Lexeme { input: matches.input(), found }.view())),
             InvokeOnLexeme(decide) => decide(Lexeme { input: matches.input(), found })
         }
     }
@@ -154,8 +154,8 @@ impl<R> Lexer<R> {
     /// up when it has found more than `limit` of them.
     pub fn build(rules: List<Rule<R>>, limit: u64) -> Result<Lexer<R>, TooManyStates> {
         match Automaton::build(regexes(rules), limit) {
-            Ok(automaton) => Result::Ok { Lexer { automaton, actions: actions(rules) } },
-            Err(error) => Result::Err { error }
+            Ok(automaton) => Result::Ok(Lexer { automaton, actions: actions(rules) }),
+            Err(error) => Result::Err(error)
         }
     }
 
@@ -202,7 +202,7 @@ impl<R> Tokens<R> {
                 // The rule of a match is one of the lexer's, each of which
                 // has an action.
                 Matched(found) => match array::get(actions, found.rule as i64).run(rest, found) {
-                    Value(value) => (rest, Lexed::Token { value, found }, false),
+                    Value(value) => (rest, Lexed::Token(value, found), false),
                     Skipped => (rest, lexed, true)
                 },
                 Nothing if rest.at() < rest.input().len() => (rest, Lexed::Stuck, false),

@@ -14,9 +14,9 @@
 // RUN: %not %rrc %s --package-name bigint --extern core=%t.core.rri --emit executable --polyffi-libdir %t.empty --target-triple aarch64-unknown-linux-gnu -o %t.cross 2>&1 | %FileCheck %s --check-prefix=CROSS
 // CROSS: `Nat` and `Int` need the rcgmp integer runtime, which is not available for `aarch64-unknown-linux-gnu`
 
-fn succ(n : Nat) -> Nat { Nat::Succ{n} }
-fn neg_succ(n : Nat) -> Int { Int::NegSucc{n} }
-fn of_nat(n : Nat) -> Int { Int::OfNat{n} }
+fn succ(n : Nat) -> Nat { Nat::Succ(n) }
+fn neg_succ(n : Nat) -> Int { Int::NegSucc(n) }
+fn of_nat(n : Nat) -> Int { Int::OfNat(n) }
 fn max(a : Nat, b : Nat) -> Nat { if a < b { b } else { a } }
 
 pub fn main() -> i64 {

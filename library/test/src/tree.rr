@@ -48,7 +48,7 @@ impl Case {
             spec: ValueSpec::Unit,
             run: |unused_cursor: ByteCursor| match body() {
                 Pass => CaseResult::Pass,
-                Fail(msg) => CaseResult::Fail { Format::Empty, msg }
+                Fail(msg) => CaseResult::Fail(Format::Empty, msg)
             }
         }
     }
@@ -68,7 +68,7 @@ impl Case {
                             None => CaseResult::MalformedInput,
                             Some(original_and_rest) => {
                                 let (original, _) = original_and_rest;
-                                CaseResult::Fail { domain.format(original), msg }
+                                CaseResult::Fail(domain.format(original), msg)
                             }
                         }
                     }
@@ -175,16 +175,16 @@ impl TestTree {
 
     /// Appends an already constructed [`Case`] named `name`.
     pub fn with_test(self: Self, name: str, test: Case) -> Self {
-        self.with_entry(Entry::Case { Text::from_str(name), test })
+        self.with_entry(Entry::Case(Text::from_str(name), test))
     }
 
     /// Appends `group` as a subgroup.
     pub fn with_group(self: Self, group: Self) -> Self {
-        self.with_entry(Entry::Group { group })
+        self.with_entry(Entry::Group(group))
     }
 
     fn with_entry(self: Self, entry: Entry) -> Self {
-        TestTree { name: self.name, entries: List::Cons { entry, self.entries } }
+        TestTree { name: self.name, entries: List::Cons(entry, self.entries) }
     }
 
     /// The name of this group.
@@ -198,7 +198,7 @@ impl TestTree {
             name: self.name,
             entries: self.entries.reverse().fold_left(
                 List::Nil,
-                |acc: List<Entry>, entry: Entry| List::Cons { entry.map(f), acc }
+                |acc: List<Entry>, entry: Entry| List::Cons(entry.map(f), acc)
             )
         }
     }
@@ -216,7 +216,7 @@ impl TestTree {
         acc: U,
         f: (U, List<Text>, Case) -> U
     ) -> U {
-        let prefix = List::Cons { self.name, prefix };
+        let prefix = List::Cons(self.name, prefix);
         self.entries.reverse().fold_left(
             acc,
             |acc: U, entry: Entry| entry.fold_impl(prefix, acc, f)
@@ -250,13 +250,13 @@ impl TestTree {
     }
 
     fn filter_impl(self: Self, prefix: List<Text>, keep: (List<Text>, Case) -> bool) -> Self {
-        let prefix = List::Cons { self.name, prefix };
+        let prefix = List::Cons(self.name, prefix);
         TestTree {
             name: self.name,
             entries: self.entries.reverse().fold_left(
                 List::Nil,
                 |acc: List<Entry>, entry: Entry| match entry.filter_impl(prefix, keep) {
-                    Some(kept) => List::Cons { kept, acc },
+                    Some(kept) => List::Cons(kept, acc),
                     None => acc
                 }
             )
@@ -280,7 +280,7 @@ impl TestTree {
         let reversed = self.fold(
             List::Nil,
             |acc: List<CaseSpec>, path: List<Text>, test: Case| {
-                List::Cons { CaseSpec { path: path, input: test.spec() }, acc }
+                List::Cons(CaseSpec { path: path, input: test.spec() }, acc)
             }
         );
         SuiteSpec { cases: reversed.reverse() }
@@ -293,7 +293,7 @@ impl TestTree {
             |state: (Vec<PreparedCase>, List<CaseSpec>), path: List<Text>, test: Case| {
                 let (cases, specs) = state;
                 (cases.push(PreparedCase { path: path, test: test }),
-                    List::Cons { CaseSpec { path: path, input: test.spec() }, specs })
+                    List::Cons(CaseSpec { path: path, input: test.spec() }, specs))
             }
         );
         PreparedSuite { cases: cases, spec: SuiteSpec { cases: specs.reverse() } }
@@ -342,8 +342,8 @@ impl PreparedSuite {
 impl Entry {
     fn map(self: Self, f: Case -> Case) -> Entry {
         match self {
-            Case(name, body) => Entry::Case { name, f(body) },
-            Group(group) => Entry::Group { group.map(f) }
+            Case(name, body) => Entry::Case(name, f(body)),
+            Group(group) => Entry::Group(group.map(f))
         }
     }
 
@@ -354,7 +354,7 @@ impl Entry {
         f: (U, List<Text>, Case) -> U
     ) -> U {
         match self {
-            Case(name, body) => f(acc, List::Cons { name, prefix }.reverse(), body),
+            Case(name, body) => f(acc, List::Cons(name, prefix).reverse(), body),
             Group(group) => group.fold_impl(prefix, acc, f)
         }
     }
@@ -376,14 +376,14 @@ impl Entry {
         keep: (List<Text>, Case) -> bool
     ) -> Option<Self> {
         match self {
-            Case(name, body) if keep(List::Cons { name, prefix }.reverse(), body) =>
-                Option::Some { Entry::Case { name, body } },
+            Case(name, body) if keep(List::Cons(name, prefix).reverse(), body) =>
+                Option::Some(Entry::Case(name, body)),
             Group(group) => {
                 let kept = group.filter_impl(prefix, keep);
                 if kept.is_empty() {
                     Option::None
                 } else {
-                    Option::Some { Entry::Group { kept } }
+                    Option::Some(Entry::Group(kept))
                 }
             },
             _ => Option::None
@@ -393,7 +393,7 @@ impl Entry {
     fn find(self: Self, path: List<Text>) -> Option<Case> {
         match self {
             Case(name, body) => match path {
-                Cons(head, rest) if rest.is_nil() && name == head => Option::Some { body },
+                Cons(head, rest) if rest.is_nil() && name == head => Option::Some(body),
                 _ => Option::None
             },
             Group(group) => group.find(path)
@@ -405,7 +405,7 @@ fn find_entries(entries: List<Entry>, path: List<Text>) -> Option<Case> {
     match entries {
         Nil => Option::None,
         Cons(entry, rest) => match entry.find(path) {
-            Some(body) => Option::Some { body },
+            Some(body) => Option::Some(body),
             None => find_entries(rest, path)
         }
     }

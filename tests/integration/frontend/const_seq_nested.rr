@@ -26,7 +26,7 @@ pub fn tiles() -> ConstSeq<ConstSeq<i64>> { [[8, 128], [], [2, 1]] }
 
 // HIR-DAG: ConstSeq[#Layout#0(), #Layout#1(#Tile{ConstSeq[8, 128] : ConstSeq<i64>, true})] : ConstSeq<#Layout>
 pub fn layouts() -> ConstSeq<Layout> {
-    [Layout::Auto, Layout::Tiled { Tile { dims: [8, 128], major: true } }]
+    [Layout::Auto, Layout::Tiled(Tile { dims: [8, 128], major: true })]
 }
 
 // HIR-DAG: ConstSeq[#Tree{ConstSeq[#Tree{ConstSeq[] : ConstSeq<#Tree>, 2}] : ConstSeq<#Tree>, 1}] : ConstSeq<#Tree>

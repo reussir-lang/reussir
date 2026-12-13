@@ -166,7 +166,7 @@ fn is_leaf<T>(t : Tree<T>) -> bool {
 }
 
 fn mk<T>(p : bool, l : Tree<T>, k : T, r : Tree<T>) -> Tree<T> {
-    if p { Tree::Odd { l, k, r } } else { Tree::Even { l, k, r } }
+    if p { Tree::Odd(l, k, r) } else { Tree::Even(l, k, r) }
 }
 
 // A common view of both non-empty node cases. It exposes the rank parity and
@@ -179,8 +179,8 @@ enum [value] View<T> {
 fn view<T>(t : Tree<T>) -> View<T> {
     match t {
         Tree::Leaf => View::Leaf,
-        Tree::Even(l, k, r) => View::Node { false, l, k, r },
-        Tree::Odd(l, k, r) => View::Node { true, l, k, r }
+        Tree::Even(l, k, r) => View::Node(false, l, k, r),
+        Tree::Odd(l, k, r) => View::Node(true, l, k, r)
     }
 }
 
@@ -578,7 +578,7 @@ fn lookup<T : Ord>(t : Tree<T>, x : T) -> Option<T> {
         View::Node(_, l, k, rt) => match x.cmp(k) {
             Ordering::Less => lookup(l, x),
             Ordering::Greater => lookup(rt, x),
-            Ordering::Equal => Option::Some { k }
+            Ordering::Equal => Option::Some(k)
         }
     }
 }
@@ -597,11 +597,11 @@ fn floor_tree<T : Ord>(t : Tree<T>, x : T, inclusive : bool) -> Option<T> {
                 let below = floor_tree(rt, x, inclusive);
                 match below {
                     Option::Some(_) => below,
-                    Option::None => Option::Some { k }
+                    Option::None => Option::Some(k)
                 }
             },
             Ordering::Equal =>
-                if inclusive { Option::Some { k } } else { floor_tree(l, x, inclusive) }
+                if inclusive { Option::Some(k) } else { floor_tree(l, x, inclusive) }
         }
     }
 }
@@ -615,11 +615,11 @@ fn ceil_tree<T : Ord>(t : Tree<T>, x : T, inclusive : bool) -> Option<T> {
                 let below = ceil_tree(l, x, inclusive);
                 match below {
                     Option::Some(_) => below,
-                    Option::None => Option::Some { k }
+                    Option::None => Option::Some(k)
                 }
             },
             Ordering::Equal =>
-                if inclusive { Option::Some { k } } else { ceil_tree(rt, x, inclusive) }
+                if inclusive { Option::Some(k) } else { ceil_tree(rt, x, inclusive) }
         }
     }
 }
@@ -646,7 +646,7 @@ fn range_acc<T : Ord>(
                         l,
                         low,
                         high,
-                        List::Cons { k, range_acc(rt, low, high, acc) }
+                        List::Cons(k, range_acc(rt, low, high, acc))
                     )
                 }
             }
@@ -658,7 +658,7 @@ fn min_tree<T>(t : Tree<T>) -> Option<T> {
     match view(t) {
         View::Leaf => Option::None,
         View::Node(_, l, k, _) =>
-            if is_leaf(l) { Option::Some { k } } else { min_tree(l) }
+            if is_leaf(l) { Option::Some(k) } else { min_tree(l) }
     }
 }
 
@@ -666,7 +666,7 @@ fn max_tree<T>(t : Tree<T>) -> Option<T> {
     match view(t) {
         View::Leaf => Option::None,
         View::Node(_, _, k, rt) =>
-            if is_leaf(rt) { Option::Some { k } } else { max_tree(rt) }
+            if is_leaf(rt) { Option::Some(k) } else { max_tree(rt) }
     }
 }
 
@@ -674,7 +674,7 @@ fn to_list_acc<T>(t : Tree<T>, acc : List<T>) -> List<T> {
     match view(t) {
         View::Leaf => acc,
         View::Node(_, l, k, rt) =>
-            to_list_acc(l, List::Cons { k, to_list_acc(rt, acc) })
+            to_list_acc(l, List::Cons(k, to_list_acc(rt, acc)))
     }
 }
 
@@ -701,7 +701,7 @@ fn to_list_desc_acc<T>(t : Tree<T>, acc : List<T>) -> List<T> {
     match view(t) {
         View::Leaf => acc,
         View::Node(_, l, k, rt) =>
-            to_list_desc_acc(rt, List::Cons { k, to_list_desc_acc(l, acc) })
+            to_list_desc_acc(rt, List::Cons(k, to_list_desc_acc(l, acc)))
     }
 }
 
@@ -743,7 +743,7 @@ fn find_tree<T>(t : Tree<T>, predicate : T -> bool) -> Option<T> {
                 Option::Some(_) => left,
                 Option::None =>
                     if predicate(k) {
-                        Option::Some { k }
+                        Option::Some(k)
                     } else {
                         find_tree(rt, predicate)
                     }
@@ -819,11 +819,11 @@ impl<T : Ord> WavlSet<T> {
     /// Removes and returns the stored element equal to `value`. O(log n).
     pub fn take(self : Self, value : T) -> TakeResult<T> {
         match lookup(self.root, value) {
-            Option::Some(stored) => TakeResult::Taken {
+            Option::Some(stored) => TakeResult::Taken(
                 stored,
                 self.remove(value)
-            },
-            Option::None => TakeResult::Missing { self }
+            ),
+            Option::None => TakeResult::Missing(self)
         }
     }
 
@@ -832,13 +832,13 @@ impl<T : Ord> WavlSet<T> {
         let size = self.size;
         let root = self.root;
         if size == 0 {
-            PopResult::Empty { WavlSet { size, root } }
+            PopResult::Empty(WavlSet { size, root })
         } else {
             let least = del_min(root);
-            PopResult::Popped {
+            PopResult::Popped(
                 least.key,
                 WavlSet { size: size - 1, root: least.tree }
-            }
+            )
         }
     }
 
@@ -847,13 +847,13 @@ impl<T : Ord> WavlSet<T> {
         let size = self.size;
         let root = self.root;
         if size == 0 {
-            PopResult::Empty { WavlSet { size, root } }
+            PopResult::Empty(WavlSet { size, root })
         } else {
             let greatest = del_max(root);
-            PopResult::Popped {
+            PopResult::Popped(
                 greatest.key,
                 WavlSet { size: size - 1, root: greatest.tree }
-            }
+            )
         }
     }
 

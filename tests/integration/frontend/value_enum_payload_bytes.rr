@@ -38,13 +38,13 @@
 enum [value] Flag { A(u8), B(bool) }
 enum [value] N { S(u64) }
 enum [value] Mode { E(u64), J(N) }
-pub struct Big(u64)
+pub struct Big(u64);
 enum [value] Held { E(Big), J(N) }
 enum [value] Pair { E(u64, u64), J(u64, bool) }
 enum [value] Num { Small(u64), Large(Big) }
-struct Bx(Flag)
-struct [value] S3(u8, u8, u8)
-struct [value] Q(S3, u16)
+struct Bx(Flag);
+struct [value] S3(u8, u8, u8);
+struct [value] Q(S3, u16);
 enum [value] Odd { B(u8, bool), A(Q, u16) }
 enum [value] Ins { Added(Big), Replaced(bool, Big) }
 enum [value] Shape { Circle(f64), Rect(f64, f64) }
@@ -66,15 +66,15 @@ fn ins(m : Ins) -> u64 { match m { Ins::Added(b) => { b.0 }, Ins::Replaced(f, b)
 fn shape(m : Shape) -> f64 { match m { Shape::Circle(r) => { r }, Shape::Rect(w, h) => { w * h } } }
 
 pub fn main() -> i64 {
-    let flag_ok = if flag(Flag::A{42}) == 42 { 1 } else { 0 };
-    let mode_ok = if mode(Mode::E{123456789}) == 123456789 { 1 } else { 0 };
-    let held_ok = if held(Held::E{Big{3}}) == 3 { 1 } else { 0 };
-    let pair_ok = if pair(Pair::E{1, 123456789}) == 123456789 { 1 } else { 0 };
-    let num_ok = if num(Num::Small{5}) + num(Num::Large{Big{6}}) == 11 { 1 } else { 0 };
-    let boxed_ok = if boxed(Bx{Flag::A{42}}) == 42 { 1 } else { 0 };
-    let odd_ok = if odd(id_odd(Odd::A{Q{S3{7, 8, 9}, 4}, 5})) + odd(id_odd(Odd::B{42, true})) == 904048 { 1 } else { 0 };
-    let ins_ok = if ins(Ins::Added{Big{5}}) + ins(Ins::Replaced{true, Big{6}}) == 12 { 1 } else { 0 };
-    let shape_ok = if shape(Shape::Circle{1.5}) + shape(Shape::Rect{2.0, 3.0}) == 7.5 { 1 } else { 0 };
+    let flag_ok = if flag(Flag::A(42)) == 42 { 1 } else { 0 };
+    let mode_ok = if mode(Mode::E(123456789)) == 123456789 { 1 } else { 0 };
+    let held_ok = if held(Held::E(Big(3))) == 3 { 1 } else { 0 };
+    let pair_ok = if pair(Pair::E(1, 123456789)) == 123456789 { 1 } else { 0 };
+    let num_ok = if num(Num::Small(5)) + num(Num::Large(Big(6))) == 11 { 1 } else { 0 };
+    let boxed_ok = if boxed(Bx(Flag::A(42))) == 42 { 1 } else { 0 };
+    let odd_ok = if odd(id_odd(Odd::A(Q(S3(7, 8, 9), 4), 5))) + odd(id_odd(Odd::B(42, true))) == 904048 { 1 } else { 0 };
+    let ins_ok = if ins(Ins::Added(Big(5))) + ins(Ins::Replaced(true, Big(6))) == 12 { 1 } else { 0 };
+    let shape_ok = if shape(Shape::Circle(1.5)) + shape(Shape::Rect(2.0, 3.0)) == 7.5 { 1 } else { 0 };
     flag_ok + mode_ok * 10 + held_ok * 100 + pair_ok * 1000 + num_ok * 10000
         + boxed_ok * 100000 + odd_ok * 1000000 + ins_ok * 10000000
         + shape_ok * 100000000

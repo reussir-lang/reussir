@@ -108,16 +108,16 @@ fn test_algebra() -> Outcome {
 }
 
 fn sample_values() -> List<Key> {
-    List::Cons {
+    List::Cons(
         int_key(1),
-        List::Cons {
+        List::Cons(
             int_key(2),
-            List::Cons {
+            List::Cons(
                 int_key(3),
-                List::Cons { int_key(2), List::Cons { int_key(4), List::Nil } }
-            }
-        }
-    }
+                List::Cons(int_key(2), List::Cons(int_key(4), List::Nil))
+            )
+        )
+    )
 }
 
 fn test_transforms() -> Outcome {

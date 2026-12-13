@@ -28,27 +28,27 @@ enum M { A(u32, u64), B(u32, u32, u32) }
 
 fn f(m : M) -> u64 {
     match m {
-        M::A(c, x) => { f(M::B{c, 1, 0}) },
+        M::A(c, x) => { f(M::B(c, 1, 0)) },
         M::B(c, d, e) => { (c as u64) * 1000 + (d as u64) }
     }
 }
 
 pub fn moved_field(c : u64, x : u64) -> u64 {
-    f(M::A{c as u32, x})
+    f(M::A(c as u32, x))
 }
 
-struct [value] S3(u8, u8, u8)
+struct [value] S3(u8, u8, u8);
 enum E { A(u16, S3, u16, u16, u16), B(u32, u16, u16, u32, u32) }
 
 fn g(e : E) -> u64 {
     match e {
-        E::A(x, s, y, z, w) => { g(E::B{9, 8, y, 1, 2}) },
+        E::A(x, s, y, z, w) => { g(E::B(9, 8, y, 1, 2)) },
         E::B(c, d, y, h, i) => { (c as u64) * 1000000 + (d as u64) * 1000 + (y as u64) }
     }
 }
 
 pub fn widened_member(x : u64, a : u64, y : u64) -> u64 {
-    g(E::A{x as u16, S3{a as u8, (a + 1) as u8, (a + 2) as u8}, y as u16, 5, 6})
+    g(E::A(x as u16, S3(a as u8, (a + 1) as u8, (a + 2) as u8), y as u16, 5, 6))
 }
 
 struct [value] T3 { a: u8, b: u8, c: u8 }
@@ -56,13 +56,13 @@ enum E2 { A(u16, T3, u16, u16), B(u16, T3, u8, u64) }
 
 fn h(e : E2) -> u64 {
     match e {
-        E2::A(x, t, y, w) => { h(E2::B{x, t, 1, 9}) },
+        E2::A(x, t, y, w) => { h(E2::B(x, t, 1, 9)) },
         E2::B(x, t, z, q) => { (x as u64) * 1000000 + (t.a as u64) * 10000 + (t.b as u64) * 100 + (t.c as u64) }
     }
 }
 
 pub fn self_widened(x : u64, a : u64) -> u64 {
-    h(E2::A{x as u16, T3{a: a as u8, b: (a + 1) as u8, c: (a + 2) as u8}, 7, 8})
+    h(E2::A(x as u16, T3{a: a as u8, b: (a + 1) as u8, c: (a + 2) as u8}, 7, 8))
 }
 
 extern "C" trampoline "moved_field" = moved_field;

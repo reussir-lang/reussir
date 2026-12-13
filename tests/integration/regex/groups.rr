@@ -81,7 +81,7 @@ fn follow(first: ByteRegex, rest: ByteRegex) -> ByteRegex {
         Empty => ByteRegex::Empty,
         Epsilon => rest,
         // Anything that takes bytes.
-        _ => ByteRegex::Concat { first, rest }
+        _ => ByteRegex::Concat(first, rest)
     }
 }
 
@@ -92,7 +92,7 @@ fn either(one: ByteRegex, other: ByteRegex) -> ByteRegex {
         // Anything that matches something.
         _ => match other {
             Empty => one,
-            _ => ByteRegex::Union { one, other }
+            _ => ByteRegex::Union(one, other)
         }
     }
 }
@@ -113,9 +113,9 @@ fn derive(regex: ByteRegex, byte: u64) -> ByteRegex {
             }
         },
         Union(a, b) => either(derive(a, byte), derive(b, byte)),
-        Intersect(a, b) => ByteRegex::Intersect { derive(a, byte), derive(b, byte) },
-        Star(a) => follow(derive(a, byte), ByteRegex::Star { a }),
-        Not(a) => ByteRegex::Not { derive(a, byte) }
+        Intersect(a, b) => ByteRegex::Intersect(derive(a, byte), derive(b, byte)),
+        Star(a) => follow(derive(a, byte), ByteRegex::Star(a)),
+        Not(a) => ByteRegex::Not(derive(a, byte))
     }
 }
 
@@ -173,7 +173,7 @@ fn hidden(regex: Regex) -> bool {
 // `count` groups that are absent, before `after`.
 fn blank(count: u64, after: List<(u64, u64)>) -> List<(u64, u64)> {
     if count == 0 { after } else {
-        List::Cons { (nowhere(), nowhere()), blank(count - 1, after) }
+        List::Cons((nowhere(), nowhere()), blank(count - 1, after))
     }
 }
 
@@ -183,7 +183,7 @@ fn parts(regex: Regex, after: List<Regex>) -> List<Regex> {
     match regex {
         Concat(a, b) => parts(a, parts(b, after)),
         // Anything else is one part.
-        _ => List::Cons { regex, after }
+        _ => List::Cons(regex, after)
     }
 }
 
@@ -191,7 +191,7 @@ fn parts(regex: Regex, after: List<Regex>) -> List<Regex> {
 fn chained(parts: List<Regex>) -> ByteRegex {
     match parts {
         Nil => ByteRegex::Epsilon,
-        Cons(first, rest) => ByteRegex::Concat { first.to_bytes(), chained(rest) }
+        Cons(first, rest) => ByteRegex::Concat(first.to_bytes(), chained(rest))
     }
 }
 
@@ -212,7 +212,7 @@ fn cut_at(first: ByteRegex, rest: ByteRegex, bytes: List<u8>, from: u64, to: u64
 // from `from` to `to`, which are some: every time takes as many bytes as
 // it can, and one at least, with more times matching the rest.
 fn last_time(inner: ByteRegex, bytes: List<u8>, from: u64, to: u64) -> u64 {
-    let cut = cut_at(inner, ByteRegex::Star { inner }, bytes, from, to, to, from + 1);
+    let cut = cut_at(inner, ByteRegex::Star(inner), bytes, from, to, to, from + 1);
     if cut == to || cut == from {
         from
     } else {
@@ -224,7 +224,7 @@ fn last_time(inner: ByteRegex, bytes: List<u8>, from: u64, to: u64) -> u64 {
 // it matches, in the order they begin in, before `after`.
 fn spans(regex: Regex, bytes: List<u8>, from: u64, to: u64, after: List<(u64, u64)>) -> List<(u64, u64)> {
     match regex {
-        Group(inner) => List::Cons { (from, to), spans(inner, bytes, from, to, after) },
+        Group(inner) => List::Cons((from, to), spans(inner, bytes, from, to, after)),
         Concat(_, _) => spans_of_parts(parts(regex, List::Nil), bytes, from, to, after),
         Union(one, other) => if within(one.to_bytes(), bytes, 0, from, to) {
             spans(one, bytes, from, to, blank(marks(other), after))
@@ -296,7 +296,7 @@ fn same(groups: Groups, wanted: List<(u64, u64)>, group: u64) -> bool {
 // The bytes of `view`, each asked for by its index.
 fn bytes_of(view: TextView) -> List<u8> {
     let (_, bytes) = while [left = view.len(), bytes = List::Nil] (left > 0) {
-        (left - 1, List::Cons { view.byte_at(left - 1).unwrap_or(0), bytes })
+        (left - 1, List::Cons(view.byte_at(left - 1).unwrap_or(0), bytes))
     };
     bytes
 }
@@ -327,7 +327,7 @@ fn agrees(groups: Groups, rules: List<Regex>, view: TextView, count: u64) -> boo
                 let (_, groups, sound, found) = while [end = start, groups = groups, sound = sound, found = found] (sound && end <= length) {
                     if within(regex.to_bytes(), bytes, 0, start, end) {
                         let groups = groups.fill(view, Match { rule, start, end });
-                        let right = groups.rule() == rule && same(groups, List::Cons { (start, end), spans(regex, bytes, start, end, List::Nil) }, 0);
+                        let right = groups.rule() == rule && same(groups, List::Cons((start, end), spans(regex, bytes, start, end, List::Nil)), 0);
                         (end + 1, groups, right, found + 1)
                     } else {
                         (end + 1, groups, sound, found)
@@ -341,11 +341,11 @@ fn agrees(groups: Groups, rules: List<Regex>, view: TextView, count: u64) -> boo
 }
 
 fn rules1(a: Regex) -> List<Regex> {
-    List::Cons { a, List::Nil }
+    List::Cons(a, List::Nil)
 }
 
 fn rules2(a: Regex, b: Regex) -> List<Regex> {
-    List::Cons { a, rules1(b) }
+    List::Cons(a, rules1(b))
 }
 
 // The outcome of `check` on the `Groups` of `rules`, or a failure when
@@ -711,7 +711,7 @@ fn test_characters() -> Outcome {
 // of the automaton of the rules are those of the rule that matched.
 fn test_rules() -> Outcome {
     let pair = letters().group().then(Regex::byte(61)).then(digits().group());
-    let rules = List::Cons { date(), List::Cons { pair, rules2(letters(), Regex::byte(32).plus()) } };
+    let rules = List::Cons(date(), List::Cons(pair, rules2(letters(), Regex::byte(32).plus())));
     let view = Text::from_str("x=12 on 2026-11-19").view();
     match (Automaton::build(rules.map(|rule: Regex| rule.to_bytes()), 100), Groups::build(rules, 100)) {
         (Ok(automaton), Ok(groups)) => {
@@ -721,10 +721,10 @@ fn test_rules() -> Outcome {
                 let (said, groups) = so_far;
                 let groups = groups.fill(view, found);
                 let (_, last) = span_of(groups.get(groups.len() - 1));
-                (List::Cons { (groups.rule() as u64) * 10000 + groups.len() * 100 + last, said }, groups)
+                (List::Cons((groups.rule() as u64) * 10000 + groups.len() * 100 + last, said), groups)
             });
             let (said, last) = said;
-            let wanted = List::Cons { 418, List::Cons { 30108, List::Cons { 20107, List::Cons { 30105, List::Cons { 10304, List::Nil } } } } };
+            let wanted = List::Cons(418, List::Cons(30108, List::Cons(20107, List::Cons(30105, List::Cons(10304, List::Nil)))));
             expect(said == wanted && end == 18, "five matches, each with the groups of its rule")
                 .and_then(|| expect(last.rule() == 0 && has(last, 1, 8, 12) && has(last, 3, 16, 18) && lacks(last, 4), "the date"))
                 .and_then(|| expect(agrees(groups, rules, Text::from_str("x=12 on").view(), nowhere()), "as the trees have them"))
@@ -884,7 +884,7 @@ fn test_refused() -> Outcome {
     let fine = letters().and(word("if").not()).group();
     should_be(refusal(rules1(under_not), 400), 2)
         .and_then(|| should_be(refusal(rules2(fine, under_and), 400), 3))
-        .and_then(|| should_be(refusal(List::Cons { fine, rules2(date(), deep) }, 400), 4))
+        .and_then(|| should_be(refusal(List::Cons(fine, rules2(date(), deep)), 400), 4))
         .and_then(|| should_be(refusal(rules1(fine), 400), 0))
         .and_then(|| should_be(refusal(rules1(a().group().or(b().group().not())), 400), 2))
         .and_then(|| should_be(refusal(rules1(a().group().or(b())), 400), 0))
@@ -941,7 +941,7 @@ fn test_growth() -> Outcome {
 fn combine(stack: List<Regex>, both: (Regex, Regex) -> Regex) -> List<Regex> {
     match stack {
         Cons(top, below) => match below {
-            Cons(under, rest) => List::Cons { both(under, top), rest },
+            Cons(under, rest) => List::Cons(both(under, top), rest),
             Nil => stack
         },
         Nil => stack
@@ -951,7 +951,7 @@ fn combine(stack: List<Regex>, both: (Regex, Regex) -> Regex) -> List<Regex> {
 // The regex on top of the stack, changed.
 fn change(stack: List<Regex>, one: Regex -> Regex) -> List<Regex> {
     match stack {
-        Cons(top, rest) => List::Cons { one(top), rest },
+        Cons(top, rest) => List::Cons(one(top), rest),
         Nil => stack
     }
 }
@@ -960,19 +960,19 @@ fn change(stack: List<Regex>, one: Regex -> Regex) -> List<Regex> {
 // stack. Groups and parts one after another come most often.
 fn step(stack: List<Regex>, op: u8) -> List<Regex> {
     match op % 24 {
-        0 => List::Cons { a(), stack },
-        1 => List::Cons { b(), stack },
-        2 => List::Cons { a().or(b()), stack },
-        3 => List::Cons { Regex::epsilon(), stack },
-        4 => List::Cons { Regex::char('é'), stack },
-        5 => List::Cons { word("aa"), stack },
-        6 => List::Cons { word("ab"), stack },
-        7 => List::Cons { word("aab"), stack },
+        0 => List::Cons(a(), stack),
+        1 => List::Cons(b(), stack),
+        2 => List::Cons(a().or(b()), stack),
+        3 => List::Cons(Regex::epsilon(), stack),
+        4 => List::Cons(Regex::char('é'), stack),
+        5 => List::Cons(word("aa"), stack),
+        6 => List::Cons(word("ab"), stack),
+        7 => List::Cons(word("aab"), stack),
         8 => combine(stack, |first: Regex, second: Regex| first.then(second)),
         9 => combine(stack, |first: Regex, second: Regex| first.then(second)),
         10 => combine(stack, |first: Regex, second: Regex| first.or(second)),
         11 => combine(stack, |first: Regex, second: Regex| first.or(second)),
-        12 => combine(stack, |first: Regex, second: Regex| Regex::Union { first, second }),
+        12 => combine(stack, |first: Regex, second: Regex| Regex::Union(first, second)),
         13 => change(stack, |inner: Regex| inner.star()),
         14 => change(stack, |inner: Regex| inner.plus()),
         15 => change(stack, |inner: Regex| inner.optional()),
@@ -984,7 +984,7 @@ fn step(stack: List<Regex>, op: u8) -> List<Regex> {
         21 => combine(stack, |first: Regex, second: Regex| first.and(second)),
         22 => change(stack, |inner: Regex| inner.not()),
         // 23: any character.
-        _ => List::Cons { Regex::any_char(), stack }
+        _ => List::Cons(Regex::any_char(), stack)
     }
 }
 

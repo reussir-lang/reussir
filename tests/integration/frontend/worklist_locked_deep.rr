@@ -11,9 +11,9 @@ import core::intrinsic::cell;
 pub struct LockedNode { next: Mutex<Arc<LockedLink>> }
 pub struct LockedLink { next: Nullable<Arc<LockedNode>> }
 pub fn prepend(next: Nullable<Arc<LockedNode>>) -> Nullable<Arc<LockedNode>> {
-    Nullable::NonNull{Arc<LockedNode>{
+    Nullable::NonNull(Arc<LockedNode>{
         next: cell::alloc<Mutex<Arc<LockedLink>>>(Arc<LockedLink>{next: next})
-    }}
+    })
 }
 pub fn discard(node: Nullable<Arc<LockedNode>>) -> i64 { 42 }
 

@@ -192,19 +192,19 @@ fn test_adaptive() -> Outcome {
 }
 
 fn sample_entries() -> List<Entry<Key, i64>> {
-    List::Cons {
+    List::Cons(
         Entry { key: int_key(1), value: 10 },
-        List::Cons {
+        List::Cons(
             Entry { key: int_key(2), value: 20 },
-            List::Cons {
+            List::Cons(
                 Entry { key: int_key(3), value: 30 },
-                List::Cons {
+                List::Cons(
                     Entry { key: int_key(2), value: 200 },
                     List::Nil
-                }
-            }
-        }
-    }
+                )
+            )
+        )
+    )
 }
 
 fn test_transforms() -> Outcome {
@@ -212,7 +212,7 @@ fn test_transforms() -> Outcome {
     let adjusted = map.adjust(int_key(1), |value| value + 1)
         .update(int_key(2), |value| Option::None)
         .alter(int_key(3), |value| value.map(|current| current + 3))
-        .alter(int_key(4), |value| Option::Some { value.unwrap_or(40) })
+        .alter(int_key(4), |value| Option::Some(value.unwrap_or(40)))
         .insert_with(int_key(1), 9, |left, right| left + right);
     let doubled = map.map_values(|value| value * 2);
     let remapped = map.map_entries(|key, value| Entry {
@@ -222,7 +222,7 @@ fn test_transforms() -> Outcome {
     let shifted = map.map_keys(|key| int_key(key.id + 20));
     let filtered = map.filter(|key, value| key.id % 2 != 0 && value < 100);
     let filtered_map = map.filter_map(|key, value| {
-        if key.id % 2 == 0 { Option::Some { value / 2 } } else { Option::None }
+        if key.id % 2 == 0 { Option::Some(value / 2) } else { Option::None }
     });
     let traversal = map.to_list().len() == 3 && map.keys().len() == 3
         && map.values().len() == 3
@@ -351,8 +351,8 @@ fn test_from_list_and_proper_submaps() -> Outcome {
     let larger = map.insert(int_key(5), 50);
     let flags = larger.map_values(|value| value > 0);
     let seeded : HashMap<Key, i64> = HashMap::with_seed(31).insert(int_key(1), 1);
-    let scaled = map.update(int_key(1), |value| Option::Some { value * 5 })
-        .update(int_key(9), |value| Option::Some { value })
+    let scaled = map.update(int_key(1), |value| Option::Some(value * 5))
+        .update(int_key(9), |value| Option::Some(value))
         .adjust(int_key(9), |value| value + 1);
     let construction = map.len() == 3 && map.hash_seed() == 0
         && value_or(map, 2, 0) == 200 && value_or(map, 3, 0) == 30;

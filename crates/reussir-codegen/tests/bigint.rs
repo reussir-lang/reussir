@@ -91,8 +91,8 @@ fn entry(jit: &OrcJit, name: &str) -> extern "C" fn(i64) -> i64 {
 fn constructors_and_comparisons_cross_the_immediate_range() {
     // 2^61 - 1 is the largest immediate on a 64-bit target.
     let source = r#"
-        fn succ(n: Nat) -> Nat { Nat::Succ{n} }
-        fn neg_succ(n: Nat) -> Int { Int::NegSucc{n} }
+        fn succ(n: Nat) -> Nat { Nat::Succ(n) }
+        fn neg_succ(n: Nat) -> Int { Int::NegSucc(n) }
         fn max(a: Nat, b: Nat) -> Nat { if a < b { b } else { a } }
         fn holds(case: i64) -> bool {
             match case {
@@ -102,7 +102,7 @@ fn constructors_and_comparisons_cross_the_immediate_range() {
                     let big = max(3, succ(18446744073709551615));
                     big == 18446744073709551616 && big > 3 && big != Nat::Zero
                 },
-                _ => Int::OfNat{succ(0)} > neg_succ(0)
+                _ => Int::OfNat(succ(0)) > neg_succ(0)
             }
         }
         pub fn check(case: i64) -> i64 { if holds(case) { 1 } else { 0 } }
@@ -121,7 +121,7 @@ fn matches_select_by_value_on_both_sides_of_the_immediate_range() {
     // One `rcgmp.match` per switch: `case` keys for literals and `Zero`,
     // `at_least` for `Succ` chains and `OfNat`, `at_most` for `NegSucc`.
     let source = r#"
-        fn succ(n: Nat) -> Nat { Nat::Succ{n} }
+        fn succ(n: Nat) -> Nat { Nat::Succ(n) }
         fn depth(n: Nat) -> i64 {
             match n {
                 0 => 0,
@@ -141,7 +141,7 @@ fn matches_select_by_value_on_both_sides_of_the_immediate_range() {
                 0 => depth(0) == 0 && depth(1) == 1 && depth(5) == 2,
                 1 => depth(succ(succ(18446744073709551615))) == 3,
                 2 => sign(0) == 0 && sign(7) == 1 && sign(-7) == -1,
-                _ => sign(Int::NegSucc{succ(2305843009213693951)}) == -2
+                _ => sign(Int::NegSucc(succ(2305843009213693951))) == -2
             }
         }
         pub fn check(case: i64) -> i64 { if holds(case) { 1 } else { 0 } }

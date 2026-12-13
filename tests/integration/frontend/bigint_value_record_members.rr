@@ -18,14 +18,14 @@
 
 fn big() -> Nat { 2305843009213693952 }
 
-struct [value] T4(Nat, Nat, Nat, Nat)
+struct [value] T4(Nat, Nat, Nat, Nat);
 
 // Every third step builds the record from new and passed-on members, the
 // other steps from the parameters; the members are extracted and the record
 // is dropped.
 fn record_loop(n : u64, i : u64, a : Nat, b : Nat, c : Nat, d : Nat) -> Nat {
     if i < n {
-        let t : T4 = { if i % 3 == 0 { T4{a + 1, b + a, i as Nat, d} } else { T4{a, b, c, d} } };
+        let t : T4 = { if i % 3 == 0 { T4(a + 1, b + a, i as Nat, d) } else { T4(a, b, c, d) } };
         let a2 : Nat = t.0;
         let b2 : Nat = t.1;
         let c2 : Nat = t.2;
@@ -82,15 +82,15 @@ pub fn test_shared_members(k : u64) -> u64 {
     let x : Nat = n * 3;
     let odd : bool = k % 2 == 1;
     // `x` sits in the record twice and is read again afterwards.
-    let t : T4 = { if odd { T4{n, n * 2, x, x} } else { T4{n * 2, n, x, x} } };
+    let t : T4 = { if odd { T4(n, n * 2, x, x) } else { T4(n * 2, n, x, x) } };
     let want : Nat = { if odd { n * n + n * 2 } else { n * 2 * (n * 2) + n } };
-    let u : T4 = { if odd { T4{n, 1, n * 2, 3} } else { T4{n, 3, n * 2, 1} } };
+    let u : T4 = { if odd { T4(n, 1, n * 2, 3) } else { T4(n, 3, n * 2, 1) } };
     if twice(t) == want && kept(u) == n * 4 + 4 && x == n * 3 { 1 } else { 0 }
 }
 extern "C" trampoline "test_shared_members_ffi" = test_shared_members;
 
 // An `Int` and a trivial member beside a `Nat`.
-struct [value] Mixed(Nat, u64, Int)
+struct [value] Mixed(Nat, u64, Int);
 
 fn mixed(m : Mixed) -> Int {
     let x : Nat = m.0;
@@ -103,10 +103,10 @@ pub fn test_mixed(k : u64) -> u64 {
     let s : Nat = k as Nat;
     let odd : bool = k % 2 == 1;
     let heap : Mixed = {
-        if odd { Mixed{n * 4, k, -((n * 3) as Int)} }
-        else { Mixed{n * 5, k, -((n * 4) as Int)} }
+        if odd { Mixed(n * 4, k, -((n * 3) as Int)) }
+        else { Mixed(n * 5, k, -((n * 4) as Int)) }
     };
-    let small : Mixed = { if odd { Mixed{s + 1, k, -5} } else { Mixed{s, k, -4} } };
+    let small : Mixed = { if odd { Mixed(s + 1, k, -5) } else { Mixed(s, k, -4) } };
     if mixed(heap) == (n as Int) && mixed(small) == (s as Int) - 4 { 1 } else { 0 }
 }
 extern "C" trampoline "test_mixed_ffi" = test_mixed;

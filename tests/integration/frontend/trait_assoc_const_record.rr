@@ -39,7 +39,7 @@ pub struct Plain { n: i64 }
 impl Placed for Sized {
     const PLACEMENT: Placement = Placement {
         devices: [3, 1],
-        sharding: Sharding::Tiled { Tiling { dims: [2, 1], axis: 0 } },
+        sharding: Sharding::Tiled(Tiling { dims: [2, 1], axis: 0 }),
         memory: MemoryKind::Device,
     };
 }
@@ -48,8 +48,8 @@ impl Placed for Sized {
 // HIR-DAG: impl #Placed::<#Pinned> { const PLACEMENT = #Placement{ConstSeq[] : ConstSeq<i32>, #Sharding#1(#Tiling{ConstSeq[4] : ConstSeq<u64>, 1}), #MemoryKind#1()}; }
 impl Placed for Pinned {
     const PLACEMENT: Placement = Placement {
-        memory: MemoryKind::PinnedHost {},
-        sharding: Sharding::Tiled { Tiling { axis: 1, dims: [4] } },
+        memory: MemoryKind::PinnedHost,
+        sharding: Sharding::Tiled(Tiling { axis: 1, dims: [4] }),
         devices: [],
     };
 }

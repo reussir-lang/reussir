@@ -34,7 +34,7 @@ fn renders(error : RandomError, expected : str) -> bool {
 fn error_of(tag : u8, code : i32) -> RandomError {
     match tag {
         0 => RandomError::Unsupported,
-        1 => RandomError::OsError { code },
+        1 => RandomError::OsError(code),
         _ => RandomError::Other
     }
 }
@@ -47,8 +47,8 @@ fn test_error() -> Outcome {
         .and_then(|| expect(error_of(2, 5) != error_of(0, 5) && error_of(2, 5) != error_of(1, 5), "Other"))
         .and_then(|| expect(renders(RandomError::Unsupported, "Unsupported"), "fmt of Unsupported"))
         .and_then(|| expect(renders(RandomError::Other, "Other"), "fmt of Other"))
-        .and_then(|| expect(renders(RandomError::OsError { 5 }, "OsError(5)"), "fmt of OsError"))
-        .and_then(|| expect(renders(RandomError::OsError { 0 - 22 }, "OsError(-22)"), "fmt of a negative code"))
+        .and_then(|| expect(renders(RandomError::OsError(5), "OsError(5)"), "fmt of OsError"))
+        .and_then(|| expect(renders(RandomError::OsError(0 - 22), "OsError(-22)"), "fmt of a negative code"))
 }
 
 fn test_entropy64() -> Outcome {

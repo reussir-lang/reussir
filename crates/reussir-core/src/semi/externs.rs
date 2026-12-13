@@ -1634,7 +1634,7 @@ mod tests {
                      p.x + p.y\n\
                  }\n\
                  fn pick(x: i64) -> i64 {\n\
-                     let o = dep::Opt::Some{x};\n\
+                     let o = dep::Opt::Some(x);\n\
                      match o {\n\
                          dep::Opt::Some(v) => v,\n\
                          dep::Opt::None => 0\n\

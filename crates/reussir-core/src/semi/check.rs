@@ -6542,7 +6542,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     }
 
     /// (ARC) `Γ ⊢ Arc<Inner>{args} ⇒ (CompoundCall{…} : Arc<R>)` and
-    /// `Γ ⊢ Arc<Enum<…>>::Variant{args} ⇒ (VariantCall{…} : Arc<R>)`: the inner
+    /// `Γ ⊢ Arc<Enum<…>>::Variant(args) ⇒ (VariantCall{…} : Arc<R>)`: the inner
     /// type names the `[shared]` record being built; the payload is checked
     /// exactly like the plain constructor and only the node's type is wrapped.
     /// The box is atomically counted from birth — an arc is never re-colored

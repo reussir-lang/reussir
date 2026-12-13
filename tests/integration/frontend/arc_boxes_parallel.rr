@@ -24,10 +24,10 @@ pub enum Tree {
 pub fn make_job() -> Arc<(i64) -> i64> {
     let leaf = Arc<Leaf> { v: 3 };
     let table = array::splat<Arc<[Arc<Leaf>; 8]>>(Arc<Leaf> { v: 1 });
-    let tree = Arc<Tree>::Node{
-        Arc<Tree>::Leaf{|x : i64| x + leaf.v},
-        Arc<Tree>::Leaf{|x : i64| x}
-    };
+    let tree = Arc<Tree>::Node(
+        Arc<Tree>::Leaf(|x : i64| x + leaf.v),
+        Arc<Tree>::Leaf(|x : i64| x)
+    );
     |n : i64| {
         let updated = array::set(table, n % 8, Arc<Leaf> { v: n });
         let base = match tree {

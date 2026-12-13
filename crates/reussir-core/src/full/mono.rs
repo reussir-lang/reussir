@@ -4712,7 +4712,7 @@ mod tests {
 
             regional fn loop_back(seed: i32) -> i32 {
                 let c = TestCell { v: seed, next: Nullable::Null };
-                c->next := Nullable::NonNull{c};
+                c->next := Nullable::NonNull(c);
                 c.v
             }
 
@@ -4721,7 +4721,7 @@ mod tests {
             pub fn run(n: i32) -> i32 {
                 let p = mk(n, n);
                 let q = shift(Point { x: n, y: n }, 1);
-                let s = head_or(List::Cons{n, List::Nil}, 0);
+                let s = head_or(List::Cons(n, List::Nil), 0);
                 regional { loop_back(sum(p) + q.x + s) }
             }"#;
 

@@ -44,7 +44,7 @@ pub fn stretches(set: Bits) -> List<ByteRange> {
         // The first byte above `start` that is no member, or 256.
         let gap = set.complement().subtract(Bits::range(0, start)).least();
         let stretch = ByteRange { start: start as u8, end: (gap - 1) as u8 };
-        List::Cons { stretch, stretches(set.subtract(Bits::range(start, gap - 1))) }
+        List::Cons(stretch, stretches(set.subtract(Bits::range(start, gap - 1))))
     }
 }
 
@@ -60,7 +60,7 @@ pub fn few(set: Bits) -> Option<List<ByteRange>> {
         }
     });
     if cost <= 4 {
-        Option::Some { found }
+        Option::Some(found)
     } else {
         Option::None
     }
@@ -71,7 +71,7 @@ fn chosen(stretches: List<ByteRange>, wide: bool) -> List<ByteRange> {
     match stretches {
         Nil => List::Nil,
         Cons(stretch, rest) => if (stretch.start != stretch.end) == wide {
-            List::Cons { stretch, chosen(rest, wide) }
+            List::Cons(stretch, chosen(rest, wide))
         } else {
             chosen(rest, wide)
         }

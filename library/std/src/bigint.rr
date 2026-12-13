@@ -74,13 +74,13 @@ pub fn int_to_string(n : Int) -> String {
 /// The natural number written in `s`: one or more ASCII digits, leading
 /// zeros allowed. Any other text, including a sign, is `None`.
 pub fn parse_nat(s : str) -> Option<Nat> {
-    if raw_is_decimal(s, false) { Option::Some { raw_parse_nat(s) } } else { Option::None }
+    if raw_is_decimal(s, false) { Option::Some(raw_parse_nat(s)) } else { Option::None }
 }
 
 /// The integer written in `s`: one or more ASCII digits after an optional
 /// minus sign. Any other text is `None`.
 pub fn parse_int(s : str) -> Option<Int> {
-    if raw_is_decimal(s, true) { Option::Some { raw_parse_int(s) } } else { Option::None }
+    if raw_is_decimal(s, true) { Option::Some(raw_parse_int(s)) } else { Option::None }
 }
 
 // The built-in integers hash by value. One that fits an `i64` writes it as

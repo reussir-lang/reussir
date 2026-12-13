@@ -1905,7 +1905,7 @@ mod tests {
                 Arc<Data> { value: v }
             }
             pub fn make_some() -> Arc<Opt<i64>> {
-                Arc<Opt<i64>>::Some{1}
+                Arc<Opt<i64>>::Some(1)
             }
             pub fn make_none() -> Arc<Opt<i64>> {
                 Arc<Opt<i64>>::None

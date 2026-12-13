@@ -78,13 +78,13 @@ fn derive(regex: ByteRegex, byte: u64) -> ByteRegex {
         Epsilon => ByteRegex::Empty,
         Set(set) => if set.contains(byte) { ByteRegex::Epsilon } else { ByteRegex::Empty },
         Concat(a, b) => {
-            let after = ByteRegex::Concat { derive(a, byte), b };
-            if nullable(a) { ByteRegex::Union { after, derive(b, byte) } } else { after }
+            let after = ByteRegex::Concat(derive(a, byte), b);
+            if nullable(a) { ByteRegex::Union(after, derive(b, byte)) } else { after }
         },
-        Union(a, b) => ByteRegex::Union { derive(a, byte), derive(b, byte) },
-        Intersect(a, b) => ByteRegex::Intersect { derive(a, byte), derive(b, byte) },
-        Star(a) => ByteRegex::Concat { derive(a, byte), ByteRegex::Star { a } },
-        Not(a) => ByteRegex::Not { derive(a, byte) }
+        Union(a, b) => ByteRegex::Union(derive(a, byte), derive(b, byte)),
+        Intersect(a, b) => ByteRegex::Intersect(derive(a, byte), derive(b, byte)),
+        Star(a) => ByteRegex::Concat(derive(a, byte), ByteRegex::Star(a)),
+        Not(a) => ByteRegex::Not(derive(a, byte))
     }
 }
 
@@ -109,24 +109,24 @@ fn later(point: u32, bits: u32) -> u8 {
 fn encode(character: char) -> List<u8> {
     let point = character as u32;
     match 1 + above(point, 0x7F) + above(point, 0x7FF) + above(point, 0xFFFF) {
-        1 => List::Cons { point as u8, List::Nil },
-        2 => List::Cons { (0xC0 | (point >> 6)) as u8, List::Cons { later(point, 0), List::Nil } },
-        3 => List::Cons {
+        1 => List::Cons(point as u8, List::Nil),
+        2 => List::Cons((0xC0 | (point >> 6)) as u8, List::Cons(later(point, 0), List::Nil)),
+        3 => List::Cons(
             (0xE0 | (point >> 12)) as u8,
-            List::Cons { later(point, 6), List::Cons { later(point, 0), List::Nil } }
-        },
+            List::Cons(later(point, 6), List::Cons(later(point, 0), List::Nil))
+        ),
         // Four bytes: U+10000 and above.
-        _ => List::Cons {
+        _ => List::Cons(
             (0xF0 | (point >> 18)) as u8,
-            List::Cons { later(point, 12), List::Cons { later(point, 6), List::Cons { later(point, 0), List::Nil } } }
-        }
+            List::Cons(later(point, 12), List::Cons(later(point, 6), List::Cons(later(point, 0), List::Nil)))
+        )
     }
 }
 
 fn join(first: List<u8>, second: List<u8>) -> List<u8> {
     match first {
         Nil => second,
-        Cons(byte, rest) => List::Cons { byte, join(rest, second) }
+        Cons(byte, rest) => List::Cons(byte, join(rest, second))
     }
 }
 
@@ -145,7 +145,7 @@ fn matching(rules: List<ByteRegex>, bytes: List<u8>, rule: u32) -> List<u32> {
         Nil => List::Nil,
         Cons(regex, rest) => {
             let others = matching(rest, bytes, rule + 1);
-            if matches(regex, bytes) { List::Cons { rule, others } } else { others }
+            if matches(regex, bytes) { List::Cons(rule, others) } else { others }
         }
     }
 }
@@ -154,7 +154,7 @@ fn matching(rules: List<ByteRegex>, bytes: List<u8>, rule: u32) -> List<u32> {
 fn take(bytes: List<u8>, count: u64) -> List<u8> {
     match bytes {
         Nil => List::Nil,
-        Cons(byte, rest) => if count == 0 { List::Nil } else { List::Cons { byte, take(rest, count - 1) } }
+        Cons(byte, rest) => if count == 0 { List::Nil } else { List::Cons(byte, take(rest, count - 1)) }
     }
 }
 
@@ -251,11 +251,11 @@ fn spans(view: TextView, offset: u64, length: u64) -> bool {
 }
 
 fn rules2(a: Regex, b: Regex) -> List<ByteRegex> {
-    List::Cons { a.to_bytes(), List::Cons { b.to_bytes(), List::Nil } }
+    List::Cons(a.to_bytes(), List::Cons(b.to_bytes(), List::Nil))
 }
 
 fn rules3(a: Regex, b: Regex, c: Regex) -> List<ByteRegex> {
-    List::Cons { a.to_bytes(), rules2(b, c) }
+    List::Cons(a.to_bytes(), rules2(b, c))
 }
 
 // The outcome of `check` on the automaton of `rules`, or a failure when
@@ -341,7 +341,7 @@ fn staying(automaton: Automaton, state: State) -> Bits {
 }
 
 fn ascii(a: u8, b: u8, c: u8) -> List<u8> {
-    List::Cons { a, List::Cons { b, List::Cons { c, List::Nil } } }
+    List::Cons(a, List::Cons(b, List::Cons(c, List::Nil)))
 }
 
 // ------------------------------ Unit cases ------------------------------
@@ -360,7 +360,7 @@ fn test_lexer() -> Outcome {
             .and_then(|| should_be(automaton.columns(), 4))
             .and_then(|| expect(automaton.winner(start).is_none(), "the start accepts nothing"))
             .and_then(|| expect(
-                is_inside(automaton.run(word), List::Cons { stretch(97, 122), List::Nil }) && is_nothing(automaton.run(start)),
+                is_inside(automaton.run(word), List::Cons(stretch(97, 122), List::Nil)) && is_nothing(automaton.run(start)),
                 "a word stays on letters; the start stays on nothing"
             ))
             .and_then(|| expect(wins(automaton, word, 0), "a letter is a word"))
@@ -381,9 +381,9 @@ fn test_lexer() -> Outcome {
 // middle of a character for each first byte, CE and CF.
 fn test_characters() -> Outcome {
     let letter = Regex::chars(CharSet::range('a', 'z').union(CharSet::range('α', 'ω')));
-    let rules = List::Cons { letter.plus().to_bytes(), List::Nil };
+    let rules = List::Cons(letter.plus().to_bytes(), List::Nil);
     // "aβ!" is 61 CE B2 21.
-    let input = List::Cons { 0x61, ascii(0xCE, 0xB2, 0x21) };
+    let input = List::Cons(0x61, ascii(0xCE, 0xB2, 0x21));
     built(rules, 100, |automaton: Automaton| {
         let start = automaton.start();
         let word = automaton.next(start, 0x61);
@@ -392,7 +392,7 @@ fn test_characters() -> Outcome {
             .and_then(|| should_be(automaton.columns(), 6))
             // The start and the state after a letter go to the same states.
             .and_then(|| expect(
-                is_inside(automaton.run(word), List::Cons { stretch(0x61, 0x7A), List::Nil }),
+                is_inside(automaton.run(word), List::Cons(stretch(0x61, 0x7A), List::Nil)),
                 "after a letter the state stays on the letters of one byte"
             ))
             .and_then(|| expect(
@@ -415,8 +415,8 @@ fn test_characters() -> Outcome {
 // word is only a word.
 fn test_keyword() -> Outcome {
     let rules = rules2(Regex::literal(Text::from_str("while")), Regex::range(97, 122).plus());
-    let keyword = text(List::Cons { 'w', List::Cons { 'h', List::Cons { 'i', List::Cons { 'l', List::Cons { 'e', List::Nil } } } } });
-    let longer = join(keyword, List::Cons { 120, List::Nil });
+    let keyword = text(List::Cons('w', List::Cons('h', List::Cons('i', List::Cons('l', List::Cons('e', List::Nil))))));
+    let longer = join(keyword, List::Cons(120, List::Nil));
     built(rules, 100, |automaton: Automaton| {
         let at_keyword = after(automaton, automaton.start(), keyword);
         expect(wins(automaton, at_keyword, 0), "both rules accept the keyword; the earlier one wins")
@@ -435,7 +435,7 @@ fn test_keyword() -> Outcome {
 // it is the only state.
 fn test_dead() -> Outcome {
     let nothing = Regex::range(97, 122).plus().and(Regex::range(48, 57).plus());
-    built(List::Cons { nothing.to_bytes(), List::Nil }, 100, |automaton: Automaton| {
+    built(List::Cons(nothing.to_bytes(), List::Nil), 100, |automaton: Automaton| {
         expect(automaton.start() == Automaton::dead(), "a rule that matches nothing starts dead")
             .and_then(|| should_be(automaton.states(), 1))
     })
@@ -448,7 +448,7 @@ fn test_limit() -> Outcome {
     let (_, tail) = while [count = (0 as u64), tail = Regex::epsilon()] (count < 6) {
         (count + 1, either.then(tail))
     };
-    let rules = List::Cons { either.star().then(Regex::byte(97)).then(tail).to_bytes(), List::Nil };
+    let rules = List::Cons(either.star().then(Regex::byte(97)).then(tail).to_bytes(), List::Nil);
     let refused = match Automaton::build(rules, 20) {
         Ok(_) => false,
         Err(error) => error.limit == 20
@@ -464,7 +464,7 @@ fn test_limit() -> Outcome {
 // other byte lead to the dead state everywhere, so they are one column.
 fn test_shared() -> Outcome {
     let both = Regex::range(97, 109).plus().and(Regex::range(97, 122).plus());
-    built(List::Cons { both.to_bytes(), List::Nil }, 100, |automaton: Automaton| {
+    built(List::Cons(both.to_bytes(), List::Nil), 100, |automaton: Automaton| {
         let start = automaton.start();
         let word = automaton.next(start, 97);
         should_be(automaton.states(), 3)
@@ -482,7 +482,7 @@ fn test_shared() -> Outcome {
 
 // The start state of `S*` stays on the bytes of `S`.
 fn run_of_set(set: Bits, check: (Automaton, Run) -> bool) -> Outcome {
-    built(List::Cons { Regex::bytes(set).star().to_bytes(), List::Nil }, 100, |automaton: Automaton| {
+    built(List::Cons(Regex::bytes(set).star().to_bytes(), List::Nil), 100, |automaton: Automaton| {
         expect(check(automaton, automaton.run(automaton.start())), "the run of a repeated set")
     })
 }
@@ -503,18 +503,18 @@ fn test_runs() -> Outcome {
     // Every byte but a line feed, a quote and a backslash.
     let text = Bits::single(10).union(Bits::single(34)).union(Bits::single(92)).complement();
     let other = scattered(0);
-    run_of_set(word, |automaton: Automaton, run: Run| is_inside(run, List::Cons { stretch(48, 57), List::Cons { stretch(97, 122), List::Nil } }))
-        .and_then(|| run_of_set(Bits::full(), |automaton: Automaton, run: Run| is_inside(run, List::Cons { stretch(0, 255), List::Nil })))
+    run_of_set(word, |automaton: Automaton, run: Run| is_inside(run, List::Cons(stretch(48, 57), List::Cons(stretch(97, 122), List::Nil))))
+        .and_then(|| run_of_set(Bits::full(), |automaton: Automaton, run: Run| is_inside(run, List::Cons(stretch(0, 255), List::Nil))))
         .and_then(|| run_of_set(text, |automaton: Automaton, run: Run| is_outside(
             run,
-            List::Cons { stretch(10, 10), List::Cons { stretch(34, 34), List::Cons { stretch(92, 92), List::Nil } } }
+            List::Cons(stretch(10, 10), List::Cons(stretch(34, 34), List::Cons(stretch(92, 92), List::Nil)))
         )))
         // Any other set takes the first bit of the first lookup table,
         // which marks the bytes outside the set.
         .and_then(|| run_of_set(other, |automaton: Automaton, run: Run| {
             is_table(run, 0, 1) && automaton.tables() == 1 && kept(automaton, 0, 1) == other
         }))
-        .and_then(|| built(List::Cons { Regex::byte(97).to_bytes(), List::Nil }, 100, |automaton: Automaton| expect(
+        .and_then(|| built(List::Cons(Regex::byte(97).to_bytes(), List::Nil), 100, |automaton: Automaton| expect(
             is_nothing(automaton.run(automaton.start())) && is_nothing(automaton.run(Automaton::dead())),
             "a state that stays on no byte, and the dead state"
         )))
@@ -536,7 +536,7 @@ fn chain(sets: u64) -> Regex {
 // the bit it had.
 fn test_lookup() -> Outcome {
     let again = Regex::bytes(scattered(0)).star().then(Regex::byte(1)).then(Regex::bytes(scattered(0)).star());
-    built(List::Cons { chain(9).to_bytes(), List::Nil }, 100, |automaton: Automaton| {
+    built(List::Cons(chain(9).to_bytes(), List::Nil), 100, |automaton: Automaton| {
         let first = automaton.start();
         let second = automaton.next(first, 1);
         let (_, eighth) = while [steps = (0 as u64), state = first] (steps < 7) {
@@ -555,7 +555,7 @@ fn test_lookup() -> Outcome {
                 "each bit marks the bytes outside its own set"
             ))
     })
-        .and_then(|| built(List::Cons { again.to_bytes(), List::Nil }, 100, |automaton: Automaton| {
+        .and_then(|| built(List::Cons(again.to_bytes(), List::Nil), 100, |automaton: Automaton| {
             let first = automaton.start();
             let second = automaton.next(first, 1);
             expect(
@@ -606,12 +606,12 @@ fn test_longest() -> Outcome {
             .and_then(|| expect(agree(found(automaton, letters, 30), Best { found: true, length: 22, rule: 0 }), "its end"))
             .and_then(|| expect(agree(found(automaton, letters, 53), Best { found: true, length: 1, rule: 1 }), "the last byte"))
     })
-        .and_then(|| built(List::Cons { name.to_bytes(), List::Nil }, 100, |automaton: Automaton| {
+        .and_then(|| built(List::Cons(name.to_bytes(), List::Nil), 100, |automaton: Automaton| {
             expect(
                 if simd::swizzle_lanes() >= 16 {
                     is_inside(
                         automaton.run(automaton.next(automaton.start(), 97)),
-                        List::Cons { stretch(48, 57), List::Cons { stretch(65, 90), List::Cons { stretch(95, 95), List::Cons { stretch(97, 122), List::Nil } } } }
+                        List::Cons(stretch(48, 57), List::Cons(stretch(65, 90), List::Cons(stretch(95, 95), List::Cons(stretch(97, 122), List::Nil))))
                     )
                 } else {
                     is_table(automaton.run(automaton.next(automaton.start(), 97)), 0, 1)
@@ -625,22 +625,22 @@ fn test_longest() -> Outcome {
                 .and_then(|| expect(agree(found(automaton, signed, 0), Best { found: true, length: 36, rule: 0 }), "a name ends at a sign among more names"))
                 .and_then(|| expect(agree(found(automaton, signed, 37), Best { found: true, length: 28, rule: 0 }), "the name after the sign"))
         }))
-        .and_then(|| built(List::Cons { snake.to_bytes(), List::Nil }, 100, |automaton: Automaton| {
+        .and_then(|| built(List::Cons(snake.to_bytes(), List::Nil), 100, |automaton: Automaton| {
             expect(
                 is_inside(
                     automaton.run(automaton.next(automaton.start(), 97)),
-                    List::Cons { stretch(95, 95), List::Cons { stretch(97, 122), List::Nil } }
+                    List::Cons(stretch(95, 95), List::Cons(stretch(97, 122), List::Nil))
                 ),
                 "a name stays on a stretch and one more byte"
             )
                 .and_then(|| expect(agree(found(automaton, snakes, 0), Best { found: true, length: 34, rule: 0 }), "a long name with underscores"))
                 .and_then(|| expect(agree(found(automaton, snakes, 35), Best { found: true, length: 2, rule: 0 }), "a short one up to the end"))
         }))
-        .and_then(|| built(List::Cons { quoted.to_bytes(), List::Nil }, 100, |automaton: Automaton| {
+        .and_then(|| built(List::Cons(quoted.to_bytes(), List::Nil), 100, |automaton: Automaton| {
             expect(
                 is_outside(
                     automaton.run(automaton.next(automaton.start(), 34)),
-                    List::Cons { stretch(10, 10), List::Cons { stretch(34, 34), List::Cons { stretch(92, 92), List::Nil } } }
+                    List::Cons(stretch(10, 10), List::Cons(stretch(34, 34), List::Cons(stretch(92, 92), List::Nil)))
                 ),
                 "the inside of a string stays outside three bytes"
             )
@@ -774,7 +774,7 @@ fn bits_of(ranges: List<(u8, u8)>) -> Bits {
 fn combine(stack: List<Regex>, both: (Regex, Regex) -> Regex) -> List<Regex> {
     match stack {
         Cons(top, below) => match below {
-            Cons(under, rest) => List::Cons { both(under, top), rest },
+            Cons(under, rest) => List::Cons(both(under, top), rest),
             Nil => stack
         },
         Nil => stack
@@ -784,7 +784,7 @@ fn combine(stack: List<Regex>, both: (Regex, Regex) -> Regex) -> List<Regex> {
 // The regex on top of the stack, changed.
 fn change(stack: List<Regex>, one: Regex -> Regex) -> List<Regex> {
     match stack {
-        Cons(top, rest) => List::Cons { one(top), rest },
+        Cons(top, rest) => List::Cons(one(top), rest),
         Nil => stack
     }
 }
@@ -792,10 +792,10 @@ fn change(stack: List<Regex>, one: Regex -> Regex) -> List<Regex> {
 // One step of a small program that builds regexes on a stack.
 fn step(stack: List<Regex>, op: u8, characters: CharSet, bytes: Bits) -> List<Regex> {
     match op % 9 {
-        0 => List::Cons { Regex::chars(characters), stack },
-        1 => List::Cons { Regex::bytes(bytes), stack },
-        2 => List::Cons { Regex::any_char(), stack },
-        3 => List::Cons { Regex::epsilon(), stack },
+        0 => List::Cons(Regex::chars(characters), stack),
+        1 => List::Cons(Regex::bytes(bytes), stack),
+        2 => List::Cons(Regex::any_char(), stack),
+        3 => List::Cons(Regex::epsilon(), stack),
         4 => combine(stack, |first: Regex, second: Regex| first.then(second)),
         5 => combine(stack, |first: Regex, second: Regex| first.or(second)),
         6 => combine(stack, |first: Regex, second: Regex| first.and(second)),
@@ -817,7 +817,7 @@ fn rules_of(sets: (List<(char, char)>, List<(u8, u8)>), programs: (List<u8>, Lis
     let (first, second, third) = programs;
     let set = chars_of(char_ranges);
     let bytes = bits_of(byte_ranges);
-    List::Cons { build(first, set, bytes), List::Cons { build(second, set, bytes), List::Cons { build(third, set, bytes), List::Nil } } }
+    List::Cons(build(first, set, bytes), List::Cons(build(second, set, bytes), List::Cons(build(third, set, bytes), List::Nil)))
 }
 
 fn fuzz_trees(input: ((List<(char, char)>, List<(u8, u8)>), (List<u8>, List<u8>, List<u8>), (List<char>, List<u8>))) -> Outcome {
@@ -852,7 +852,7 @@ fn fuzz_trees(input: ((List<(char, char)>, List<(u8, u8)>), (List<u8>, List<u8>,
 // `count` copies of `character` before `rest`.
 fn copies(character: char, count: u64, rest: List<char>) -> List<char> {
     let (_, all) = while [left = count, all = rest] (left > 0) {
-        (left - 1, List::Cons { character, all })
+        (left - 1, List::Cons(character, all))
     };
     all
 }
@@ -920,7 +920,7 @@ fn same_states(first: Automaton, second: Automaton, pending: List<State>, seen: 
                     if seen.contains(next) {
                         (byte + 1, true, pending, seen)
                     } else {
-                        (byte + 1, true, List::Cons { next, pending }, List::Cons { next, seen })
+                        (byte + 1, true, List::Cons(next, pending), List::Cons(next, seen))
                     }
                 } else {
                     (byte, false, pending, seen)
@@ -937,7 +937,7 @@ fn same_automaton(marked: List<Regex>, plain: List<Regex>) -> bool {
         (Ok(first), Ok(second)) => {
             let start = first.start();
             first.states() == second.states() && first.columns() == second.columns() && start == second.start()
-                && same_states(first, second, List::Cons { start, List::Nil }, List::Cons { start, List::Nil })
+                && same_states(first, second, List::Cons(start, List::Nil), List::Cons(start, List::Nil))
         },
         _ => false
     }
@@ -953,10 +953,10 @@ fn test_groups() -> Outcome {
     let plain_date = digits.then(dash).then(digits).then(dash).then(digits);
     let pair = letters.group().then(Regex::byte(61)).then(digits.group().or(letters)).group().then(Regex::byte(59)).plus();
     let plain_pair = letters.then(Regex::byte(61)).then(digits.or(letters)).then(Regex::byte(59)).plus();
-    let one = |rule: Regex| List::Cons { rule, List::Nil };
+    let one = |rule: Regex| List::Cons(rule, List::Nil);
     expect(same_automaton(one(date), one(plain_date)), "three groups one after another")
         .and_then(|| expect(
-            same_automaton(List::Cons { pair, one(date) }, List::Cons { plain_pair, one(plain_date) }),
+            same_automaton(List::Cons(pair, one(date)), List::Cons(plain_pair, one(plain_date))),
             "groups inside groups, in a branch and in a repetition"
         ))
         .and_then(|| expect(!same_automaton(one(date), one(pair)), "and not the automaton of other rules"))

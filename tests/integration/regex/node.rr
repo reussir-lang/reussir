@@ -51,13 +51,13 @@ fn derive(regex: ByteRegex, byte: u64) -> ByteRegex {
         Epsilon => ByteRegex::Empty,
         Set(set) => if set.contains(byte) { ByteRegex::Epsilon } else { ByteRegex::Empty },
         Concat(a, b) => {
-            let after = ByteRegex::Concat { derive(a, byte), b };
-            if nullable(a) { ByteRegex::Union { after, derive(b, byte) } } else { after }
+            let after = ByteRegex::Concat(derive(a, byte), b);
+            if nullable(a) { ByteRegex::Union(after, derive(b, byte)) } else { after }
         },
-        Union(a, b) => ByteRegex::Union { derive(a, byte), derive(b, byte) },
-        Intersect(a, b) => ByteRegex::Intersect { derive(a, byte), derive(b, byte) },
-        Star(a) => ByteRegex::Concat { derive(a, byte), ByteRegex::Star { a } },
-        Not(a) => ByteRegex::Not { derive(a, byte) }
+        Union(a, b) => ByteRegex::Union(derive(a, byte), derive(b, byte)),
+        Intersect(a, b) => ByteRegex::Intersect(derive(a, byte), derive(b, byte)),
+        Star(a) => ByteRegex::Concat(derive(a, byte), ByteRegex::Star(a)),
+        Not(a) => ByteRegex::Not(derive(a, byte))
     }
 }
 
@@ -82,24 +82,24 @@ fn later(point: u32, bits: u32) -> u8 {
 fn encode(character: char) -> List<u8> {
     let point = character as u32;
     match 1 + above(point, 0x7F) + above(point, 0x7FF) + above(point, 0xFFFF) {
-        1 => List::Cons { point as u8, List::Nil },
-        2 => List::Cons { (0xC0 | (point >> 6)) as u8, List::Cons { later(point, 0), List::Nil } },
-        3 => List::Cons {
+        1 => List::Cons(point as u8, List::Nil),
+        2 => List::Cons((0xC0 | (point >> 6)) as u8, List::Cons(later(point, 0), List::Nil)),
+        3 => List::Cons(
             (0xE0 | (point >> 12)) as u8,
-            List::Cons { later(point, 6), List::Cons { later(point, 0), List::Nil } }
-        },
+            List::Cons(later(point, 6), List::Cons(later(point, 0), List::Nil))
+        ),
         // Four bytes: U+10000 and above.
-        _ => List::Cons {
+        _ => List::Cons(
             (0xF0 | (point >> 18)) as u8,
-            List::Cons { later(point, 12), List::Cons { later(point, 6), List::Cons { later(point, 0), List::Nil } } }
-        }
+            List::Cons(later(point, 12), List::Cons(later(point, 6), List::Cons(later(point, 0), List::Nil)))
+        )
     }
 }
 
 fn join(first: List<u8>, second: List<u8>) -> List<u8> {
     match first {
         Nil => second,
-        Cons(byte, rest) => List::Cons { byte, join(rest, second) }
+        Cons(byte, rest) => List::Cons(byte, join(rest, second))
     }
 }
 
@@ -214,7 +214,7 @@ fn bits_of(ranges: List<(u8, u8)>) -> Bits {
 fn combine(stack: List<Regex>, both: (Regex, Regex) -> Regex) -> List<Regex> {
     match stack {
         Cons(top, below) => match below {
-            Cons(under, rest) => List::Cons { both(under, top), rest },
+            Cons(under, rest) => List::Cons(both(under, top), rest),
             Nil => stack
         },
         Nil => stack
@@ -224,7 +224,7 @@ fn combine(stack: List<Regex>, both: (Regex, Regex) -> Regex) -> List<Regex> {
 // The regex on top of the stack, changed.
 fn change(stack: List<Regex>, one: Regex -> Regex) -> List<Regex> {
     match stack {
-        Cons(top, rest) => List::Cons { one(top), rest },
+        Cons(top, rest) => List::Cons(one(top), rest),
         Nil => stack
     }
 }
@@ -232,10 +232,10 @@ fn change(stack: List<Regex>, one: Regex -> Regex) -> List<Regex> {
 // One step of a small program that builds regexes on a stack.
 fn step(stack: List<Regex>, op: u8, characters: CharSet, bytes: Bits) -> List<Regex> {
     match op % 9 {
-        0 => List::Cons { Regex::chars(characters), stack },
-        1 => List::Cons { Regex::bytes(bytes), stack },
-        2 => List::Cons { Regex::any_char(), stack },
-        3 => List::Cons { Regex::epsilon(), stack },
+        0 => List::Cons(Regex::chars(characters), stack),
+        1 => List::Cons(Regex::bytes(bytes), stack),
+        2 => List::Cons(Regex::any_char(), stack),
+        3 => List::Cons(Regex::epsilon(), stack),
         4 => combine(stack, |first: Regex, second: Regex| first.then(second)),
         5 => combine(stack, |first: Regex, second: Regex| first.or(second)),
         6 => combine(stack, |first: Regex, second: Regex| first.and(second)),

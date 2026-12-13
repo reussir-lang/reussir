@@ -125,7 +125,7 @@ impl<T> Vec<T> {
     /// Returns the element at `index`, or `None` past the end. O(1).
     pub fn get(self : Self, index : u64) -> Option<T> {
         if raw_len(self.raw) > index {
-            Option::Some { raw_get(self.raw, index) }
+            Option::Some(raw_get(self.raw, index))
         } else {
             Option::None
         }
@@ -140,7 +140,7 @@ impl<T> Vec<T> {
     pub fn last(self : Self) -> Option<T> {
         let len = raw_len(self.raw);
         if len > 0 {
-            Option::Some { raw_get(self.raw, len - 1) }
+            Option::Some(raw_get(self.raw, len - 1))
         } else {
             Option::None
         }

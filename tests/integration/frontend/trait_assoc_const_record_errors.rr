@@ -51,7 +51,7 @@ impl Placed for B {
 // A variant's payload is positional and has the variant's arity.
 // CHECK-DAG: `Split` expects 2 field(s), got 1
 impl Placed for C {
-    const PLACEMENT: Placement = Placement { devices: [], sharding: Sharding::Split { 1 } };
+    const PLACEMENT: Placement = Placement { devices: [], sharding: Sharding::Split(1) };
 }
 
 // Every field is a constant of its declared type.
@@ -59,7 +59,7 @@ impl Placed for C {
 impl Placed for D {
     const PLACEMENT: Placement = Placement {
         devices: [],
-        sharding: Sharding::Tiled { Tiling { dims: [1], axis: 1 + 1 } },
+        sharding: Sharding::Tiled(Tiling { dims: [1], axis: 1 + 1 }),
     };
 }
 
@@ -68,7 +68,7 @@ impl Placed for D {
 impl Placed for E {
     const PLACEMENT: Placement = Placement {
         devices: [],
-        sharding: Sharding::Tiled { Placement { devices: [], sharding: Sharding::Replicated } },
+        sharding: Sharding::Tiled(Placement { devices: [], sharding: Sharding::Replicated }),
     };
 }
 
@@ -76,7 +76,7 @@ impl Placed for E {
 // CHECK-DAG: `Sharding` has no variant `Whole`
 // CHECK-DAG: expected a constant of type `Sharding`, found an integer literal
 pub trait Shards {
-    const ONE: Sharding = Sharding { 1 };
+    const ONE: Sharding = Sharding(1);
     const TWO: Sharding = Sharding::Whole;
     const THREE: Sharding = 3;
     const FOUR: Tiling = Tiling { dims: true, axis: 0 };

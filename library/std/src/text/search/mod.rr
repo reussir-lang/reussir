@@ -231,7 +231,7 @@ impl TextView {
         core::object::unsafe_inc(text);
         let found = read(ptr::offset(text.unsafe_data_ptr(), self.offset as i64, PtrArithFlag::Inbounds), length);
         core::object::unsafe_dec(text);
-        if found < length { Option::Some { found } } else { Option::None }
+        if found < length { Option::Some(found) } else { Option::None }
     }
 
     /// The index of the first `byte` of the view, or `None`.

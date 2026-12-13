@@ -1806,7 +1806,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         Ok(())
     }
 
-    /// Lower a nullable constructor (`Nullable::NonNull{e}` or `Nullable::Null`)
+    /// Lower a nullable constructor (`Nullable::NonNull(e)` or `Nullable::Null`)
     /// to `reussir.nullable.create`, wrapping the pointer value (or building the
     /// null pointer when there is no inner expression).
     fn nullable_call<'b>(

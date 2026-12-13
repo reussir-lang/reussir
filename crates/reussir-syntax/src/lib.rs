@@ -531,7 +531,7 @@ mod tests {
     #[test]
     fn parses_generics_and_match() {
         json_of(
-            "enum List<T> { Nil, Cons(T, List<T>) }\nfn append(a : List<i32>, b : List<i32>) -> List<i32> {\n    match a {\n        List::Nil => b,\n        List::Cons(x, xs) => List::Cons{x, append(xs, b)}\n    }\n}",
+            "enum List<T> { Nil, Cons(T, List<T>) }\nfn append(a : List<i32>, b : List<i32>) -> List<i32> {\n    match a {\n        List::Nil => b,\n        List::Cons(x, xs) => List::Cons(x, append(xs, b))\n    }\n}",
         );
     }
 
@@ -589,7 +589,7 @@ mod tests {
     #[test]
     fn parses_regional_and_assign() {
         json_of(
-            "struct [regional] L<T> { v: T, next: [field] L<T> }\nregional fn push<T>(c : [flex] L<T>, e : T) { c->next := Nullable::NonNull{c} }",
+            "struct [regional] L<T> { v: T, next: [field] L<T> }\nregional fn push<T>(c : [flex] L<T>, e : T) { c->next := Nullable::NonNull(c) }",
         );
     }
 
@@ -1223,12 +1223,10 @@ mod tests {
     /// cstree's builder cache took a new node of up to three children to be
     /// an earlier one when kind, text length and a 32-bit hash of the
     /// children agreed, and each token text's interner key enters that hash.
-    /// Here the variable `vvvvvv` gets key 149353 and the literal `424242`
-    /// key 187378 (the comments only use up keys), and the `CtorArg` nodes
-    /// of `T::One{vvvvvv}` and `T::One{424242}` hash alike: the literal was
-    /// parsed as the variable, which is in scope in `second`, so `second`
-    /// returned its argument with no diagnostic. Assert the cache-key collision
-    /// too, so a hashing or interning change cannot silently weaken coverage.
+    /// The comments set the interner keys of `vvvvvv` and `424242` to 54004
+    /// and 144213. The two argument lists then have the same cache key.
+    /// A false cache hit makes `second` return its parameter instead of 424242.
+    /// Check the collision so a hash change cannot weaken the test.
     #[test]
     fn small_nodes_with_equal_hashes_stay_distinct() {
         let mut lines = vec![
@@ -1243,12 +1241,12 @@ mod tests {
             "}".to_owned(),
             String::new(),
         ];
-        lines.extend((0..149_330).map(|i| format!("// a{i}")));
-        lines.push("fn first(vvvvvv: u64) -> u64 { get(T::One{vvvvvv}) }".to_owned());
+        lines.extend((0..53_980).map(|i| format!("// a{i}")));
+        lines.push("fn first(vvvvvv: u64) -> u64 { get(T::One(vvvvvv)) }".to_owned());
         lines.push(String::new());
-        lines.extend((0..38_022).map(|i| format!("// b{i}")));
+        lines.extend((0..90_206).map(|i| format!("// b{i}")));
         lines.push("// second(n) returns 424242; with the bug it returns n.".to_owned());
-        lines.push("fn second(vvvvvv: u64) -> u64 { get(T::One{424242}) }".to_owned());
+        lines.push("fn second(vvvvvv: u64) -> u64 { get(T::One(424242)) }".to_owned());
         let source = lines.join("\n");
         let parse = parse(&source);
         assert!(parse.ok(), "errors: {:#?}", parse.errors);
@@ -1278,10 +1276,14 @@ mod tests {
         let args: Vec<_> = parse
             .root
             .descendants()
-            .filter(|n| n.kind() == SyntaxKind::CtorArg)
+            .filter(|n| {
+                n.kind() == SyntaxKind::ArgList
+                    && n.children()
+                        .any(|c| matches!(c.kind(), SyntaxKind::VarExpr | SyntaxKind::LiteralExpr))
+            })
             .collect();
         assert_eq!(args.len(), 2);
-        assert!(args[0].text() == "vvvvvv" && args[1].text() == "424242");
+        assert!(args[0].text() == "(vvvvvv)" && args[1].text() == "(424242)");
         let headers: Vec<_> = args
             .iter()
             .map(|arg| {

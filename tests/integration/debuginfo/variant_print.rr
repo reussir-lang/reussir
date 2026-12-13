@@ -72,19 +72,19 @@ fn inspect_snapshot(snap: Snapshot) -> i64 {
 }
 
 fn run(n: i64) -> i64 {
-    let a = inspect_shape(Shape::Rect{n, n + 1});
-    let b = inspect_shape(Shape::Circle{n * 2});
+    let a = inspect_shape(Shape::Rect(n, n + 1));
+    let b = inspect_shape(Shape::Circle(n * 2));
     let c = inspect_shape(Shape::Dot);
-    let d = inspect_list(List::Cons{n, List::Cons{n + 1, List::Nil}});
+    let d = inspect_list(List::Cons(n, List::Cons(n + 1, List::Nil)));
     let e = inspect_snapshot(Snapshot{
         origin: Point{x: n, y: n + 1},
-        shape: Shape::Circle{n + 2},
+        shape: Shape::Circle(n + 2),
         flag: true
     });
-    let f = inspect_tree(Tree::Node{
-        Tree::Leaf{1},
-        Tree::Node{Tree::Leaf{2}, Tree::Leaf{3}}
-    });
+    let f = inspect_tree(Tree::Node(
+        Tree::Leaf(1),
+        Tree::Node(Tree::Leaf(2), Tree::Leaf(3))
+    ));
     a + b + c + d + e + f
 }
 

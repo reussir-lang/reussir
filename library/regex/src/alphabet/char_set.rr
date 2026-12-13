@@ -192,7 +192,7 @@ impl CharSet {
 
     /// The stretches of members in order.
     pub fn spans(self: Self) -> List<Span> {
-        self.stretches.fold_right(List::Nil, |start, end, rest| List::Cons { Span { start: start, end: end }, rest })
+        self.stretches.fold_right(List::Nil, |start, end, rest| List::Cons(Span { start: start, end: end }, rest))
     }
 
     /// The stretches of members in order, one at a time: the key of an

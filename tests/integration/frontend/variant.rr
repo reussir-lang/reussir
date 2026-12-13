@@ -23,7 +23,7 @@ enum [value] Option<T> {
 }
 
 fn foo() -> Option<i32> {
-    Option::None{}
+    Option::None
 }
 
 enum RcOption<T> {
@@ -32,9 +32,9 @@ enum RcOption<T> {
 }
 
 fn bar() -> RcOption<i32> {
-    RcOption::None{}
+    RcOption::None
 }
 
 fn baz() -> RcOption<i32> {
-    RcOption::Some {1}
+    RcOption::Some(1)
 }
