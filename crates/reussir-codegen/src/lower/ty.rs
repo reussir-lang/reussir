@@ -367,7 +367,7 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
                     if let Some(record) = self.record_of(ty) {
                         match record.layout {
                             mir::RecordLayout::Opaque { drop_hook, .. } => hooks.push(drop_hook),
-                            mir::RecordLayout::Compound(fields) => {
+                            mir::RecordLayout::Compound(_, fields) => {
                                 pending.extend(fields.iter().map(|field| field.ty));
                             }
                             mir::RecordLayout::Variant(variants) => {
@@ -430,7 +430,7 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
                     .ok_or_else(|| LoweringError("variant index out of range".into()))?;
                 self.variant_payload_type(v)
             }
-            mir::RecordLayout::Compound(_) => err("variant payload requested for a struct record"),
+            mir::RecordLayout::Compound(..) => err("variant payload requested for a struct record"),
             mir::RecordLayout::Opaque { .. } => {
                 err("variant payload requested for an opaque `#[ffi]` record")
             }
@@ -482,7 +482,7 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
     /// to the still-incomplete handle instead of recursing forever.
     fn record_inner_type(&self, rec: &mir::RecordInstance<'tcx>) -> Result<Type<'c>> {
         let kind = match rec.layout {
-            mir::RecordLayout::Compound(_) => ReussirRecordKind::Compound,
+            mir::RecordLayout::Compound(..) => ReussirRecordKind::Compound,
             mir::RecordLayout::Variant(_) => ReussirRecordKind::Variant,
             // The payload of an opaque `#[ffi]` box is the foreign object
             // itself — there is no identified record layout to build.
@@ -516,7 +516,7 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
             mir::RecordLayout::Opaque { .. } => {
                 return err("an opaque `#[ffi]` record has no layout to complete");
             }
-            mir::RecordLayout::Compound(members) => {
+            mir::RecordLayout::Compound(_, members) => {
                 let mut tys = Vec::with_capacity(members.len());
                 let mut is_field = Vec::with_capacity(members.len());
                 for m in members {

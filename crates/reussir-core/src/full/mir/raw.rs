@@ -112,7 +112,7 @@ pub struct RecordDecl {
 #[derive(Clone, Debug)]
 pub enum RecordBody {
     /// A struct: ordered fields.
-    Compound(Vec<Member>),
+    Compound(crate::surface::CtorForm, Vec<Member>),
     /// An enum: one compound sub-record per variant, in declaration order.
     Variant(Vec<Variant>),
     /// An opaque `#[ffi]` instance: its Rust identity string and drop hook.
@@ -138,6 +138,7 @@ pub struct Member {
 pub struct Variant {
     pub symbol: String,
     pub name: String,
+    pub form: crate::surface::CtorForm<Vec<String>>,
     pub fields: Vec<Ty>,
 }
 

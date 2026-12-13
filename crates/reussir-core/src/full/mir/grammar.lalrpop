@@ -5,6 +5,7 @@
 //! `match` decision trees.
 
 use std::borrow::Cow;
+use crate::surface::CtorForm;
 
 use crate::full::mir::raw as raw;
 use crate::semi::const_eval::ConstScalar;
@@ -98,7 +99,7 @@ LaunchConfig: crate::launch::LaunchConfig = "launch" <l:@L> <s:"quoted"> <r:@R>
     =>? crate::launch::LaunchConfig::parse(&unescape_debug_str(s)).map_err(|_| lalrpop_util::ParseError::User { error: LexError { span: l..r } });
 
 RecordBody: (raw::Ty, raw::RecordBody, bool) = {
-    "struct" <t:Ty> "{" <ms:Comma<Member>> "}" => (t, raw::RecordBody::Compound(ms), false),
+    "struct" <t:Ty> <body:StructBody> => (t, body, false),
     "enum" <fixed:"fixed"?> <t:Ty> "{" <vs:Comma<Variant>> "}"
         => (t, raw::RecordBody::Variant(vs), fixed.is_some()),
     // An opaque `#[ffi]` instance: its Rust identity string and drop hook.
@@ -109,6 +110,15 @@ RecordBody: (raw::Ty, raw::RecordBody, bool) = {
         }, false),
 };
 
+StructBody: raw::RecordBody = {
+    "{" <ms:Comma<Member>> "}" => {
+        let form = if ms.iter().any(|m| m.name.is_none()) { CtorForm::Tuple } else { CtorForm::Named(()) };
+        raw::RecordBody::Compound(form, ms)
+    },
+    "(" <ms:Comma<Member>> ")" => raw::RecordBody::Compound(CtorForm::Tuple, ms),
+    => raw::RecordBody::Compound(CtorForm::Unit, vec![]),
+};
+
 /// A compound field: an optional `name:` prefix (absent for a tuple field), an
 /// optional `field` marker (a mutable `[field]` link), and its ground type.
 Member: raw::Member = <n:(<"quoted"> ":")?> <f:"field"?> <t:Ty>
@@ -117,8 +127,19 @@ Member: raw::Member = <n:(<"quoted"> ":")?> <f:"field"?> <t:Ty>
 /// An enum variant: its mangled payload symbol, source name, and ordered field
 /// types.
 Variant: raw::Variant =
-    "@" <symbol:Sym> <name:DebugName> "(" <fs:Comma<Ty>> ")"
-        => raw::Variant { symbol, name: name.into(), fields: fs };
+    "@" <symbol:Sym> <name:DebugName> <payload:VariantFields>
+        => raw::Variant { symbol, name: name.into(), form: payload.0, fields: payload.1 };
+
+VariantFields: (CtorForm<Vec<String>>, Vec<raw::Ty>) = {
+    "(" <fs:Comma<Ty>> ")" => (CtorForm::Tuple, fs),
+    "{" <fs:Comma<NamedPayload>> "}" => {
+        let (names, tys) = fs.into_iter().unzip();
+        (CtorForm::Named(names), tys)
+    },
+    => (CtorForm::Unit, vec![]),
+};
+
+NamedPayload: (String, raw::Ty) = <name:"quoted"> ":" <ty:Ty> => (name.into(), ty);
 
 /// A symbol body (after `@`).
 Sym: String = <s:"ident"> => s.into();

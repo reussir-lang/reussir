@@ -1507,7 +1507,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     .record_of(record_ty)
                     .ok_or_else(|| LoweringError("constant record has no layout".into()))?;
                 let field_tys: Vec<Ty<'tcx>> = match (rec.layout, variant) {
-                    (mir::RecordLayout::Compound(members), None) => {
+                    (mir::RecordLayout::Compound(_, members), None) => {
                         members.iter().map(|m| m.ty).collect()
                     }
                     (mir::RecordLayout::Variant(variants), Some(v)) => variants[*v].fields.to_vec(),
@@ -3399,7 +3399,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             .record_of(record_ty)
             .ok_or_else(|| LoweringError("projection base is not a record".into()))?;
         let members = match rec.layout {
-            mir::RecordLayout::Compound(ms) => ms,
+            mir::RecordLayout::Compound(_, ms) => ms,
             mir::RecordLayout::Variant(_) => return err("projection of an enum value"),
             mir::RecordLayout::Opaque { .. } => {
                 return err("projection of an opaque `#[ffi]` value");

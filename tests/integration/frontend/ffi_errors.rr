@@ -5,9 +5,6 @@
 #[ffi(rust = "::reussir_rt::collections::vec::Vec")]
 pub struct Vec<T>;
 
-// CHECK-DAG: a field-less record is an opaque FFI record and requires `#[ffi(rust = "path")]`
-pub struct Naked;
-
 // CHECK-DAG: an `#[ffi(rust = ...)]` record cannot declare fields or variants
 #[ffi(rust = "::x::Y")]
 pub struct WithFields { x: i64 }

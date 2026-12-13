@@ -68,11 +68,12 @@
 
 use crate::literal::Integer;
 use crate::semi::infer::Instantiation;
-use crate::semi::ty::{BigIntTy, Ty, TyKind};
-use crate::surface::{self, Const, PatternKind, Span};
+use crate::semi::ty::{BigIntTy, Flexivity, Ty, TyKind};
+use crate::surface::{self, Const, CtorForm, PatternKind, Span};
 use crate::utils::string::StringToken;
 
-use super::check::free_vars;
+use super::check::{Constructor, free_vars};
+use super::constructor::{CtorUse, tuple_indices};
 use super::ctxt::{Elaborator, RecordFields};
 use super::hir::{DecisionTree, Expr, ExprKind, IntRange, PatVarRef, SwitchCases, VarId};
 
@@ -366,30 +367,11 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let mut arm_spans = Vec::with_capacity(arms.len());
         for (i, (pat, body)) in arms.iter().enumerate() {
             let mark = self.vars.mark();
-            fn names(kind: &PatternKind, out: &mut Vec<reussir_syntax::kind::TokenKey>) {
-                match kind {
-                    PatternKind::Bind(name) => out.push(*name),
-                    PatternKind::Tuple(fields) => fields.iter().for_each(|p| names(p, out)),
-                    PatternKind::Ctor(ctor) => ctor.args.iter().for_each(|a| names(&a.kind, out)),
-                    _ => {}
-                }
-            }
             let alias = bigint_var.map(|v| {
                 let def = self.vars.def(v).clone();
                 self.vars.fresh(def.name, scrut_ty, def.span)
             });
-            let mut bound_names = Vec::new();
-            names(&pat.kind(), &mut bound_names);
-            let mut seen = rustc_hash::FxHashSet::default();
-            for name in bound_names {
-                if !seen.insert(name) {
-                    self.error(
-                        Some(pat.span()),
-                        format!("duplicate binding `{}` in match pattern", self.sym(name)),
-                    );
-                }
-            }
-            let p = self.check_pat(&pat.kind(), Some(pat.span()), scrut_ty);
+            let p = self.check_pattern(pat, scrut_ty, "match");
             let guard = pat.guard().map(|g| {
                 let bool_ty = self.tcx.mk_bool();
                 self.check_expr(&g, bool_ty)
@@ -460,6 +442,87 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
 
     // ----- pattern type-checking -----
 
+    fn check_pattern(
+        &mut self,
+        pattern: &surface::Pattern,
+        ty: Ty<'tcx>,
+        context: &str,
+    ) -> Pat<'tcx> {
+        let span = Some(pattern.span());
+        let mut seen = rustc_hash::FxHashSet::default();
+        for name in pattern.binding_names() {
+            if !seen.insert(name) {
+                self.error(
+                    span,
+                    format!(
+                        "duplicate binding `{}` in {context} pattern",
+                        self.sym(name)
+                    ),
+                );
+            }
+        }
+        self.check_pat(&pattern.kind(), span, ty)
+    }
+
+    /// A let binding projects each variable from a single evaluation of the value.
+    pub(super) fn bind_let_pattern(
+        &mut self,
+        pattern: &surface::Pattern,
+        root: VarId,
+        ty: Ty<'tcx>,
+        out: &mut Vec<Expr<'tcx>>,
+    ) {
+        let pat = self.check_pattern(pattern, ty, "destructuring");
+        let span = Some(pattern.span());
+        self.bind_product(&pat, root, &mut Vec::new(), span, out);
+    }
+
+    fn bind_product(
+        &mut self,
+        pattern: &Pat<'tcx>,
+        root: VarId,
+        path: &mut Vec<u32>,
+        span: Option<Span>,
+        out: &mut Vec<Expr<'tcx>>,
+    ) {
+        match pattern {
+            Pat::Wild => {}
+            Pat::Bind(var) => {
+                let base = self.mk_expr(ExprKind::Var(root), self.vars.def(root).ty, span);
+                let name = self.vars.def(*var).name;
+                let ty = self.vars.def(*var).ty;
+                let value = if path.is_empty() {
+                    base
+                } else {
+                    self.mk_expr(ExprKind::Proj(Box::new(base), path.clone()), ty, span)
+                };
+                out.push(self.mk_expr(
+                    ExprKind::Let {
+                        var: *var,
+                        name,
+                        span,
+                        value: Box::new(value),
+                    },
+                    self.tcx.mk_unit(),
+                    span,
+                ));
+            }
+            Pat::Ctor {
+                ctor: Ctor::Product,
+                fields,
+            } => {
+                for (i, field) in fields.iter().enumerate() {
+                    path.push(i as u32);
+                    self.bind_product(field, root, path, span, out);
+                    path.pop();
+                }
+            }
+            Pat::Ctor { .. } => {
+                self.error(span, "let destructuring requires an irrefutable pattern")
+            }
+        }
+    }
+
     /// Type-check a surface pattern against `ty`, allocating binders into the
     /// current scope, and return the typed [`Pat`]. `span` is the pattern's
     /// source span, used to blame any error; nested sub-patterns (a constructor's
@@ -469,11 +532,16 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let ty = self.infer.shallow_resolve(ty);
         match kind {
             PatternKind::Wildcard => Pat::Wild,
-            PatternKind::Tuple(patterns) => {
+            PatternKind::Tuple(patterns, rest) => {
                 let fields = match ty.kind() {
                     TyKind::Unit if patterns.is_empty() => &[][..],
-                    TyKind::Tuple(fields) if fields.len() == patterns.len() => *fields,
-                    TyKind::Hole(_) => {
+                    TyKind::Tuple(fields)
+                        if fields.len() == patterns.len()
+                            || (rest.is_some() && fields.len() >= patterns.len()) =>
+                    {
+                        *fields
+                    }
+                    TyKind::Hole(_) if rest.is_none() => {
                         let fields: Vec<_> =
                             patterns.iter().map(|_| self.infer.new_hole_ty()).collect();
                         let want = self.tcx.mk_tuple(&fields);
@@ -492,10 +560,12 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                         return Pat::Wild;
                     }
                 };
-                let fields = patterns
-                    .iter()
+                let fields = tuple_indices(fields.len(), patterns.len(), *rest)
+                    .into_iter()
                     .zip(fields)
-                    .map(|(p, &t)| self.check_pat(p, span, t))
+                    .map(|(arg, &t)| {
+                        arg.map_or(Pat::Wild, |i| self.check_pat(&patterns[i], span, t))
+                    })
                     .collect();
                 Pat::Ctor {
                     ctor: Ctor::Product,
@@ -503,7 +573,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 }
             }
             PatternKind::Bind(name) => {
-                let var = self.vars.fresh(*name, ty, None);
+                let var = self.vars.fresh(*name, ty, span);
                 Pat::Bind(var)
             }
             PatternKind::Const(c) => self.check_const_pat(c, span, ty),
@@ -567,36 +637,13 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         span: Option<Span>,
         ty: Ty<'tcx>,
     ) -> Pat<'tcx> {
-        // An `Arc<Enum<…>>` scrutinee dispatches on the inner enum's
-        // constructors; the pattern spelling is the plain one. The coloring
-        // is the atomic context of everything inside, though: bare shared
-        // fields bind at their promoted (`Arc`) types (§3.3).
-        let arced = matches!(self.infer.shallow_resolve(ty).kind(), TyKind::Arc(_));
-        let ty = self.peel_arc(ty);
-        // Expand `import` bindings so an imported qualifier (`L::Cons` with
-        // `import pkg::List as L`, or an imported `Nullable`) matches the
-        // same as its full spelling.
-        let expanded_pat;
-        let ctor = match self.expand_path(&ctor.path) {
-            Some(path) => {
-                expanded_pat = surface::CtorPat {
-                    path,
-                    args: ctor.args.clone(),
-                    has_ellipsis: ctor.has_ellipsis,
-                    is_named: ctor.is_named,
-                };
-                &expanded_pat
-            }
-            None => ctor,
-        };
-        // The built-in nullable constructors, by the same qualifier convention
-        // as [`Elaborator::infer_ctor`] on the expression side: the canonical
-        // `core::intrinsic::nullable::Nullable::…`, or the prelude's bare
-        // `Nullable::…` when no user record shadows the name.
-        if ctor.path.segments.last().map(|k| self.sym(*k)) == Some("Nullable")
-            && self.ctor_qualifier_prelude_applies(&ctor.path, "nullable")
-        {
-            return self.check_nullable_pat(ctor, span, ty);
+        // Patterns on Arc use the inner record's constructors.
+        let (ty, arced) = self.peel_arc_with_flag(ty);
+        let expanded = self.expand_path(&ctor.path);
+        let path = expanded.as_ref().unwrap_or(&ctor.path);
+        let resolved = self.lookup_ctor(path);
+        if matches!(resolved, Some(Constructor::Nullable)) {
+            return self.check_nullable_pat(ctor, path.basename, span, ty);
         }
         let Some((def, args)) = self.ctor_enum(ty) else {
             let shown = self.infer.resolve(ty);
@@ -609,58 +656,109 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             );
             return Pat::Wild;
         };
-        // The enum is named by the path qualifier (`Enum::Variant`, possibly
-        // module-qualified: `m::Enum::Variant`), resolved to its def; bare
-        // `Variant` falls back to the scrutinee's own record def.
-        let want = ctor.path.basename;
-        let enum_def = match ctor.path.segments.last() {
-            Some(&seg) => match self.resolve_ctor_qualifier(&ctor.path) {
-                Some(d) => {
-                    self.record_use(seg);
-                    d
-                }
-                None => {
-                    if let Some(msg) = self.extern_private_ctor_msg(&ctor.path) {
-                        self.error(span, msg);
-                        return Pat::Wild;
-                    }
-                    let hint = self.record_suggestion(seg);
-                    self.error(span, format!("unknown enum `{}`{hint}", self.sym(seg)));
-                    return Pat::Wild;
-                }
-            },
-            None => def,
-        };
-        let Some(record) = self.records.get(&enum_def).cloned() else {
-            self.error(span, "unknown enum".to_string());
+        let Some(record) = self.records.get(&def).cloned() else {
             return Pat::Wild;
         };
-        // Struct patterns do not exist (only enum-variant and Nullable
-        // constructors match); if they ever land, private-field bindings must
-        // gate on `may_access_private_fields` like projection does.
-        let Some(RecordFields::Variants(variants)) = &record.fields else {
-            self.error(span, "not an enum".to_string());
+        let Some(decl) = &record.fields else {
             return Pat::Wild;
         };
-        let Some(vidx) = variants.iter().position(|v| v.name == want) else {
-            self.error(span, format!("no variant `{}`", self.sym(want)));
-            return Pat::Wild;
+        let (found, variant) = match resolved {
+            Some(Constructor::Struct(d)) => {
+                self.record_use(path.basename);
+                (d, None)
+            }
+            Some(Constructor::Variant(d, name)) => {
+                self.record_use(*path.segments.last().expect("qualified variant"));
+                (d, Some(name))
+            }
+            // Preserve the unqualified variant spelling in a match on a known enum.
+            None if path.segments.is_empty() && matches!(decl, RecordFields::Variants(_)) => {
+                (def, Some(path.basename))
+            }
+            _ => {
+                self.unknown_ctor(path, span);
+                return Pat::Wild;
+            }
         };
-
-        let payload = variants[vidx].fields.clone();
-        if ctor.args.len() > payload.len()
-            || (!ctor.has_ellipsis && ctor.args.len() != payload.len())
-        {
+        if found != def {
             self.error(
                 span,
                 format!(
-                    "variant `{}` has {} field(s), but the pattern binds {}",
-                    self.sym(want),
-                    payload.len(),
-                    ctor.args.len()
+                    "constructor `{}` does not match `{}`",
+                    self.path_display(path),
+                    self.ty_display(ty)
                 ),
             );
+            return Pat::Wild;
         }
+        let (head, variant, form) = match (decl, variant) {
+            (RecordFields::Variants(vs), Some(name)) => {
+                let Some(i) = self.variant_index(def, record.name, name, span) else {
+                    return Pat::Wild;
+                };
+                (Ctor::Variant(i), Some(i), vs[i].form.form())
+            }
+            (RecordFields::Variants(_), None) => {
+                self.error(
+                    span,
+                    format!("expected a variant of `{}`", self.sym(record.name)),
+                );
+                return Pat::Wild;
+            }
+            (RecordFields::Opaque, _) => {
+                self.error(
+                    span,
+                    format!(
+                        "`{}` is opaque and cannot be destructured",
+                        self.sym(record.name)
+                    ),
+                );
+                return Pat::Wild;
+            }
+            _ => (Ctor::Product, None, decl.struct_form()),
+        };
+        let types = self.pattern_field_types(&record, args, ty, variant, arced);
+        let (indices, _) =
+            self.match_ctor_fields(path.basename, form, &types, CtorUse::Pattern(ctor), span);
+        let private = !self.may_access_private_fields(def);
+        let fields = indices
+            .into_iter()
+            .enumerate()
+            .map(|(i, arg)| {
+                let Some(arg) = arg else {
+                    return Pat::Wild;
+                };
+                if private {
+                    let visibility = match decl {
+                        RecordFields::Named(fs) => fs[i].3,
+                        RecordFields::Unnamed(fs) => fs[i].2,
+                        _ => surface::Visibility::Public,
+                    };
+                    if visibility == surface::Visibility::Private {
+                        let field = types[i]
+                            .0
+                            .map_or_else(|| i.to_string(), |n| self.sym(n).to_owned());
+                        let record = self.defs.path(def).display(self.resolver);
+                        self.error(
+                            span,
+                            format!("field `{field}` of record `{record}` is private"),
+                        );
+                    }
+                }
+                self.check_pat(&ctor.args[arg].kind, span, types[i].1)
+            })
+            .collect();
+        Pat::Ctor { ctor: head, fields }
+    }
+
+    fn pattern_field_types(
+        &mut self,
+        record: &super::ctxt::Record<'tcx>,
+        args: &[Ty<'tcx>],
+        ty: Ty<'tcx>,
+        variant: Option<usize>,
+        arced: bool,
+    ) -> Vec<(Option<reussir_syntax::kind::TokenKey>, Ty<'tcx>)> {
         let inst = Instantiation::from_pairs(
             record
                 .ty_params
@@ -668,33 +766,11 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 .map(|(_, g)| *g)
                 .zip(args.iter().copied()),
         );
-        // Recurse into each declared field. Missing trailing fields (e.g. behind
-        // a `..` ellipsis or an arity error) are treated as wildcards.
-        let group = if arced {
-            self.arc_recursive_group(enum_def)
-        } else {
-            rustc_hash::FxHashSet::default()
+        let flex = match *ty.kind() {
+            TyKind::Record { flex, .. } => flex,
+            _ => Flexivity::Irrelevant,
         };
-        let fields = payload
-            .iter()
-            .enumerate()
-            .map(|(i, decl)| {
-                let field_ty = self.instantiate_ty(*decl, &inst);
-                let field_ty = if arced {
-                    self.arc_promote_member_ty(&group, field_ty)
-                } else {
-                    field_ty
-                };
-                match ctor.args.get(i) {
-                    Some(arg) => self.check_pat(&arg.kind, span, field_ty),
-                    None => Pat::Wild,
-                }
-            })
-            .collect();
-        Pat::Ctor {
-            ctor: Ctor::Variant(vidx),
-            fields,
-        }
+        self.ctor_field_types(record, variant, &inst, flex, arced)
     }
 
     /// `Nullable::NonNull(p)` / `Nullable::Null` patterns against a
@@ -703,6 +779,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     fn check_nullable_pat(
         &mut self,
         ctor: &surface::CtorPat,
+        variant: reussir_syntax::kind::TokenKey,
         span: Option<Span>,
         ty: Ty<'tcx>,
     ) -> Pat<'tcx> {
@@ -728,41 +805,25 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 return Pat::Wild;
             }
         };
-        match self.sym(ctor.path.basename) {
-            "NonNull" => {
-                if ctor.args.len() != 1 {
-                    self.error(
-                        span,
-                        format!(
-                            "`Nullable::NonNull` binds exactly 1 value, but the \
-                             pattern binds {}",
-                            ctor.args.len()
-                        ),
-                    );
-                }
-                let field = match ctor.args.first() {
-                    Some(arg) => self.check_pat(&arg.kind, span, inner),
-                    None => Pat::Wild,
-                };
-                Pat::Ctor {
-                    ctor: Ctor::NonNull,
-                    fields: vec![field],
-                }
-            }
-            "Null" => {
-                if !ctor.args.is_empty() {
-                    self.error(span, "`Nullable::Null` binds no values");
-                }
-                Pat::Ctor {
-                    ctor: Ctor::Null,
-                    fields: Vec::new(),
-                }
-            }
+        let (head, form, fields): (_, _, &[_]) = match self.sym(variant) {
+            "NonNull" => (Ctor::NonNull, CtorForm::Tuple, &[(None, inner)]),
+            "Null" => (Ctor::Null, CtorForm::Unit, &[]),
             other => {
                 self.error(span, format!("unknown nullable constructor `{other}`"));
-                Pat::Wild
+                return Pat::Wild;
             }
-        }
+        };
+        let (indices, _) =
+            self.match_ctor_fields(variant, form, fields, CtorUse::Pattern(ctor), span);
+        let fields = indices
+            .into_iter()
+            .map(|arg| {
+                arg.map_or(Pat::Wild, |i| {
+                    self.check_pat(&ctor.args[i].kind, span, inner)
+                })
+            })
+            .collect();
+        Pat::Ctor { ctor: head, fields }
     }
 
     // ----- the matrix compiler -----
@@ -837,9 +898,13 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
 
         let cases = match family {
             Family::Product => {
+                let members;
                 let fields = match col_ty.kind() {
                     TyKind::Tuple(fields) => *fields,
-                    _ => &[],
+                    _ => {
+                        members = self.record_field_tys(col_ty, None);
+                        &members
+                    }
                 };
                 let sub = self.specialize_constructor(&m, j, Ctor::Product, &occ, fields);
                 return self.compile_match(sub, reached, exhaustive);
@@ -850,7 +915,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 let n = self.variant_count(col_ty);
                 let mut subtrees = Vec::with_capacity(n);
                 for v in 0..n {
-                    let child_tys = self.variant_field_tys(col_ty, v);
+                    let child_tys = self.record_field_tys(col_ty, Some(v));
                     let sub =
                         self.specialize_constructor(&m, j, Ctor::Variant(v), &occ, &child_tys);
                     subtrees.push(self.compile_match(sub, reached, exhaustive));
@@ -1353,31 +1418,17 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
 
     /// The field types of variant `v` of the enum at `ty`, instantiated with the
     /// enum's type arguments.
-    fn variant_field_tys(&mut self, ty: Ty<'tcx>, v: usize) -> Vec<Ty<'tcx>> {
-        let ty = self.peel_arc(ty);
+    fn record_field_tys(&mut self, ty: Ty<'tcx>, variant: Option<usize>) -> Vec<Ty<'tcx>> {
+        let (ty, arced) = self.peel_arc_with_flag(ty);
         let Some((def, args)) = self.ctor_enum(ty) else {
             return Vec::new();
         };
         let Some(record) = self.records.get(&def).cloned() else {
             return Vec::new();
         };
-        let Some(RecordFields::Variants(variants)) = &record.fields else {
-            return Vec::new();
-        };
-        let Some(var) = variants.get(v) else {
-            return Vec::new();
-        };
-        let payload = var.fields.clone();
-        let inst = Instantiation::from_pairs(
-            record
-                .ty_params
-                .iter()
-                .map(|(_, g)| *g)
-                .zip(args.iter().copied()),
-        );
-        payload
-            .iter()
-            .map(|t| self.instantiate_ty(*t, &inst))
+        self.pattern_field_types(&record, args, ty, variant, arced)
+            .into_iter()
+            .map(|(_, t)| t)
             .collect()
     }
 

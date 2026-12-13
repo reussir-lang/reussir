@@ -470,15 +470,14 @@ impl Parser<'_> {
             self.generic_param_list();
         }
         if self.at(LBrace) {
-            self.named_fields();
+            self.named_fields(false);
         } else if self.at(LParen) {
             self.unnamed_fields();
             if self.at(Semicolon) {
                 self.bump();
             }
         } else if self.at(Semicolon) {
-            // A field-less declaration (`struct V<T>;`): an opaque record,
-            // only meaningful with an `#[ffi(...)]` attribute.
+            // A unit struct, or an opaque record with `#[ffi(...)]`.
             self.bump();
         } else {
             self.error("expected `{` (named fields), `(` (unnamed fields), or `;`");
@@ -487,21 +486,23 @@ impl Parser<'_> {
     }
 
     /// `{ pub? name: [field]? type, ... }`.
-    fn named_fields(&mut self) {
+    fn named_fields(&mut self, variant: bool) {
         let m = self.start();
         self.expect(LBrace);
         while !self.at(RBrace) && !self.at_eof() {
             let f = self.start();
             // `pub` is also a legal field name (no reserved words); it is a
             // visibility marker only when not immediately followed by `:`.
-            if self.at(PubKw) && self.nth(1) != Colon {
+            if !variant && self.at(PubKw) && self.nth(1) != Colon {
                 let v = self.start();
                 self.bump();
                 v.complete(self, VisFlag);
             }
             self.expect_ident("a field name");
             self.expect(Colon);
-            self.field_flag_opt();
+            if !variant {
+                self.field_flag_opt();
+            }
             self.type_();
             f.complete(self, NamedField);
             if self.at(Comma) {
@@ -552,7 +553,9 @@ impl Parser<'_> {
         while !self.at(RBrace) && !self.at_eof() {
             let v = self.start();
             self.expect_ident("a variant name");
-            if self.at(LParen) {
+            if self.at(LBrace) {
+                self.named_fields(true);
+            } else if self.at(LParen) {
                 self.bump();
                 while !self.at(RParen) && !self.at_eof() {
                     self.type_();
@@ -746,7 +749,7 @@ impl Parser<'_> {
     fn path_impl(&mut self, in_import: bool) {
         let m = self.start();
         self.expect_ident("a path segment");
-        while self.at(PathSep) && !(in_import && self.nth(1) == LBrace) {
+        while self.at(PathSep) && self.nth(1) != LAngle && !(in_import && self.nth(1) == LBrace) {
             self.bump();
             self.expect_ident("a path segment");
         }
@@ -912,8 +915,13 @@ impl Parser<'_> {
                 self.bump();
                 let mut comma = false;
                 let mut count = 0;
+                let mut rest = false;
                 while !self.at(RParen) && !self.at_eof() {
-                    self.pattern_kind_in(binding);
+                    if self.at(DotDot) {
+                        self.pat_rest(&mut rest);
+                    } else {
+                        self.pattern_kind_in(binding);
+                    }
                     count += 1;
                     if !self.at(Comma) {
                         break;
@@ -924,7 +932,7 @@ impl Parser<'_> {
                 self.expect(RParen);
                 m.complete(
                     self,
-                    if count == 1 && !comma {
+                    if count == 1 && !comma && !rest {
                         ParenPat
                     } else {
                         TuplePat
@@ -990,34 +998,40 @@ impl Parser<'_> {
         }
     }
 
-    /// Constructor pattern arguments with an optional trailing `..` (and a
-    /// tolerated trailing comma). The brace form takes named arguments
-    /// (`name` or `name: pattern`), the paren form positional ones.
+    fn pat_rest(&mut self, seen: &mut bool) {
+        if *seen {
+            self.error("a pattern can contain only one `..`");
+        }
+        *seen = true;
+        let rest = self.start();
+        self.bump();
+        rest.complete(self, PatRest);
+    }
+
+    /// A positional `..` can precede a suffix. In braces it must come last.
     fn ctor_pat_args(&mut self, open: SyntaxKind, close: SyntaxKind) {
         let named = open == LBrace;
         let m = self.start();
         self.expect(open);
-        loop {
-            if self.at(close) || self.at_eof() {
-                break;
-            }
+        let mut rest = false;
+        while !self.at(close) && !self.at_eof() {
             if self.at(DotDot) {
-                let r = self.start();
-                self.bump();
-                r.complete(self, PatRest);
-                break;
-            }
-            let arg = self.start();
-            if named {
-                self.expect_ident("a field name or pattern");
-                if self.at(Colon) {
-                    self.bump();
-                    self.pattern_kind();
+                self.pat_rest(&mut rest);
+                if named {
+                    if !self.at(close) {
+                        self.error("`..` must be the last field in a struct pattern");
+                    }
+                    break;
                 }
             } else {
-                self.pattern_kind();
+                let arg = self.start();
+                if !named || self.field_label() {
+                    self.pattern_kind();
+                } else {
+                    self.expect_ident("a field name or an index followed by `:`");
+                }
+                arg.complete(self, PatArg);
             }
-            arg.complete(self, PatArg);
             if self.at(Comma) {
                 self.bump();
             } else {
@@ -1026,5 +1040,26 @@ impl Parser<'_> {
         }
         self.expect(close);
         m.complete(self, PatArgList);
+    }
+
+    /// Consume an explicit field label. A bare identifier is shorthand.
+    pub(crate) fn field_label(&mut self) -> bool {
+        if (self.at_ident_like() || self.at(IntLit)) && self.nth(1) == Colon {
+            if self.at(IntLit) {
+                let index = self.current_text();
+                if !index.bytes().all(|b| b.is_ascii_digit())
+                    || (index.len() > 1 && index.starts_with('0'))
+                {
+                    self.error(
+                        "a tuple field index must be a decimal integer without leading zeros",
+                    );
+                }
+            }
+            self.bump();
+            self.bump();
+            true
+        } else {
+            false
+        }
     }
 }
