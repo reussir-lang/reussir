@@ -576,6 +576,17 @@ mod tests {
     }
 
     #[test]
+    fn patterns_take_type_arguments_on_constructor_paths() {
+        let json = json_of(
+            "fn f(x: Opt<i32>) -> i32 { match x { Opt::<i32>::Some(n) => n, none::<_> => 0 } }",
+        );
+        let text = json.to_string();
+        assert!(text.contains(r#""patCtorTyArgs":["#), "{text}");
+        assert!(!text.contains("BindPat"), "{text}");
+        assert!(!parse("fn f(x: Opt<i32>) { match x { Opt::Some::(n) => n } }").ok());
+    }
+
+    #[test]
     fn rejects_misplaced_rest_and_positional_braces() {
         for source in [
             "fn f() { Pair { 1, 2 } }",

@@ -444,7 +444,7 @@ impl Parser<'_> {
         self.bump(); // let
         if self.at(LParen)
             || self.at(Underscore)
-            || (self.at_ident_like() && matches!(self.nth(1), PathSep | LParen | LBrace))
+            || (self.at_ident_like() && matches!(self.nth(1), PathSep | LParen | LBrace | LAngle))
         {
             let pat = self.start();
             self.binding_pattern();
@@ -602,6 +602,22 @@ impl Parser<'_> {
     /// function call, or plain variable.
     fn path_based_expr(&mut self, allow_struct: bool) -> CompletedMarker {
         let m = self.start();
+        let has_ty_args = self.value_path();
+        if self.at(LBrace) && allow_struct {
+            self.ctor_arg_list();
+            m.complete(self, CtorCallExpr)
+        } else if self.at(LParen) {
+            self.arg_list();
+            m.complete(self, FuncCallExpr)
+        } else if has_ty_args {
+            m.complete(self, CtorCallExpr)
+        } else {
+            m.complete(self, VarExpr)
+        }
+    }
+
+    /// Expressions and patterns admit type arguments on the same paths.
+    pub(super) fn value_path(&mut self) -> bool {
         self.path();
         let turbofish = self.at(PathSep) && self.nth(1) == LAngle;
         if turbofish {
@@ -618,17 +634,7 @@ impl Parser<'_> {
             self.bump();
             self.path();
         }
-        if self.at(LBrace) && allow_struct {
-            self.ctor_arg_list();
-            m.complete(self, CtorCallExpr)
-        } else if self.at(LParen) {
-            self.arg_list();
-            m.complete(self, FuncCallExpr)
-        } else if has_ty_args {
-            m.complete(self, CtorCallExpr)
-        } else {
-            m.complete(self, VarExpr)
-        }
+        has_ty_args
     }
 
     /// Speculatively parse `<T, _, U>` type arguments; `a < b` must fall

@@ -1154,7 +1154,7 @@ pub fn arc_inner_rejection<'tcx>(
     }
 }
 
-fn is_concretely_non_pointer(t: Ty<'_>) -> bool {
+pub(super) fn is_concretely_non_pointer(t: Ty<'_>) -> bool {
     matches!(
         t.kind(),
         TyKind::Tuple(_)

@@ -37,3 +37,39 @@ fn too_few_payload(n: u64) -> Sharding {
 fn unit_payload(n: u64) -> Sharding {
     Sharding::Replicated(n)
 }
+
+struct Wrap<T>(T);
+
+// CHECK-DAG: `Wrap` expects 1 type argument(s), got 2
+fn too_many_type_args(n: u64) -> Wrap<u64> {
+    Wrap::<u64, u64>(n)
+}
+
+// CHECK-DAG: type mismatch: expected `u64`, found `bool`
+fn pattern_type_arg(w: Wrap<u64>) -> u64 {
+    let Wrap::<bool>(n) = w;
+    n
+}
+
+impl<T> Wrap<T> {
+    // CHECK-DAG: `Self` takes no type arguments
+    fn self_type_args(n: T) -> Self {
+        Self::<T>(n)
+    }
+
+    // CHECK-DAG: type mismatch: expected `Wrap<u64>`, found `Wrap<T>`
+    fn self_pattern(w: Wrap<u64>) -> u64 {
+        let Self(n) = w;
+        n
+    }
+}
+
+// CHECK-DAG: unknown function `Self`
+fn self_outside_impl(n: u64) -> Wrap<u64> {
+    Self(n)
+}
+
+// CHECK-DAG: `Nullable` inner type `u64` is not a pointer-like type
+fn nullable_type_arg() -> Nullable<u64> {
+    Nullable::<u64>::Null
+}

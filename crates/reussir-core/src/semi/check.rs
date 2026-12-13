@@ -6347,7 +6347,16 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         if qualifier == Some("Arc") && self.ctor_qualifier_prelude_applies(path, "arc") {
             return Some(Constructor::Arc(Some(path.basename)));
         }
-        if let Some(def) = self.resolve_ctor_qualifier(path)
+        let alias = self
+            .ctor_alias(path)
+            .and_then(|t| self.ctor_enum(t))
+            .map(|(def, _)| def);
+        if path.segments.is_empty() {
+            return alias
+                .or_else(|| self.resolve_record_ref(path))
+                .map(Constructor::Struct);
+        }
+        if let Some(def) = alias.or_else(|| self.resolve_ctor_qualifier(path))
             && let Some(RecordFields::Variants(vs)) = &self.records[&def].fields
             && vs.iter().any(|v| v.name == path.basename)
         {
@@ -6387,8 +6396,13 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             );
             return self.poison(span);
         }
-        match ctor {
-            Constructor::Nullable => self.infer_nullable(path.basename, args, span),
+        let alias = self.ctor_alias(path);
+        if alias.is_some() && !ty_args.is_empty() {
+            self.error(span, "`Self` takes no type arguments");
+            return self.poison(span);
+        }
+        let value = match ctor {
+            Constructor::Nullable => self.infer_nullable(path.basename, ty_args, args, span),
             Constructor::Arc(variant) => self.infer_arc_ctor(ty_args, variant, args, span),
             Constructor::Variant(def, variant) => {
                 let name = *path.segments.last().expect("a variant path is qualified");
@@ -6399,7 +6413,11 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 self.record_use(path.basename);
                 self.infer_struct_def(def, path.basename, ty_args, args, false, span)
             }
+        };
+        if let Some(alias) = alias {
+            self.expect(value.ty, alias, span);
         }
+        value
     }
 
     pub(super) fn unknown_ctor(&mut self, path: &surface::Path, span: Option<Span>) {
@@ -6514,6 +6532,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     fn infer_nullable(
         &mut self,
         variant: TokenKey,
+        ty_args: &[Option<surface::Type>],
         args: CtorArgs<'_>,
         span: Option<Span>,
     ) -> Expr<'tcx> {
@@ -6530,14 +6549,30 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         if !valid {
             return self.poison(span);
         }
-        let value = indices
+        self.check_ctor_arity(variant, ty_args.len(), 1, span);
+        let explicit = ty_args
             .first()
-            .copied()
-            .flatten()
-            .map(|i| Box::new(self.infer_expr(args.expr(i))));
-        let inner = value
-            .as_ref()
-            .map_or_else(|| self.infer.new_hole_ty(), |e| e.ty);
+            .and_then(Option::as_ref)
+            .map(|t| self.eval_type(t));
+        let value = indices.first().copied().flatten().map(|i| {
+            Box::new(match explicit {
+                Some(ty) => self.check_expr(args.expr(i), ty),
+                None => self.infer_expr(args.expr(i)),
+            })
+        });
+        let inner = explicit
+            .or_else(|| value.as_ref().map(|e| e.ty))
+            .unwrap_or_else(|| self.infer.new_hole_ty());
+        let resolved = self.infer.shallow_resolve(inner);
+        if super::ty_eval::is_concretely_non_pointer(resolved) {
+            self.error(
+                span,
+                format!(
+                    "`Nullable` inner type `{}` is not a pointer-like type",
+                    self.ty_display(resolved)
+                ),
+            );
+        }
         self.mk_expr(
             ExprKind::NullableCall(value),
             self.tcx.mk_nullable(inner),
@@ -6600,14 +6635,15 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         // Checking continues past a private field (no poison — matches the
         // regional check above).
         self.report_private_ctor_fields(def, span);
-        let inst = self.instantiate(&record.generics_as_decls(), ty_args, span);
+        self.check_ctor_arity(record.name, ty_args.len(), record.ty_params.len(), span);
+        let inst = self.instantiate(&record.ty_params, ty_args, span);
         let Some(decl) = &record.fields else {
             return self.poison(span);
         };
         let fields = self.ctor_field_types(&record, None, &inst, Flexivity::Flex, arc);
         let (checked, prelude) =
             self.check_ctor_args(name, decl.struct_form(), args, &fields, span);
-        let ty_args = self.inst_args(&record.generics_as_decls(), &inst);
+        let ty_args = self.inst_args(&record.ty_params, &inst);
         let result = self.record_ty(&record, &inst);
         self.finish_ctor(
             ExprKind::CompoundCall {
@@ -6651,11 +6687,12 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return self.poison(span);
         };
         self.require_bigint(def, span);
-        let inst = self.instantiate(&record.generics_as_decls(), ty_args, span);
+        self.check_ctor_arity(record.name, ty_args.len(), record.ty_params.len(), span);
+        let inst = self.instantiate(&record.ty_params, ty_args, span);
         let fields = self.ctor_field_types(&record, Some(vidx), &inst, Flexivity::Flex, arc);
         let (checked, prelude) =
             self.check_ctor_args(variant, variants[vidx].form.form(), args, &fields, span);
-        let ty_args = self.inst_args(&record.generics_as_decls(), &inst);
+        let ty_args = self.inst_args(&record.ty_params, &inst);
         let result = self.record_ty(&record, &inst);
         self.finish_ctor(
             ExprKind::VariantCall {
@@ -7647,12 +7684,5 @@ fn tree_occurrences<'tcx>(
                 tree_occurrences(null, used, bound);
             }
         },
-    }
-}
-
-impl<'tcx> super::ctxt::Record<'tcx> {
-    /// The record's generics as `(name, id)` declaration pairs.
-    fn generics_as_decls(&self) -> Vec<(TokenKey, GenericId)> {
-        self.ty_params.clone()
     }
 }

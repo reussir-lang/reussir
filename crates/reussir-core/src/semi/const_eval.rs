@@ -368,10 +368,18 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     ) -> Option<ConstValue<'tcx>> {
         let span = Some(expr.span());
         let kind = expr.kind();
-        let (path, args) = match &kind {
-            surface::ExprKind::CtorCallExpr(ctor) => (&ctor.name, CtorArgs::from(ctor.as_ref())),
-            surface::ExprKind::FuncCallExpr(call) => (&call.name, CtorArgs::Tuple(&call.args)),
-            surface::ExprKind::Var(path) => (path, CtorArgs::Unit),
+        let (path, args, ty_args) = match &kind {
+            surface::ExprKind::CtorCallExpr(ctor) => (
+                &ctor.name,
+                CtorArgs::from(ctor.as_ref()),
+                ctor.ty_args.as_slice(),
+            ),
+            surface::ExprKind::FuncCallExpr(call) => (
+                &call.name,
+                CtorArgs::Tuple(&call.args),
+                call.ty_args.as_slice(),
+            ),
+            surface::ExprKind::Var(path) => (path, CtorArgs::Unit, &[][..]),
             _ => {
                 self.expected_const_error(expr, ty);
                 return None;
@@ -402,6 +410,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             );
             return None;
         }
+        // Only non-generic records can have constant values.
+        self.check_ctor_path_args(path, ty_args, ty, &[], span);
         // Only an enum qualifies a variant, so a struct's path names none.
         let is_enum = matches!(self.records[&def].fields, Some(RecordFields::Variants(_)));
         let variant = match (is_enum, variant) {
