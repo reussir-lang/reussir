@@ -681,7 +681,6 @@ impl Emitter<'_> {
                 tagged("BindPat", Value::String(name.text().into()))
             }
             CtorPat => {
-                let path = child_node(node, Path).expect("constructor path");
                 let (args, rest, named) = match child_node(node, PatArgList) {
                     None => (Vec::new(), None, false),
                     Some(list) => {
@@ -696,7 +695,8 @@ impl Emitter<'_> {
                 };
                 json!({
                     "tag": "CtorPat",
-                    "patCtorPath": self.path(path),
+                    "patCtorPath": self.path(node),
+                    "patCtorTyArgs": self.type_args(node),
                     "patCtorArgs": args,
                     "patCtorHasEllipsis": rest.is_some(),
                     "patCtorRestIndex": rest,

@@ -941,7 +941,7 @@ impl Parser<'_> {
             }
             k if binding
                 && k.is_ident_like()
-                && !matches!(self.nth(1), PathSep | LParen | LBrace) =>
+                && !matches!(self.nth(1), PathSep | LParen | LBrace | LAngle) =>
             {
                 let m = self.start();
                 self.path();
@@ -984,14 +984,14 @@ impl Parser<'_> {
             .chars()
             .next()
             .is_some_and(char::is_uppercase);
-        self.path();
+        let has_ty_args = self.value_path();
         if self.at(LBrace) {
             self.ctor_pat_args(LBrace, RBrace);
             m.complete(self, CtorPat);
         } else if self.at(LParen) {
             self.ctor_pat_args(LParen, RParen);
             m.complete(self, CtorPat);
-        } else if single_segment && !first_char_upper {
+        } else if single_segment && !first_char_upper && !has_ty_args {
             m.complete(self, BindPat);
         } else {
             m.complete(self, CtorPat);

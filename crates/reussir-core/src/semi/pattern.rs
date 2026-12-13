@@ -694,6 +694,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             );
             return Pat::Wild;
         }
+        self.check_ctor_path_args(path, &ctor.ty_args, ty, args, span);
         let (head, variant, form) = match (decl, variant) {
             (RecordFields::Variants(vs), Some(name)) => {
                 let Some(i) = self.variant_index(def, record.name, name, span) else {
@@ -808,6 +809,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 return Pat::Wild;
             }
         };
+        self.check_ctor_path_args(&ctor.path, &ctor.ty_args, ty, &[inner], span);
         let (head, form, fields): (_, _, &[_]) = match self.sym(variant) {
             "NonNull" => (Ctor::NonNull, CtorForm::Tuple, &[(None, inner)]),
             "Null" => (Ctor::Null, CtorForm::Unit, &[]),

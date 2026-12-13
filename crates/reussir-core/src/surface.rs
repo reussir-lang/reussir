@@ -585,6 +585,7 @@ pub enum PatternKind {
 #[derive(Clone, Debug)]
 pub struct CtorPat {
     pub path: Path,
+    pub ty_args: Vec<Option<Type>>,
     // `Vec`, not `SmallVec`: `PatArg` is recursive (`PatArg -> PatternKind ->
     // CtorPat`), so the heap indirection is needed to give it a finite size.
     pub args: Vec<PatArg>,
@@ -675,7 +676,6 @@ fn pattern_kind_of(node: &ResolvedNode) -> PatternKind {
             PatternKind::Bind(key(tokens(path).next().expect("binding name")))
         }
         SyntaxKind::CtorPat => {
-            let path = child_node(node, PathKind).expect("constructor path");
             let (args, rest, form) = match child_node(node, PatArgList) {
                 None => (Vec::new(), None, CtorForm::Unit),
                 Some(list) => {
@@ -693,7 +693,8 @@ fn pattern_kind_of(node: &ResolvedNode) -> PatternKind {
                 }
             };
             PatternKind::Ctor(CtorPat {
-                path: path_of(path),
+                path: call_path_of(node),
+                ty_args: type_args_of(node).into_vec(),
                 args,
                 rest,
                 form,

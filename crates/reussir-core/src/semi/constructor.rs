@@ -3,7 +3,9 @@
 use reussir_syntax::kind::TokenKey;
 
 use super::ctxt::{Elaborator, RecordFields};
+use super::ty::Ty;
 use crate::surface::{CtorCall, CtorForm, CtorPat, Expr, Span};
+use crate::surface::{Path, Type};
 
 #[derive(Clone, Copy)]
 pub(super) enum CtorArgs<'s> {
@@ -58,7 +60,59 @@ pub(super) fn tuple_indices(n: usize, len: usize, rest: Option<usize>) -> Vec<Op
     indices
 }
 
-impl Elaborator<'_, '_> {
+impl<'tcx> Elaborator<'_, 'tcx> {
+    /// In an impl, `Self` and `Self::Variant` use the applied receiver type.
+    pub(super) fn ctor_alias(&self, path: &Path) -> Option<Ty<'tcx>> {
+        let alias = self.self_alias?;
+        let head = match path.segments.as_slice() {
+            [] => path.basename,
+            [head] => *head,
+            _ => return None,
+        };
+        (self.sym(head) == "Self").then_some(alias)
+    }
+
+    pub(super) fn check_ctor_arity(
+        &mut self,
+        name: TokenKey,
+        supplied: usize,
+        expected: usize,
+        span: Option<Span>,
+    ) {
+        if supplied != 0 && supplied != expected {
+            self.error(
+                span,
+                format!(
+                    "`{}` expects {expected} type argument(s), got {supplied}",
+                    self.sym(name)
+                ),
+            );
+        }
+    }
+
+    /// Check a path against a known type. An underscore leaves that argument inferred.
+    pub(super) fn check_ctor_path_args(
+        &mut self,
+        path: &Path,
+        supplied: &[Option<Type>],
+        ty: Ty<'tcx>,
+        args: &[Ty<'tcx>],
+        span: Option<Span>,
+    ) {
+        if let Some(alias) = self.ctor_alias(path) {
+            self.check_ctor_arity(path.basename, supplied.len(), 0, span);
+            self.expect(alias, ty, span);
+        } else if !supplied.is_empty() {
+            self.check_ctor_arity(path.basename, supplied.len(), args.len(), span);
+            for (arg, &actual) in supplied.iter().zip(args) {
+                if let Some(t) = arg {
+                    let written = self.eval_type(t);
+                    self.expect(written, actual, span);
+                }
+            }
+        }
+    }
+
     /// Return one argument index per declared field and report invalid uses.
     /// Skipped fields are wildcards in patterns and errors in expressions.
     pub(super) fn match_ctor_fields<T>(
