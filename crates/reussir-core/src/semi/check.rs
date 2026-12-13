@@ -25,6 +25,15 @@ enum FieldErr {
     Private { field: String, record: String },
 }
 
+/// A call can name a constructor even when the path ends in a lowercase name.
+#[derive(Clone, Copy)]
+enum Constructor {
+    Struct(DefId),
+    Variant(DefId, TokenKey),
+    Nullable,
+    Arc(Option<TokenKey>),
+}
+
 impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// Check a function definition: bind its parameters into Γ, check the body
     /// against the declared return type (`Γ ⊢ body ⇐ return_ty`), discharge the
@@ -1607,16 +1616,31 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             }
             None => fc,
         };
-        // The built-in `core` package: `core::intrinsic::<family>::<fn>` calls
-        // are intrinsics, and nothing else lives under `core` (the package name
-        // is reserved, so this can never shadow user code).
-        if let Some(done) = self.infer_intrinsic(fc, span, expected) {
+        // A local or a declared function takes precedence over a constructor.
+        // Check constructors before intrinsic dispatch for paths into `core`.
+        let function = self.resolve_function_ref(&fc.name);
+        if function.is_none()
+            && let Some(ctor) = self.lookup_ctor(&fc.name)
+        {
+            let args = fc
+                .args
+                .iter()
+                .cloned()
+                .map(|e| (None, e))
+                .collect::<Vec<_>>();
+            return self.infer_resolved_ctor(ctor, &fc.name, &fc.ty_args, &args, span);
+        }
+        if let Some(done) = self.infer_intrinsic(fc, function, span, expected) {
             return done;
         }
-        let Some(def) = self.resolve_function_ref(&fc.name) else {
+        let Some(def) = function else {
             // A hit on a *private* item of a loaded extern package reports
             // access, not absence.
-            if let Some(msg) = self.extern_private_msg(&fc.name, DefKind::Function) {
+            if let Some(msg) = self
+                .extern_private_msg(&fc.name, DefKind::Function)
+                .or_else(|| self.extern_private_msg(&fc.name, DefKind::Record))
+                .or_else(|| self.extern_private_ctor_msg(&fc.name))
+            {
                 self.error(span, msg);
                 return self.poison(span);
             }
@@ -3851,6 +3875,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     fn infer_intrinsic(
         &mut self,
         fc: &surface::FuncCall,
+        function: Option<DefId>,
         span: Option<Span>,
         expected: Option<Ty<'tcx>>,
     ) -> Option<Expr<'tcx>> {
@@ -3860,10 +3885,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         // Core also declares ordinary helper bodies (including inherent
         // methods). Only intrinsic anchors and fallback intrinsic paths use
         // this checker; a loaded ordinary definition follows normal calls.
-        if self
-            .resolve_function_ref(&fc.name)
-            .is_some_and(|def| !self.lang.is_intrinsic_def(def))
-        {
+        if function.is_some_and(|def| !self.lang.is_intrinsic_def(def)) {
             return None;
         }
         if self.inside_kernel
@@ -6401,12 +6423,50 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
     }
 
-    /// Dispatch a constructor path: `Nullable::…` → [`Self::infer_nullable`]; a
-    /// qualified path whose qualifier resolves to an enum (`Enum::Variant`,
-    /// `m::Enum::Variant`) → [`Self::infer_variant`]; otherwise a struct —
-    /// bare (`Foo`) or module-qualified (`m::Foo`) — → [`Self::infer_struct_def`].
+    /// Look up an expanded call path without reporting errors. An associated
+    /// function can have the same qualifier as an enum variant.
+    fn lookup_ctor(&self, path: &surface::Path) -> Option<Constructor> {
+        let qualifier = path.segments.last().map(|&k| self.sym(k));
+        if qualifier == Some("Nullable") && self.ctor_qualifier_prelude_applies(path, "nullable") {
+            return Some(Constructor::Nullable);
+        }
+        if self.sym(path.basename) == "Arc"
+            && (path.segments.is_empty() && self.defs.resolve_record(path.basename).is_none()
+                || self.is_core_intrinsic_prefix(&path.segments, "arc"))
+        {
+            return Some(Constructor::Arc(None));
+        }
+        if qualifier == Some("Arc") && self.ctor_qualifier_prelude_applies(path, "arc") {
+            return Some(Constructor::Arc(Some(path.basename)));
+        }
+        if let Some(def) = self.resolve_ctor_qualifier(path)
+            && let Some(RecordFields::Variants(vs)) = &self.records[&def].fields
+            && vs.iter().any(|v| v.name == path.basename)
+        {
+            return Some(Constructor::Variant(def, path.basename));
+        }
+        self.resolve_record_ref(path).map(Constructor::Struct)
+    }
+
     fn infer_ctor(
         &mut self,
+        path: &surface::Path,
+        ty_args: &[Option<surface::Type>],
+        args: &[(Option<TokenKey>, surface::Expr)],
+        span: Option<Span>,
+    ) -> Expr<'tcx> {
+        let expanded = self.expand_path(path);
+        let path = expanded.as_ref().unwrap_or(path);
+        let Some(ctor) = self.lookup_ctor(path) else {
+            self.unknown_ctor(path, span);
+            return self.poison(span);
+        };
+        self.infer_resolved_ctor(ctor, path, ty_args, args, span)
+    }
+
+    fn infer_resolved_ctor(
+        &mut self,
+        ctor: Constructor,
         path: &surface::Path,
         ty_args: &[Option<surface::Type>],
         args: &[(Option<TokenKey>, surface::Expr)],
@@ -6419,100 +6479,66 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             );
             return self.poison(span);
         }
-
-        // Expand `import` bindings before the builtin-spelling checks so an
-        // imported `Nullable`/`Arc`/enum qualifier dispatches the same as
-        // its full spelling.
-        let expanded = self.expand_path(path);
-        let path = expanded.as_ref().unwrap_or(path);
-        let qualifier = path.segments.last().copied();
-        // The built-in nullable constructors, canonically
-        // `core::intrinsic::nullable::Nullable::…` and prelude-imported as bare
-        // `Nullable::…`; a user record named `Nullable` shadows the bare form.
-        if qualifier.map(|k| self.sym(k)) == Some("Nullable")
-            && self.ctor_qualifier_prelude_applies(path, "nullable")
-        {
-            return self.infer_nullable(self.sym(path.basename), args, span);
-        }
-        // The built-in arc-coloring constructors, canonically
-        // `core::intrinsic::arc::Arc` and prelude-imported as bare `Arc`:
-        // `Arc<Inner>{…}` builds the `[shared]` struct `Inner` behind an
-        // atomically counted box, `Arc<Enum<…>>::Variant{…}` the enum flavor.
-        // `Arc<X>` is a specially colored version of `X`, so the constructor
-        // is the inner record's own, at the arc'd type. A user record named
-        // `Arc` shadows the bare form like any other prelude name.
-        if self.sym(path.basename) == "Arc"
-            && (path.segments.is_empty() && self.defs.resolve_record(path.basename).is_none()
-                || self.is_core_intrinsic_prefix(&path.segments, "arc"))
-        {
-            return self.infer_arc_ctor(ty_args, None, args, span);
-        }
-        if qualifier.map(|k| self.sym(k)) == Some("Arc")
-            && self.ctor_qualifier_prelude_applies(path, "arc")
-        {
-            return self.infer_arc_ctor(ty_args, Some(path.basename), args, span);
-        }
-        match self.resolve_ctor_path(path, span) {
-            Some((def, Some(variant))) => {
-                let enum_key = qualifier.expect("a variant path is qualified");
-                self.infer_variant(def, enum_key, variant, ty_args, args, false, span)
+        match ctor {
+            Constructor::Nullable => self.infer_nullable(self.sym(path.basename), args, span),
+            Constructor::Arc(variant) => self.infer_arc_ctor(ty_args, variant, args, span),
+            Constructor::Variant(def, variant) => {
+                let name = *path.segments.last().expect("a variant path is qualified");
+                self.record_use(name);
+                self.infer_variant(def, name, variant, ty_args, args, false, span)
             }
-            Some((def, None)) => {
+            Constructor::Struct(def) => {
+                self.record_use(path.basename);
                 self.infer_struct_def(def, path.basename, ty_args, args, false, span)
             }
-            None => self.poison(span),
         }
     }
 
-    /// Resolve a constructor path, imports already expanded, to the record
-    /// it builds and, for `Enum::Variant` (also `m::Enum::Variant`), the
-    /// variant's name: a qualifier resolving to an enum wins, and one that
-    /// is a module path instead falls through to a module-qualified struct
-    /// (`m::Foo{…}`); a bare path names a struct. An unknown path is
-    /// reported and yields `None`.
+    fn unknown_ctor(&mut self, path: &surface::Path, span: Option<Span>) {
+        if let Some(msg) = self
+            .extern_private_ctor_msg(path)
+            .or_else(|| self.extern_private_msg(path, DefKind::Record))
+        {
+            self.error(span, msg);
+        } else if let Some(&name) = path.segments.last() {
+            if let Some(def) = self.resolve_ctor_qualifier(path)
+                && matches!(self.records[&def].fields, Some(RecordFields::Variants(_)))
+            {
+                self.variant_index(def, name, path.basename, span);
+                return;
+            }
+            let hint = self.record_suggestion(name);
+            let shown = self.path_display(path);
+            self.error(span, format!("unknown constructor `{shown}`{hint}"));
+        } else {
+            let hint = self.record_suggestion(path.basename);
+            self.error(
+                span,
+                format!("unknown type `{}`{hint}", self.sym(path.basename)),
+            );
+        }
+    }
+
+    /// Only an ordinary struct or enum variant can build a constant record.
     pub(super) fn resolve_ctor_path(
         &mut self,
         path: &surface::Path,
         span: Option<Span>,
     ) -> Option<(DefId, Option<TokenKey>)> {
-        let Some(&enum_key) = path.segments.last() else {
-            let resolved = self.defs.resolve_record(path.basename).or_else(|| {
-                self.prelude_lookup(path.basename, crate::semi::lang::LangItemKind::Record)
-            });
-            let Some(def) = resolved else {
-                let hint = self.record_suggestion(path.basename);
-                self.error(
-                    span,
-                    format!("unknown type `{}`{hint}", self.sym(path.basename)),
-                );
-                return None;
-            };
-            self.record_use(path.basename);
-            return Some((def, None));
-        };
-        if let Some(def) = self.resolve_ctor_qualifier(path)
-            && matches!(self.records[&def].fields, Some(RecordFields::Variants(_)))
-        {
-            self.record_use(enum_key);
-            return Some((def, Some(path.basename)));
-        }
-        let Some(def) = self.resolve_record_ref(path) else {
-            // Either the qualifier (`dep::Enum::Variant`) or the record
-            // itself (`dep::Struct{…}`) may be the private extern hit.
-            if let Some(msg) = self
-                .extern_private_ctor_msg(path)
-                .or_else(|| self.extern_private_msg(path, DefKind::Record))
-            {
-                self.error(span, msg);
-                return None;
+        match self.lookup_ctor(path) {
+            Some(Constructor::Struct(def)) => {
+                self.record_use(path.basename);
+                Some((def, None))
             }
-            let hint = self.record_suggestion(enum_key);
-            let shown = self.path_display(path);
-            self.error(span, format!("unknown constructor `{shown}`{hint}"));
-            return None;
-        };
-        self.record_use(path.basename);
-        Some((def, None))
+            Some(Constructor::Variant(def, variant)) => {
+                self.record_use(*path.segments.last().expect("a variant path is qualified"));
+                Some((def, Some(variant)))
+            }
+            _ => {
+                self.unknown_ctor(path, span);
+                None
+            }
+        }
     }
 
     /// (ARC) `Γ ⊢ Arc<Inner>{args} ⇒ (CompoundCall{…} : Arc<R>)` and

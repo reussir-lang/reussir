@@ -6,7 +6,7 @@
 //! literal — an integer, float, `bool`, or `char`, where unary minus folds into
 //! a numeric literal — a sequence literal `[e0, e1, ...]` of type
 //! `ConstSeq<T>` whose elements are constants of `T`, or a constructor of a
-//! `[value]` record whose fields are constants (`S { f: e }`, `E::V { e }`,
+//! `[value]` record whose fields are constants (`S { f: e }`, `E::V(e)`,
 //! `E::V`). Numbers stay exact ([`crate::literal`]) and are checked against
 //! their type here, so a value is always representable in it.
 //!
@@ -352,7 +352,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     }
 
     /// Evaluate a constructor of `ty`, a constant type of record `def`:
-    /// `S { f: e, .. }` or `S { e, .. }` for a struct, `E::V { e, .. }` or
+    /// `S { f: e }` or `S(e)` for a struct, `E::V(e)` or
     /// `E::V` for an enum variant. The path resolves and the arguments match
     /// the fields as for a constructor call in a body, and each field
     /// evaluates against its declared type.
@@ -365,6 +365,14 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let span = Some(expr.span());
         let (path, args) = match expr.kind() {
             surface::ExprKind::CtorCallExpr(ctor) => (ctor.name, ctor.args.into_vec()),
+            surface::ExprKind::FuncCallExpr(call)
+                if self.resolve_function_ref(&call.name).is_none() =>
+            {
+                (
+                    call.name,
+                    call.args.into_iter().map(|e| (None, e)).collect(),
+                )
+            }
             // A qualified path without arguments: a unit variant.
             surface::ExprKind::Var(path) if !path.segments.is_empty() => (path, Vec::new()),
             _ => {

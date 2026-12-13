@@ -459,7 +459,7 @@ impl Parser<'_> {
         m.complete(self, LetExpr)
     }
 
-    /// `match scrutinee { pat => expr, ... }` (no trailing comma).
+    /// `match scrutinee { pat => expr, ... }`.
     fn match_expr(&mut self) -> CompletedMarker {
         let m = self.start();
         self.bump(); // match
@@ -473,10 +473,6 @@ impl Parser<'_> {
             arm.complete(self, MatchArm);
             if self.at(Comma) {
                 self.bump();
-                if self.at(RBrace) {
-                    self.error("match arms do not allow a trailing comma");
-                    break;
-                }
             } else {
                 break;
             }

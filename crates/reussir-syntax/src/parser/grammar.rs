@@ -473,6 +473,9 @@ impl Parser<'_> {
             self.named_fields();
         } else if self.at(LParen) {
             self.unnamed_fields();
+            if self.at(Semicolon) {
+                self.bump();
+            }
         } else if self.at(Semicolon) {
             // A field-less declaration (`struct V<T>;`): an opaque record,
             // only meaningful with an `#[ffi(...)]` attribute.

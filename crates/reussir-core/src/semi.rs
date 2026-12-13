@@ -4452,6 +4452,23 @@ pub struct Rect { pub w: i64 }",
     }
 
     #[test]
+    fn resolves_positional_constructors_in_the_value_namespace() {
+        check(
+            r#"
+            struct Pair<T>(T, T);
+            enum Maybe<T> { Some(T), None }
+            import Maybe::Some as wrap;
+            fn make(x: i32) -> Maybe<Pair<i32>> { wrap(Pair(x, 2)) }
+            fn explicit(x: i32) -> Maybe<i32> { Maybe<i32>::Some(x) }
+            fn shadow(Pair: i32 -> i32) -> i32 { Pair(1) }
+            fn Upper(x: i32) -> i32 { x }
+            fn call() -> i32 { Upper(1) }
+            "#,
+            |_, _| {},
+        );
+    }
+
+    #[test]
     fn checks_arithmetic_over_params() {
         check("fn add(x: i32, y: i32) -> i32 { x + y }", |elab, tcx| {
             let f = function(elab, "add");
