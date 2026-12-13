@@ -219,10 +219,20 @@ impl Buffer {
         bytes: usize,
         layout: Option<&Layout<'_>>,
     ) -> Result<()> {
-        let context = context::get()?;
+        unsafe { self.to_host_impl(context::get()?.api, dst, bytes, layout) }
+    }
+
+    /// `to_host` through the given API table.
+    pub(super) unsafe fn to_host_impl(
+        self,
+        api: Api,
+        dst: *mut c_void,
+        bytes: usize,
+        layout: Option<&Layout<'_>>,
+    ) -> Result<()> {
         let mut layout = layout.map(Layout::as_pjrt);
         let args = call!(
-            context.api,
+            api,
             PJRT_Buffer_ToHostBuffer {
                 src: self.as_ptr(),
                 dst,
@@ -232,7 +242,7 @@ impl Buffer {
                     .map_or(std::ptr::null_mut(), std::ptr::from_mut),
             }
         )?;
-        Event::new(args.event)?.wait(context.api)?;
+        Event::new(args.event)?.wait(api)?;
         tracing::debug!(buffer = ?self, bytes, "downloaded PjRt buffer");
         Ok(())
     }
