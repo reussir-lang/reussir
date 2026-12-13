@@ -30,18 +30,18 @@ fn len(l : List) -> u64 {
 // A unique list is rebuilt in place: each cell's old head is released when the
 // cell is reused for the new one.
 fn incr(l : List) -> List {
-    match l { List::Nil => List::Nil, List::Cons(h, t) => List::Cons { h + 1, incr(t) } }
+    match l { List::Nil => List::Nil, List::Cons(h, t) => List::Cons(h + 1, incr(t)) }
 }
 
 fn upto(n : u64) -> List {
-    if n == 0 { List::Nil } else { List::Cons { big() * (n as Nat), upto(n - 1) } }
+    if n == 0 { List::Nil } else { List::Cons(big() * (n as Nat), upto(n - 1)) }
 }
 
 pub fn test_list() -> u64 {
     let l = upto(10);
     let shared_ok = sum(l) == big() * 55 && len(l) == 10;
     let bumped = incr(l);
-    let small = List::Cons { 3, List::Cons { 4, List::Nil } };
+    let small = List::Cons(3, List::Cons(4, List::Nil));
     if shared_ok && sum(bumped) == big() * 55 + 10 && sum(incr(small)) == 9 { 1 } else { 0 }
 }
 extern "C" trampoline "test_list_ffi" = test_list;
@@ -50,10 +50,10 @@ pub enum Tree { Leaf, Node(Tree, Nat, Tree) }
 
 fn insert(t : Tree, k : Nat) -> Tree {
     match t {
-        Tree::Leaf => Tree::Node { Tree::Leaf, k, Tree::Leaf },
+        Tree::Leaf => Tree::Node(Tree::Leaf, k, Tree::Leaf),
         Tree::Node(l, x, r) =>
-            if k < x { Tree::Node { insert(l, k), x, r } }
-            else { Tree::Node { l, x, insert(r, k) } }
+            if k < x { Tree::Node(insert(l, k), x, r) }
+            else { Tree::Node(l, x, insert(r, k)) }
     }
 }
 

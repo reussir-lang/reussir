@@ -9,7 +9,7 @@ pub struct [value] Point { x: i64, y: i64 }
 pub fn consume<T>(p: T) -> i64 [{ 0 }];
 
 pub fn main() -> i64 {
-    consume(Point{1, 2})
+    consume(Point{x: 1, y: 2})
 }
 
 // CHECK-DAG: `#[ffi(import)]` parameter `p`: a `[value]` record cannot cross the FFI boundary yet

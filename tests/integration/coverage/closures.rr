@@ -39,7 +39,7 @@ pub fn entry() {
     let never = choose(Choice::No, |x : i64|
         // LINES: DA:[[# @LINE + 1]],0{{$}}
         x * 2);
-    let once = choose(Choice::Yes { 3 }, |x : i64|
+    let once = choose(Choice::Yes(3), |x : i64|
         // LINES: DA:[[# @LINE + 1]],1{{$}}
         x + 1);
     let many = apply_n(4, 0, |x : i64|

@@ -60,10 +60,10 @@ pub fn test_match() -> u64 {
 extern "C" trampoline "test_match_ffi" = test_match;
 
 pub fn test_ctors() -> u64 {
-    let s = Arc<Nat>::Succ{big()};
+    let s = Arc<Nat>::Succ(big());
     let z = Arc<Nat>::Zero;
-    let i = Arc<Int>::NegSucc{Arc<Nat>::Zero};
-    let j = Arc<Int>::OfNat{big()};
+    let i = Arc<Int>::NegSucc(Arc<Nat>::Zero);
+    let j = Arc<Int>::OfNat(big());
     if s == big() + 1 && z == 0 && i == -1 && j == big() as Arc<Int> { 1 } else { 0 }
 }
 extern "C" trampoline "test_ctors_ffi" = test_ctors;
@@ -85,7 +85,7 @@ fn sum(s: Arc<Stack>) -> Arc<Nat> {
 pub fn test_records() -> u64 {
     let c = Arc<Counter>{ name: 1, hits: big() };
     let d = bump(c);
-    let s = Arc<Stack>::Push{big(), Arc<Stack>::Push{3, Arc<Stack>::Empty}};
+    let s = Arc<Stack>::Push(big(), Arc<Stack>::Push(3, Arc<Stack>::Empty));
     if d.hits == big() + 1 && c.hits == big() && sum(s) == big() + 3 && sum(s) == big() + 3 {
         1
     } else {

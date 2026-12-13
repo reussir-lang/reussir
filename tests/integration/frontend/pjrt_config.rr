@@ -32,12 +32,12 @@ import core::pjrt;
 pub struct [value] Mesh {}
 impl pjrt::Placement for Mesh {
     const DEVICES: ConstSeq<i32> = [3, 1];
-    const SHARDING: pjrt::Sharding = pjrt::Sharding::Param {
+    const SHARDING: pjrt::Sharding = pjrt::Sharding::Param(
         pjrt::ShardingParam { dim_shards: [2, 1], permutation: [0], axis_sizes: [2] }
-    };
-    const LAYOUT: pjrt::Layout = pjrt::Layout::Explicit {
+    );
+    const LAYOUT: pjrt::Layout = pjrt::Layout::Explicit(
         pjrt::TiledLayout { minor_to_major: [1, 0], tiles: [[8, 128], [2, 1]] }
-    };
+    );
 }
 impl pjrt::Launch for Mesh {
     const OPTIMIZATION: pjrt::OptimizationLevel = pjrt::OptimizationLevel::O2;

@@ -115,7 +115,7 @@ impl<K : Ord, V> BTreeMap<K, V> {
     /// Looks up the value stored under `key`. O(log n).
     pub fn get(self : Self, key : K) -> Option<V> {
         if raw_contains(self.raw, key) {
-            Option::Some { raw_get(self.raw, key) }
+            Option::Some(raw_get(self.raw, key))
         } else {
             Option::None
         }
@@ -124,7 +124,7 @@ impl<K : Ord, V> BTreeMap<K, V> {
     /// Returns the least key, or `None` when empty. O(log n).
     pub fn first_key(self : Self) -> Option<K> {
         if raw_len(self.raw) > 0 {
-            Option::Some { raw_first_key(self.raw) }
+            Option::Some(raw_first_key(self.raw))
         } else {
             Option::None
         }
@@ -133,7 +133,7 @@ impl<K : Ord, V> BTreeMap<K, V> {
     /// Returns the greatest key, or `None` when empty. O(log n).
     pub fn last_key(self : Self) -> Option<K> {
         if raw_len(self.raw) > 0 {
-            Option::Some { raw_last_key(self.raw) }
+            Option::Some(raw_last_key(self.raw))
         } else {
             Option::None
         }

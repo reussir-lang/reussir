@@ -56,7 +56,7 @@ pub fn duplicate<T>(v: Vec<T>) -> Vec<T> [{
 }];
 
 pub fn main() -> i64 {
-    let l = List::Cons{40, List::Cons{2, List::Nil}};
+    let l = List::Cons(40, List::Cons(2, List::Nil));
     let v = push(new<List>(), l);
     let v = duplicate(v);
     sum_list(get(v, 1))

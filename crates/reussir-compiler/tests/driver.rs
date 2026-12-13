@@ -1243,7 +1243,7 @@ fn mem(x: i64, xs: List) -> bool {
     }
 }
 fn build(n: i64, acc: List) -> List {
-    if n == 0 { acc } else { build(n - 1, List::Cons{n, acc}) }
+    if n == 0 { acc } else { build(n - 1, List::Cons(n, acc)) }
 }
 fn search(k: i64, xs: List, hits: i64) -> i64 {
     if k == 0 { hits } else {

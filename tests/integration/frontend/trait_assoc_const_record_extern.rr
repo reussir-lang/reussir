@@ -31,7 +31,7 @@ pub struct Defaulted {
 impl dep::Placed for Local {
     const PLACEMENT: dep::Placement = dep::Placement {
         devices: [],
-        sharding: dep::Sharding::Tiled { dep::Tiling { dims: [6, 7], axis: 1 } },
+        sharding: dep::Sharding::Tiled(dep::Tiling { dims: [6, 7], axis: 1 }),
     };
 }
 

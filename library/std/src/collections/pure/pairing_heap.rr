@@ -77,12 +77,12 @@ fn merge_tree<T : Ord>(a : Tree<T>, b : Tree<T>) -> Tree<T> {
     match a {
         Tree::Empty => b,
         Tree::Node(x, xs) => match b {
-            Tree::Empty => Tree::Node { x, xs },
+            Tree::Empty => Tree::Node(x, xs),
             Tree::Node(y, ys) => {
                 if x <= y {
-                    Tree::Node { x, List::Cons { Tree::Node { y, ys }, xs } }
+                    Tree::Node(x, List::Cons(Tree::Node(y, ys), xs))
                 } else {
-                    Tree::Node { y, List::Cons { Tree::Node { x, xs }, ys } }
+                    Tree::Node(y, List::Cons(Tree::Node(x, xs), ys))
                 }
             }
         }
@@ -104,9 +104,9 @@ fn pair_pass<T : Ord>(
     match cs {
         List::Nil => acc,
         List::Cons(a, rest) => match rest {
-            List::Nil => List::Cons { a, acc },
+            List::Nil => List::Cons(a, acc),
             List::Cons(b, rest2) =>
-                pair_pass(rest2, List::Cons { merge_tree(a, b), acc })
+                pair_pass(rest2, List::Cons(merge_tree(a, b), acc))
         }
     }
 }
@@ -137,7 +137,7 @@ fn from_list_impl<T : Ord>(
 fn drain_acc<T : Ord>(h : PairingHeap<T>, acc : List<T>) -> List<T> {
     match h.pop_min() {
         Pop::Empty => acc,
-        Pop::Pop(x, rest) => drain_acc(rest, List::Cons { x, acc })
+        Pop::Pop(x, rest) => drain_acc(rest, List::Cons(x, acc))
     }
 }
 
@@ -192,7 +192,7 @@ impl<T : Ord> PairingHeap<T> {
     pub fn insert(self : Self, value : T) -> Self {
         PairingHeap {
             size: self.size + 1,
-            root: merge_tree(Tree::Node { value, List::Nil }, self.root)
+            root: merge_tree(Tree::Node(value, List::Nil), self.root)
         }
     }
 
@@ -200,7 +200,7 @@ impl<T : Ord> PairingHeap<T> {
     pub fn peek_min(self : Self) -> Option<T> {
         match self.root {
             Tree::Empty => Option::None,
-            Tree::Node(x, _) => Option::Some { x }
+            Tree::Node(x, _) => Option::Some(x)
         }
     }
 
@@ -220,10 +220,10 @@ impl<T : Ord> PairingHeap<T> {
     pub fn pop_min(self : Self) -> Pop<T> {
         match self.root {
             Tree::Empty => Pop::Empty,
-            Tree::Node(x, cs) => Pop::Pop {
+            Tree::Node(x, cs) => Pop::Pop(
                 x,
                 PairingHeap { size: self.size - 1, root: merge_pairs(cs) }
-            }
+            )
         }
     }
 

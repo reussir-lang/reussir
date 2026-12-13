@@ -32,9 +32,9 @@ enum S { A(u8, u16), B(bool), C(u64) }
 
 fn step(x : S, s : u64) -> S {
     match x {
-        S::A(a, b) => { S::B{s % 2 == 1} },
-        S::B(f) => { S::A{(s % 251) as u8, (s % 65521) as u16} },
-        S::C(w) => { S::C{w + s} }
+        S::A(a, b) => { S::B(s % 2 == 1) },
+        S::B(f) => { S::A((s % 251) as u8, (s % 65521) as u16) },
+        S::C(w) => { S::C(w + s) }
     }
 }
 
@@ -51,6 +51,6 @@ fn sum(x : S) -> u64 {
 }
 
 // Six steps from A{1, 2}: B, A, B, A, B, A{250, 9648}.
-fn rv(q : u64) -> u64 { if q == 0 { sum(iter(S::A{1, 2}, 6, 153)) } else { 0 } }
+fn rv(q : u64) -> u64 { if q == 0 { sum(iter(S::A(1, 2), 6, 153)) } else { 0 } }
 
 extern "C" trampoline "rv_ffi" = rv;

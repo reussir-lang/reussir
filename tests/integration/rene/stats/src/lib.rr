@@ -11,7 +11,7 @@ fn drain(v: vecio::Vec<f64>, i: i64, n: i64) -> sort::Samples {
     if i >= n {
         sort::Samples::Nil
     } else {
-        sort::Samples::Cons{vecio::at(v, i), drain(v, i + 1, n)}
+        sort::Samples::Cons(vecio::at(v, i), drain(v, i + 1, n))
     }
 }
 

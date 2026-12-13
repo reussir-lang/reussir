@@ -413,7 +413,7 @@ pub enum ExprKind<'tcx> {
         variant: usize,
         args: &'tcx [Expr<'tcx>],
     },
-    /// `Nullable::NonNull{e}` (Some) or `Nullable::Null` (None).
+    /// `Nullable::NonNull(e)` (Some) or `Nullable::Null` (None).
     NullableCall(Option<&'tcx Expr<'tcx>>),
     /// A `core::intrinsic::<family>::<fn>` call (see [`crate::intrinsic`]).
     Intrinsic {

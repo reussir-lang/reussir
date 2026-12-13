@@ -29,22 +29,22 @@ fn num_of_true(n: Node) -> i32 {
 }:
 // CHECK: Definition added.
 
-num_of_true(Node::Tip{true})
+num_of_true(Node::Tip(true))
 // CHECK: 1 : i32
 
-num_of_true(Node::Tip{false})
+num_of_true(Node::Tip(false))
 // CHECK: 0 : i32
 
-num_of_true(Node::Bin{true, true})
+num_of_true(Node::Bin(true, true))
 // CHECK: 2 : i32
 
-num_of_true(Node::Bin{true, false})
+num_of_true(Node::Bin(true, false))
 // CHECK: 1 : i32
 
-num_of_true(Node::Bin{false, true})
+num_of_true(Node::Bin(false, true))
 // CHECK: 1 : i32
 
-num_of_true(Node::Bin{false, false})
+num_of_true(Node::Bin(false, false))
 // CHECK: 0 : i32
 
 // A payload binding loads through the spilled reference's projection.
@@ -66,7 +66,7 @@ fn get_or(w: Wrap, default: i64) -> i64 {
 }:
 // CHECK: Definition added.
 
-get_or(Wrap::Full{7}, 0)
+get_or(Wrap::Full(7), 0)
 // CHECK: 7 : i64
 
 get_or(Wrap::Empty, 9)
@@ -95,7 +95,7 @@ fn unbox_or(m: MaybeBox, default: i64) -> i64 {
 }:
 // CHECK: Definition added.
 
-unbox_or(MaybeBox::Just{Box { value: 21 }}, 0)
+unbox_or(MaybeBox::Just(Box { value: 21 }), 0)
 // CHECK: 21 : i64
 
 unbox_or(MaybeBox::Nothing, 4)

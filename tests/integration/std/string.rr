@@ -311,34 +311,34 @@ fn test_text_variants() -> Outcome {
 fn list_append_u8(a : List<u8>, b : List<u8>) -> List<u8> {
     match a {
         List::Nil => b,
-        List::Cons(x, xs) => List::Cons { x, list_append_u8(xs, b) }
+        List::Cons(x, xs) => List::Cons(x, list_append_u8(xs, b))
     }
 }
 
 fn utf8_encode_char(ch : char) -> List<u8> {
     let cp = ch as u32;
     if cp < 128 {
-        List::Cons { cp as u8, List::Nil }
+        List::Cons(cp as u8, List::Nil)
     } else {
         if cp < 2048 {
             let b0 = (192 | (cp >> 6)) as u8;
             let b1 = (128 | (cp & 63)) as u8;
-            List::Cons { b0, List::Cons { b1, List::Nil } }
+            List::Cons(b0, List::Cons(b1, List::Nil))
         } else {
             if cp < 65536 {
                 let b0 = (224 | (cp >> 12)) as u8;
                 let b1 = (128 | ((cp >> 6) & 63)) as u8;
                 let b2 = (128 | (cp & 63)) as u8;
-                List::Cons { b0, List::Cons { b1, List::Cons { b2, List::Nil } } }
+                List::Cons(b0, List::Cons(b1, List::Cons(b2, List::Nil)))
             } else {
                 let b0 = (240 | (cp >> 18)) as u8;
                 let b1 = (128 | ((cp >> 12) & 63)) as u8;
                 let b2 = (128 | ((cp >> 6) & 63)) as u8;
                 let b3 = (128 | (cp & 63)) as u8;
-                List::Cons {
+                List::Cons(
                     b0,
-                    List::Cons { b1, List::Cons { b2, List::Cons { b3, List::Nil } } }
-                }
+                    List::Cons(b1, List::Cons(b2, List::Cons(b3, List::Nil)))
+                )
             }
         }
     }
@@ -361,7 +361,7 @@ fn string_to_bytes_from(s : String, idx : u64) -> List<u8> {
     if idx >= s.len() {
         List::Nil
     } else {
-        List::Cons { s.byte_at(idx), string_to_bytes_from(s, idx + 1) }
+        List::Cons(s.byte_at(idx), string_to_bytes_from(s, idx + 1))
     }
 }
 
@@ -369,10 +369,10 @@ fn str_range_to_bytes(lit : str, idx : u64, end : u64) -> List<u8> {
     if idx >= end {
         List::Nil
     } else {
-        List::Cons {
+        List::Cons(
             core::intrinsic::str::byte_at(lit, idx),
             str_range_to_bytes(lit, idx + 1, end)
-        }
+        )
     }
 }
 
@@ -574,7 +574,7 @@ fn apply_string_ops(
                                         let rt = String::from_raw(cur.into_raw()).push_str("!");
                                         let next_m = list_append_u8(
                                             cur_model,
-                                            List::Cons { 33, List::Nil }
+                                            List::Cons(33, List::Nil)
                                         );
                                         apply_string_ops(
                                             ops,

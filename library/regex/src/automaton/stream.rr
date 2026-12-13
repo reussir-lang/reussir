@@ -14,7 +14,7 @@ impl Matches {
         let at = self.at;
         let reading = self.reading;
         match reading.next_match(at) {
-            Matched(found) => (Matches { reading, at: found.end }, Found::Matched { found }),
+            Matched(found) => (Matches { reading, at: found.end }, Found::Matched(found)),
             Nothing => (Matches { reading, at }, Found::Nothing)
         }
     }
@@ -55,7 +55,7 @@ impl Reading {
         } else {
             let place = encoding::place(last, self.automaton.shift);
             let rule = array::get(self.automaton.winners, place as i64);
-            Found::Matched { Match { rule, start: at, end } }
+            Found::Matched(Match { rule, start: at, end })
         }
     }
 }

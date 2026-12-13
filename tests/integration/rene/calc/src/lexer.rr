@@ -68,7 +68,7 @@ fn ident_chars(t: textio::Text, pos: i64, end: i64) -> Chars {
     if pos >= end {
         Chars::CNil
     } else {
-        Chars::CCons{textio::code_at(t, pos), ident_chars(t, pos + 1, end)}
+        Chars::CCons(textio::code_at(t, pos), ident_chars(t, pos + 1, end))
     }
 }
 
@@ -84,36 +84,36 @@ fn classify(cs: Chars) -> Tok {
     if is_kw_let(cs) {
         Tok::KwLet
     } else {
-        Tok::Ident{cs}
+        Tok::Ident(cs)
     }
 }
 
 pub fn lex(t: textio::Text, pos: i64, n: i64) -> Toks {
     if pos >= n {
-        Toks::Cons{Tok::End, Toks::Nil}
+        Toks::Cons(Tok::End, Toks::Nil)
     } else {
         match textio::code_at(t, pos) {
             32 => lex(t, pos + 1, n),
             9 => lex(t, pos + 1, n),
             13 => lex(t, pos + 1, n),
-            10 => Toks::Cons{Tok::Newline, lex(t, pos + 1, n)},
-            43 => Toks::Cons{Tok::Plus, lex(t, pos + 1, n)},
-            45 => Toks::Cons{Tok::Minus, lex(t, pos + 1, n)},
-            42 => Toks::Cons{Tok::Star, lex(t, pos + 1, n)},
-            47 => Toks::Cons{Tok::Slash, lex(t, pos + 1, n)},
-            37 => Toks::Cons{Tok::Percent, lex(t, pos + 1, n)},
-            40 => Toks::Cons{Tok::LParen, lex(t, pos + 1, n)},
-            41 => Toks::Cons{Tok::RParen, lex(t, pos + 1, n)},
-            61 => Toks::Cons{Tok::Assign, lex(t, pos + 1, n)},
+            10 => Toks::Cons(Tok::Newline, lex(t, pos + 1, n)),
+            43 => Toks::Cons(Tok::Plus, lex(t, pos + 1, n)),
+            45 => Toks::Cons(Tok::Minus, lex(t, pos + 1, n)),
+            42 => Toks::Cons(Tok::Star, lex(t, pos + 1, n)),
+            47 => Toks::Cons(Tok::Slash, lex(t, pos + 1, n)),
+            37 => Toks::Cons(Tok::Percent, lex(t, pos + 1, n)),
+            40 => Toks::Cons(Tok::LParen, lex(t, pos + 1, n)),
+            41 => Toks::Cons(Tok::RParen, lex(t, pos + 1, n)),
+            61 => Toks::Cons(Tok::Assign, lex(t, pos + 1, n)),
             c if is_digit(c) => {
                 let s = scan_num(t, pos, n, 0);
-                Toks::Cons{Tok::Num{s.value}, lex(t, s.next, n)}
+                Toks::Cons(Tok::Num(s.value), lex(t, s.next, n))
             },
             c if is_ident_start(c) => {
                 let end = ident_end(t, pos + 1, n);
-                Toks::Cons{classify(ident_chars(t, pos, end)), lex(t, end, n)}
+                Toks::Cons(classify(ident_chars(t, pos, end)), lex(t, end, n))
             },
-            _ => Toks::Cons{Tok::Bad, lex(t, pos + 1, n)}
+            _ => Toks::Cons(Tok::Bad, lex(t, pos + 1, n))
         }
     }
 }

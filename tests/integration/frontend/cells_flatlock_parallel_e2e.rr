@@ -21,15 +21,15 @@ pub enum Map {
 
 fn insert(m: Arc<Map>, k: i64, v: i64) -> Arc<Map> {
     match m {
-        Map::Tip => Arc<Map>::Node{k, v, Arc<Map>::Tip, Arc<Map>::Tip},
+        Map::Tip => Arc<Map>::Node(k, v, Arc<Map>::Tip, Arc<Map>::Tip),
         Map::Node(nk, nv, l, r) => {
             if k < nk {
-                Arc<Map>::Node{nk, nv, insert(l, k, v), r}
+                Arc<Map>::Node(nk, nv, insert(l, k, v), r)
             } else {
                 if k > nk {
-                    Arc<Map>::Node{nk, nv, l, insert(r, k, v)}
+                    Arc<Map>::Node(nk, nv, l, insert(r, k, v))
                 } else {
-                    Arc<Map>::Node{nk, v, l, r}
+                    Arc<Map>::Node(nk, v, l, r)
                 }
             }
         }

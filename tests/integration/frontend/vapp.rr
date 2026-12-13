@@ -9,7 +9,7 @@ enum Value {
 }
 
 fn mk_vapp() -> Value {
-    Value::VApp{Value::VVar{1}, Value::VVar{2}}
+    Value::VApp(Value::VVar(1), Value::VVar(2))
 }
 
 fn vapp_test() -> i32 {

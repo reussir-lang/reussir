@@ -10,8 +10,8 @@ enum Tree {
 // Token reuse should allow reusing each Node's allocation when refcount is 1.
 fn mirror(t : Tree) -> Tree {
     match t {
-        Tree::Leaf(x) => Tree::Leaf{x},
-        Tree::Node(l, r) => Tree::Node{mirror(r), mirror(l)}
+        Tree::Leaf(x) => Tree::Leaf(x),
+        Tree::Node(l, r) => Tree::Node(mirror(r), mirror(l))
     }
 }
 

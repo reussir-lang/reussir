@@ -68,11 +68,11 @@ impl PartialEq for Payload {
 impl Eq for Payload {}
 
 fn make_payload(v : i64) -> Payload {
-    let base = Payload::Link { v, Payload::End };
+    let base = Payload::Link(v, Payload::End);
     if (v & 1) == 0 {
         base
     } else {
-        Payload::Link { 1, base }
+        Payload::Link(1, base)
     }
 }
 
@@ -140,7 +140,7 @@ fn entries_sorted_asc(l : List<Entry<i64>>) -> bool {
         List::Nil => true,
         List::Cons(_, List::Nil) => true,
         List::Cons(a, List::Cons(b, rest)) =>
-            a.key < b.key && entries_sorted_asc(List::Cons { b, rest })
+            a.key < b.key && entries_sorted_asc(List::Cons(b, rest))
     }
 }
 
@@ -149,7 +149,7 @@ fn entries_sorted_desc(l : List<Entry<i64>>) -> bool {
         List::Nil => true,
         List::Cons(_, List::Nil) => true,
         List::Cons(a, List::Cons(b, rest)) =>
-            a.key > b.key && entries_sorted_desc(List::Cons { b, rest })
+            a.key > b.key && entries_sorted_desc(List::Cons(b, rest))
     }
 }
 
@@ -419,36 +419,36 @@ fn point_updates() -> Outcome {
     let adj_out = base.adjust(-5, |v| v + 7);
     let adj_in_miss = base.adjust(4, |v| v + 7);
 
-    let upd_empty = empty.update(2, |v| Option::Some { v + 1 });
-    let upd_tip_some = one.update(10, |v| Option::Some { v + 9 });
+    let upd_empty = empty.update(2, |v| Option::Some(v + 1));
+    let upd_tip_some = one.update(10, |v| Option::Some(v + 9));
     let upd_tip_none = one.update(10, |ignored| Option::None);
-    let upd_some = base.update(6, |v| Option::Some { v - 10 });
+    let upd_some = base.update(6, |v| Option::Some(v - 10));
     let upd_none = base.update(2, |ignored| Option::None);
-    let upd_out = base.update(-9, |v| Option::Some { v + 1 });
+    let upd_out = base.update(-9, |v| Option::Some(v + 1));
     let upd_in_miss = base.update(3, |ignored| Option::None);
 
     let alt_empty_none = empty.alter(5, |slot| slot);
     let alt_empty_some = empty.alter(5, |slot| match slot {
-        Option::None => Option::Some { 55 },
-        Option::Some(v) => Option::Some { v }
+        Option::None => Option::Some(55),
+        Option::Some(v) => Option::Some(v)
     });
     let alt_tip_rep = one.alter(10, |slot| match slot {
-        Option::Some(v) => Option::Some { v + 1 },
+        Option::Some(v) => Option::Some(v + 1),
         Option::None => Option::None
     });
     let alt_tip_del = one.alter(10, |ignored| Option::None);
     let alt_tip_add = one.alter(3, |slot| match slot {
-        Option::None => Option::Some { 30 },
-        Option::Some(v) => Option::Some { v }
+        Option::None => Option::Some(30),
+        Option::Some(v) => Option::Some(v)
     });
     let alt_bin_out_add = base.alter(-4, |slot| match slot {
-        Option::None => Option::Some { -40 },
-        Option::Some(v) => Option::Some { v }
+        Option::None => Option::Some(-40),
+        Option::Some(v) => Option::Some(v)
     });
     let alt_bin_out_noop = base.alter(-4, |ignored| Option::None);
     let alt_bin_in_add = base.alter(4, |slot| match slot {
-        Option::None => Option::Some { 40 },
-        Option::Some(v) => Option::Some { v }
+        Option::None => Option::Some(40),
+        Option::Some(v) => Option::Some(v)
     });
     let alt_bin_del = base.alter(6, |ignored| Option::None);
 
@@ -567,16 +567,16 @@ fn traversals_and_transforms() -> Outcome {
         .insert(2, 20)
         .insert(4, 40);
 
-    let dup_entries : List<Entry<i64>> = List::Cons {
+    let dup_entries : List<Entry<i64>> = List::Cons(
         Entry { key: 2, value: 2 },
-        List::Cons {
+        List::Cons(
             Entry { key: -1, value: -10 },
-            List::Cons {
+            List::Cons(
                 Entry { key: 2, value: 22 },
                 List::Nil
-            }
-        }
-    };
+            )
+        )
+    );
     let from_dups = IntMap::from_list(dup_entries);
 
     let doubled = m.map_values(|v| v * 2);
@@ -589,7 +589,7 @@ fn traversals_and_transforms() -> Outcome {
     let swapped = m.map_entries(|k, v| Entry { key: v, value: k > 0 });
     let positives = m.filter(|k, ignored| k > 0);
     let picked = m.filter_map(|k, v| {
-        if k >= 2 { Option::Some { v + k } } else { Option::None }
+        if k >= 2 { Option::Some(v + k) } else { Option::None }
     });
     let cleared_filter = m.filter(|ignored_k, ignored_v| false);
 
@@ -773,10 +773,10 @@ fn test_churn() -> Outcome {
 }
 
 fn generic_payloads() -> Outcome {
-    let original = IntMap::singleton(-4, Payload::Link { 7, Payload::End });
+    let original = IntMap::singleton(-4, Payload::Link(7, Payload::End));
     let extended = original
-        .insert(4, Payload::Link { 11, original.get_or(-4, Payload::End) })
-        .insert(12, Payload::Link { 5, Payload::End });
+        .insert(4, Payload::Link(11, original.get_or(-4, Payload::End)))
+        .insert(12, Payload::Link(5, Payload::End));
     let replaced_ok = match extended.insert_result(-4, Payload::End) {
         InsertResult::Replaced(prev, next) =>
             payload_sum(prev) == 7 && next.valid()
@@ -786,12 +786,12 @@ fn generic_payloads() -> Outcome {
     };
     let combined = extended.insert_with(
         4,
-        Payload::Link { 3, Payload::End },
-        |cur, inc| Payload::Link { payload_sum(cur) + payload_sum(inc), Payload::End }
+        Payload::Link(3, Payload::End),
+        |cur, inc| Payload::Link(payload_sum(cur) + payload_sum(inc), Payload::End)
     );
     let altered = extended.alter(9, |slot| match slot {
-        Option::None => Option::Some { Payload::Link { 90, Payload::End } },
-        Option::Some(p) => Option::Some { p }
+        Option::None => Option::Some(Payload::Link(90, Payload::End)),
+        Option::Some(p) => Option::Some(p)
     });
     let popped_ok = match altered.pop_min() {
         PopResult::Popped(e, rest) =>
@@ -799,17 +799,17 @@ fn generic_payloads() -> Outcome {
         PopResult::Empty(_) => false
     };
     let other = IntMap::new()
-        .insert(4, Payload::Link { 2, Payload::End })
-        .insert(20, Payload::Link { 50, Payload::End });
+        .insert(4, Payload::Link(2, Payload::End))
+        .insert(20, Payload::Link(50, Payload::End));
     let merged = extended.union_with(
         other,
-        |a, b| Payload::Link { payload_sum(a) * 10 + payload_sum(b), Payload::End }
+        |a, b| Payload::Link(payload_sum(a) * 10 + payload_sum(b), Payload::End)
     );
     let inter = extended.intersection_with(other, |a, b| payload_sum(a) - payload_sum(b));
     let diff = merged.difference(original);
     let win = merged.range(0, 15);
     let mapped = win.filter_map(|k, p| {
-        if k == 4 { Option::Some { payload_sum(p) } } else { Option::None }
+        if k == 4 { Option::Some(payload_sum(p)) } else { Option::None }
     });
 
     expect(
@@ -968,7 +968,7 @@ fn apply_stateful_ops(
                                             if tag == 8 {
                                                 let f = |x : i64| {
                                                     if ((x + v) & 1) == 0 {
-                                                        Option::Some { x - v }
+                                                        Option::Some(x - v)
                                                     } else {
                                                         Option::None
                                                     }
@@ -984,13 +984,13 @@ fn apply_stateful_ops(
                                                     let f = |slot : Option<i64>| match slot {
                                                         Option::None =>
                                                             if (v & 1) == 0 {
-                                                                Option::Some { v }
+                                                                Option::Some(v)
                                                             } else {
                                                                 Option::None
                                                             },
                                                         Option::Some(cur) =>
                                                             if (v & 2) == 0 {
-                                                                Option::Some { cur + v }
+                                                                Option::Some(cur + v)
                                                             } else {
                                                                 Option::None
                                                             }
@@ -1131,25 +1131,25 @@ fn apply_payload_ops(
         if idx >= keys.len() || idx >= vals.len() {
             let u_m = m1.union_with(
                 m2,
-                |a, b| Payload::Link { payload_sum(a) - payload_sum(b), Payload::End }
+                |a, b| Payload::Link(payload_sum(a) - payload_sum(b), Payload::End)
             );
             let u_w = w1.union_with(w2, |a, b| a - b);
             let i_m = m1.intersection_with(
                 m2,
-                |a, b| Payload::Link { payload_sum(a) + payload_sum(b) * 2, Payload::End }
+                |a, b| Payload::Link(payload_sum(a) + payload_sum(b) * 2, Payload::End)
             );
             let i_w = w1.intersection_with(w2, |a, b| a + b * 2);
             let d_m = m1.difference(m2);
             let d_w = w1.difference(w2);
             let fm_m = u_m.filter_map(|k, p| {
                 if (k & 1) == 0 {
-                    Option::Some { Payload::Link { payload_sum(p) + 3, Payload::End } }
+                    Option::Some(Payload::Link(payload_sum(p) + 3, Payload::End))
                 } else {
                     Option::None
                 }
             });
             let fm_w = u_w.filter_map(|k, s| {
-                if (k & 1) == 0 { Option::Some { s + 3 } } else { Option::None }
+                if (k & 1) == 0 { Option::Some(s + 3) } else { Option::None }
             });
             payload_map_matches_model(m1, w1)
                 && payload_map_matches_model(m2, w2)
@@ -1183,7 +1183,7 @@ fn apply_payload_ops(
                             m1.insert_with(
                                 k,
                                 p,
-                                |cur, inc| Payload::Link { payload_sum(cur) - payload_sum(inc), Payload::End }
+                                |cur, inc| Payload::Link(payload_sum(cur) - payload_sum(inc), Payload::End)
                             ),
                             w1.insert_with(k, s, |cur, inc| cur - inc),
                             m2, w2
@@ -1329,10 +1329,10 @@ fn suite() -> TestTree {
                 let fil_m = m1.filter(|k, v| ((k + v) & 1) == 0);
                 let fil_w = w1.filter(|k, v| ((k + v) & 1) == 0);
                 let fm_m = m1.filter_map(|k, v| {
-                    if k >= lo && k < hi { Option::Some { v - k } } else { Option::None }
+                    if k >= lo && k < hi { Option::Some(v - k) } else { Option::None }
                 });
                 let fm_w = w1.filter_map(|k, v| {
-                    if k >= lo && k < hi { Option::Some { v - k } } else { Option::None }
+                    if k >= lo && k < hi { Option::Some(v - k) } else { Option::None }
                 });
 
                 expect(

@@ -105,7 +105,7 @@ extern "C" trampoline "test_in_use_ffi" = test_in_use;
 pub fn test_rc_cycle() -> i64 {
     let link = cell::alloc(Nullable::Null);
     let node = CycleNode { value: 42, next: link };
-    cell::set(link, Nullable::NonNull { node });
+    cell::set(link, Nullable::NonNull(node));
     let value = match cell::get(link) {
         Nullable::NonNull(node) => node.value,
         Nullable::Null => -1

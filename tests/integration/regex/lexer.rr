@@ -97,17 +97,17 @@ fn spaces() -> Regex {
 }
 
 fn word() -> Rule<Tok> {
-    Rule::new(letters(), Action::InvokeOnLexeme { |lexeme: Lexeme| Emit::Value { Tok::Word { lexeme.view() } } })
+    Rule::new(letters(), Action::InvokeOnLexeme(|lexeme: Lexeme| Emit::Value(Tok::Word(lexeme.view()))))
 }
 
 fn number() -> Rule<Tok> {
-    Rule::new(digits(), Action::InvokeOnLexeme { |lexeme: Lexeme| {
-        Emit::Value { Tok::Number { lexeme.found.start, lexeme.found.end } }
-    } })
+    Rule::new(digits(), Action::InvokeOnLexeme(|lexeme: Lexeme| {
+        Emit::Value(Tok::Number(lexeme.found.start, lexeme.found.end))
+    }))
 }
 
 fn plus() -> Rule<Tok> {
-    Rule::new(Regex::byte(43), Action::Constant { Tok::Plus })
+    Rule::new(Regex::byte(43), Action::Constant(Tok::Plus))
 }
 
 fn space() -> Rule<Tok> {
@@ -116,7 +116,7 @@ fn space() -> Rule<Tok> {
 
 // Words, numbers and plus signs, between spaces that give no token.
 fn calculator() -> List<Rule<Tok>> {
-    List::Cons { word(), List::Cons { number(), List::Cons { plus(), List::Cons { space(), List::Nil } } } }
+    List::Cons(word(), List::Cons(number(), List::Cons(plus(), List::Cons(space(), List::Nil))))
 }
 
 // The outcome of `check` on the lexer of `rules`, or a failure when there
@@ -158,7 +158,7 @@ fn weigh(view: TextView) -> u64 {
 fn even(lexeme: Lexeme) -> Emit<u64> {
     let found = lexeme.found;
     if (found.end - found.start) % 2 == 0 {
-        Emit::Value { (found.rule as u64) * 100 + found.end - found.start }
+        Emit::Value((found.rule as u64) * 100 + found.end - found.start)
     } else {
         Emit::Skipped
     }
@@ -176,9 +176,9 @@ fn answers(lexeme: Lexeme) -> bool {
 // All that a lexeme answers: the token of a word says whether its lexeme
 // is that of the second word of "ab cde".
 fn test_lexeme() -> Outcome {
-    let asked: Rule<bool> = Rule::new(letters(), Action::InvokeOnLexeme { |lexeme: Lexeme| Emit::Value { answers(lexeme) } });
+    let asked: Rule<bool> = Rule::new(letters(), Action::InvokeOnLexeme(|lexeme: Lexeme| Emit::Value(answers(lexeme))));
     let gap: Rule<bool> = Rule::new(spaces(), Action::Skip);
-    built(List::Cons { gap, List::Cons { asked, List::Nil } }, 100, |lexer: Lexer<bool>| {
+    built(List::Cons(gap, List::Cons(asked, List::Nil)), 100, |lexer: Lexer<bool>| {
         let input = Text::from_str("ab cde");
         let (second, first) = lexer.tokens(input.view(), 0).next();
         let (_, last) = second.next();
@@ -208,11 +208,11 @@ fn test_lexer() -> Outcome {
 
 // `let` matches both rules: the earlier one gives the token.
 fn test_keyword() -> Outcome {
-    let keyword: Rule<Tok> = Rule::new(Regex::literal(Text::from_str("let")), Action::Constant { Tok::Let });
-    built(List::Cons { keyword, List::Cons { word(), List::Cons { space(), List::Nil } } }, 100, |lexer: Lexer<Tok>| {
+    let keyword: Rule<Tok> = Rule::new(Regex::literal(Text::from_str("let")), Action::Constant(Tok::Let));
+    built(List::Cons(keyword, List::Cons(word(), List::Cons(space(), List::Nil))), 100, |lexer: Lexer<Tok>| {
         expect(spells(lexer, "let lets le let", 0, "let w:lets w:le let ", 15), "a keyword only where it is the whole word")
     })
-        .and_then(|| built(List::Cons { word(), List::Cons { keyword, List::Cons { space(), List::Nil } } }, 100, |lexer: Lexer<Tok>| {
+        .and_then(|| built(List::Cons(word(), List::Cons(keyword, List::Cons(space(), List::Nil))), 100, |lexer: Lexer<Tok>| {
             expect(spells(lexer, "let", 0, "w:let ", 3), "a keyword after the rule of words is never the token")
         }))
 }
@@ -229,7 +229,7 @@ fn test_skips() -> Outcome {
         .and_then(|| {
             // Two rules without a token, one after the other in the text.
             let tab: Rule<Tok> = Rule::new(Regex::byte(9).plus(), Action::Skip);
-            let rules = List::Cons { word(), List::Cons { space(), List::Cons { tab, List::Nil } } };
+            let rules = List::Cons(word(), List::Cons(space(), List::Cons(tab, List::Nil)));
             built(rules, 100, |lexer: Lexer<Tok>| {
                 let input = Text::from_string(String::new().push_str("a ").push_char('\t').push_str(" ").push_char('\t').push_str("b"));
                 let (out, reached) = spelled(lexer, input.view(), 0);
@@ -241,15 +241,15 @@ fn test_skips() -> Outcome {
 // An action that reads the lexeme: words of an even number of letters are
 // tokens, the others are not.
 fn test_decides() -> Outcome {
-    let picky: Rule<u64> = Rule::new(letters(), Action::InvokeOnLexeme { |lexeme: Lexeme| even(lexeme) });
+    let picky: Rule<u64> = Rule::new(letters(), Action::InvokeOnLexeme(|lexeme: Lexeme| even(lexeme)));
     let gap: Rule<u64> = Rule::new(spaces(), Action::Skip);
-    let start: Rule<u64> = Rule::new(digits(), Action::InvokeOnLexeme { |lexeme: Lexeme| Emit::Value { weigh(lexeme.view()) + lexeme.input.len() } });
-    built(List::Cons { gap, List::Cons { picky, List::Cons { start, List::Nil } } }, 100, |lexer: Lexer<u64>| {
+    let start: Rule<u64> = Rule::new(digits(), Action::InvokeOnLexeme(|lexeme: Lexeme| Emit::Value(weigh(lexeme.view()) + lexeme.input.len())));
+    built(List::Cons(gap, List::Cons(picky, List::Cons(start, List::Nil))), 100, |lexer: Lexer<u64>| {
         let input = Text::from_str("ab abc abcd 77");
         let (stopped, tokens, _) = while [stream = lexer.tokens(input.view(), 0), tokens = List::Nil, going = true] (going) {
             let (rest, lexed) = stream.next();
             match lexed {
-                Token(token, found) => (rest, List::Cons { token * 100 + found.start, tokens }, true),
+                Token(token, found) => (rest, List::Cons(token * 100 + found.start, tokens), true),
                 // The end, or a stuck stream.
                 _ => (rest, tokens, false)
             }
@@ -317,8 +317,8 @@ fn is_stuck<R>(lexed: Lexed<R>) -> bool {
 // An action that is given the bytes of its match, of a text and of a part
 // of one: the view is where the match is in the whole text.
 fn test_view() -> Outcome {
-    let seen: Rule<Tok> = Rule::new(letters(), Action::InvokeOnView { |view: TextView| Tok::Word { view } });
-    built(List::Cons { seen, List::Cons { number(), List::Cons { plus(), List::Cons { space(), List::Nil } } } }, 100, |lexer: Lexer<Tok>| {
+    let seen: Rule<Tok> = Rule::new(letters(), Action::InvokeOnView(|view: TextView| Tok::Word(view)));
+    built(List::Cons(seen, List::Cons(number(), List::Cons(plus(), List::Cons(space(), List::Nil)))), 100, |lexer: Lexer<Tok>| {
         let part = Text::from_str("xx ab 12 cde").view().drop_byte(3);
         let (second, first) = lexer.tokens(part, 5).next();
         expect(spells(lexer, "abc 42+de", 0, "w:abc n:4-6 + w:de ", 9), "the bytes of every word")
@@ -379,10 +379,10 @@ fn test_ends() -> Outcome {
     })
         .and_then(|| {
             // A rule that matches no bytes where there is no letter.
-            let maybe: Rule<Tok> = Rule::new(Regex::range(97, 122).star(), Action::InvokeOnLexeme { |lexeme: Lexeme| {
-                Emit::Value { Tok::Word { lexeme.view() } }
-            } });
-            built(List::Cons { maybe, List::Nil }, 100, |lexer: Lexer<Tok>| {
+            let maybe: Rule<Tok> = Rule::new(Regex::range(97, 122).star(), Action::InvokeOnLexeme(|lexeme: Lexeme| {
+                Emit::Value(Tok::Word(lexeme.view()))
+            }));
+            built(List::Cons(maybe, List::Nil), 100, |lexer: Lexer<Tok>| {
                 let input = Text::from_str("ab1");
                 let (second, first) = lexer.tokens(input.view(), 0).next();
                 let (third, stuck) = second.next();
@@ -433,10 +433,10 @@ fn test_fold() -> Outcome {
     })
         .and_then(|| {
             // An action that decides, and one that reads the whole text.
-            let picky: Rule<u64> = Rule::new(letters(), Action::InvokeOnLexeme { |lexeme: Lexeme| even(lexeme) });
+            let picky: Rule<u64> = Rule::new(letters(), Action::InvokeOnLexeme(|lexeme: Lexeme| even(lexeme)));
             let gap: Rule<u64> = Rule::new(spaces(), Action::Skip);
-            let start: Rule<u64> = Rule::new(digits(), Action::InvokeOnView { |view: TextView| weigh(view) });
-            built(List::Cons { gap, List::Cons { picky, List::Cons { start, List::Nil } } }, 100, |lexer: Lexer<u64>| {
+            let start: Rule<u64> = Rule::new(digits(), Action::InvokeOnView(|view: TextView| weigh(view)));
+            built(List::Cons(gap, List::Cons(picky, List::Cons(start, List::Nil))), 100, |lexer: Lexer<u64>| {
                 let input = Text::from_str("ab abc abcd 77");
                 // The words of two and of four letters, of rule 1, and two
                 // bytes from a 7.
@@ -449,9 +449,9 @@ fn test_fold() -> Outcome {
 // A fold over forty thousand matches, half of which give a token: the
 // fold calls itself for the rest without growing the stack.
 fn test_long_fold() -> Outcome {
-    let tab: Rule<Tok> = Rule::new(Regex::byte(9), Action::Constant { Tok::Plus });
+    let tab: Rule<Tok> = Rule::new(Regex::byte(9), Action::Constant(Tok::Plus));
     let one: Rule<Tok> = Rule::new(Regex::byte(32), Action::Skip);
-    built(List::Cons { one, List::Cons { tab, List::Nil } }, 100, |lexer: Lexer<Tok>| {
+    built(List::Cons(one, List::Cons(tab, List::Nil)), 100, |lexer: Lexer<Tok>| {
         let (_, row) = while [count = (0 as u64), row = String::new()] (count < 20000) {
             (count + 1, row.push_char(' ').push_char('\t'))
         };
@@ -490,7 +490,7 @@ fn test_part() -> Outcome {
 fn test_row() -> Outcome {
     let tab: Rule<Tok> = Rule::new(Regex::byte(9), Action::Skip);
     let one: Rule<Tok> = Rule::new(Regex::byte(32), Action::Skip);
-    built(List::Cons { word(), List::Cons { one, List::Cons { tab, List::Nil } } }, 100, |lexer: Lexer<Tok>| {
+    built(List::Cons(word(), List::Cons(one, List::Cons(tab, List::Nil))), 100, |lexer: Lexer<Tok>| {
         let (_, row) = while [count = (0 as u64), row = String::new()] (count < 20000) {
             (count + 1, row.push_char(' ').push_char('\t'))
         };
@@ -523,16 +523,16 @@ fn test_limit() -> Outcome {
 // One of four forms of an action.
 fn action_of(form: u8) -> Action<u64> {
     match form % 4 {
-        0 => Action::Constant { 7 },
+        0 => Action::Constant(7),
         1 => Action::Skip,
-        2 => Action::InvokeOnView { |view: TextView| weigh(view) + view.offset() * 7 },
+        2 => Action::InvokeOnView(|view: TextView| weigh(view) + view.offset() * 7),
         // 3: decides for itself, and reads the text.
-        _ => Action::InvokeOnLexeme { |lexeme: Lexeme| {
+        _ => Action::InvokeOnLexeme(|lexeme: Lexeme| {
             match even(lexeme) {
-                Value(token) => Emit::Value { token + weigh(lexeme.view()) + lexeme.input.len() },
+                Value(token) => Emit::Value(token + weigh(lexeme.view()) + lexeme.input.len()),
                 Skipped => Emit::Skipped
             }
-        } }
+        })
     }
 }
 
@@ -540,13 +540,13 @@ fn action_of(form: u8) -> Action<u64> {
 fn by_hand(form: u8, input: TextView, found: Match) -> Option<u64> {
     let length = found.end - found.start;
     match form % 4 {
-        0 => Option::Some { 7 },
+        0 => Option::Some(7),
         1 => Option::None,
-        2 => Option::Some { length * 1000 + (input.byte_at(found.start).unwrap_or(0) as u64) + (input.offset() + found.start) * 7 },
+        2 => Option::Some(length * 1000 + (input.byte_at(found.start).unwrap_or(0) as u64) + (input.offset() + found.start) * 7),
         // 3: a token for an even number of bytes only.
         _ => if length % 2 == 0 {
             let first = input.byte_at(found.start).unwrap_or(0) as u64;
-            Option::Some { (found.rule as u64) * 100 + length + length * 1000 + first + input.len() }
+            Option::Some((found.rule as u64) * 100 + length + length * 1000 + first + input.len())
         } else {
             Option::None
         }
@@ -597,8 +597,8 @@ fn regex_of(rule: u32) -> Regex {
 
 // The four rules without their actions.
 fn regexes() -> List<ByteRegex> {
-    List::Cons { regex_of(0).to_bytes(), List::Cons { regex_of(1).to_bytes(),
-        List::Cons { regex_of(2).to_bytes(), List::Cons { regex_of(3).to_bytes(), List::Nil } } } }
+    List::Cons(regex_of(0).to_bytes(), List::Cons(regex_of(1).to_bytes(),
+        List::Cons(regex_of(2).to_bytes(), List::Cons(regex_of(3).to_bytes(), List::Nil))))
 }
 
 // The rule `rule` with the action its form says.
@@ -607,8 +607,8 @@ fn rule_of(forms: ((u8, u8), (u8, u8)), rule: u32) -> Rule<u64> {
 }
 
 fn rules_of(forms: ((u8, u8), (u8, u8))) -> List<Rule<u64>> {
-    List::Cons { rule_of(forms, 0), List::Cons { rule_of(forms, 1),
-        List::Cons { rule_of(forms, 2), List::Cons { rule_of(forms, 3), List::Nil } } } }
+    List::Cons(rule_of(forms, 0), List::Cons(rule_of(forms, 1),
+        List::Cons(rule_of(forms, 2), List::Cons(rule_of(forms, 3), List::Nil))))
 }
 
 // One more token in the sum of the tokens.

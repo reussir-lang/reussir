@@ -214,8 +214,8 @@ pub enum Path<K, V> {
 
 fn rebuild<K, V>(z : Path<K, V>, t : Tree<K, V>) -> Tree<K, V> {
     match z {
-        Path::ToL(r, z1, k, v, rt) => rebuild(z1, Tree::Node { r, t, k, v, rt }),
-        Path::ToR(r, l, k, v, z1) => rebuild(z1, Tree::Node { r, l, k, v, t }),
+        Path::ToL(r, z1, k, v, rt) => rebuild(z1, Tree::Node(r, t, k, v, rt)),
+        Path::ToR(r, l, k, v, z1) => rebuild(z1, Tree::Node(r, l, k, v, t)),
         Path::Top => t
     }
 }
@@ -235,31 +235,31 @@ fn fixup_ins<K, V>(z : Path<K, V>, t : Tree<K, V>, tr : i64) -> Tree<K, V> {
     match z {
         Path::ToL(r, z1, k, v, rt) =>
             if r - tr >= 1 {
-                rebuild(z1, Tree::Node { r, t, k, v, rt })
+                rebuild(z1, Tree::Node(r, t, k, v, rt))
             } else {
                 if r - rank(rt) == 1 {
-                    fixup_ins(z1, Tree::Node { r + 1, t, k, v, rt }, r + 1)
+                    fixup_ins(z1, Tree::Node(r + 1, t, k, v, rt), r + 1)
                 } else {
                     match t {
                         Tree::Node(lrank, ll, lk, lv, lrt) =>
                             if lrank - rank(lrt) == 2 {
-                                rebuild(z1, Tree::Node {
+                                rebuild(z1, Tree::Node(
                                     lrank,
                                     ll,
                                     lk,
                                     lv,
-                                    Tree::Node { r - 1, lrt, k, v, rt }
-                                })
+                                    Tree::Node(r - 1, lrt, k, v, rt)
+                                ))
                             } else {
                                 match lrt {
                                     Tree::Node(_, lrl, lrk, lrv, lrr) =>
-                                        rebuild(z1, Tree::Node {
+                                        rebuild(z1, Tree::Node(
                                             r,
-                                            Tree::Node { r - 1, ll, lk, lv, lrl },
+                                            Tree::Node(r - 1, ll, lk, lv, lrl),
                                             lrk,
                                             lrv,
-                                            Tree::Node { r - 1, lrr, k, v, rt }
-                                        }),
+                                            Tree::Node(r - 1, lrr, k, v, rt)
+                                        )),
                                     Tree::Leaf => core::intrinsic::panic::panic()
                                 }
                             },
@@ -269,31 +269,31 @@ fn fixup_ins<K, V>(z : Path<K, V>, t : Tree<K, V>, tr : i64) -> Tree<K, V> {
             },
         Path::ToR(r, l, k, v, z1) =>
             if r - tr >= 1 {
-                rebuild(z1, Tree::Node { r, l, k, v, t })
+                rebuild(z1, Tree::Node(r, l, k, v, t))
             } else {
                 if r - rank(l) == 1 {
-                    fixup_ins(z1, Tree::Node { r + 1, l, k, v, t }, r + 1)
+                    fixup_ins(z1, Tree::Node(r + 1, l, k, v, t), r + 1)
                 } else {
                     match t {
                         Tree::Node(rrank, rl, rk, rv, rr) =>
                             if rrank - rank(rl) == 2 {
-                                rebuild(z1, Tree::Node {
+                                rebuild(z1, Tree::Node(
                                     rrank,
-                                    Tree::Node { r - 1, l, k, v, rl },
+                                    Tree::Node(r - 1, l, k, v, rl),
                                     rk,
                                     rv,
                                     rr
-                                })
+                                ))
                             } else {
                                 match rl {
                                     Tree::Node(_, rll, rlk, rlv, rlr) =>
-                                        rebuild(z1, Tree::Node {
+                                        rebuild(z1, Tree::Node(
                                             r,
-                                            Tree::Node { r - 1, l, k, v, rll },
+                                            Tree::Node(r - 1, l, k, v, rll),
                                             rlk,
                                             rlv,
-                                            Tree::Node { r - 1, rlr, rk, rv, rr }
-                                        }),
+                                            Tree::Node(r - 1, rlr, rk, rv, rr)
+                                        )),
                                     Tree::Leaf => core::intrinsic::panic::panic()
                                 }
                             },
@@ -318,14 +318,14 @@ fn ins_at<K : Ord, V>(
 ) -> Changed<K, V> {
     match t {
         Tree::Leaf => Changed {
-            tree: fixup_ins(z, Tree::Node { 0, Tree::Leaf, x, xv, Tree::Leaf }, 0),
+            tree: fixup_ins(z, Tree::Node(0, Tree::Leaf, x, xv, Tree::Leaf), 0),
             changed: true
         },
         Tree::Node(r, l, k, v, rt) => match x.cmp(k) {
-            Ordering::Less => ins_at(l, x, xv, Path::ToL { r, z, k, v, rt }),
-            Ordering::Greater => ins_at(rt, x, xv, Path::ToR { r, l, k, v, z }),
+            Ordering::Less => ins_at(l, x, xv, Path::ToL(r, z, k, v, rt)),
+            Ordering::Greater => ins_at(rt, x, xv, Path::ToR(r, l, k, v, z)),
             Ordering::Equal => Changed {
-                tree: rebuild(z, Tree::Node { r, l, k, xv, rt }),
+                tree: rebuild(z, Tree::Node(r, l, k, xv, rt)),
                 changed: false
             }
         }
@@ -346,32 +346,32 @@ fn fixup_del<K, V>(z : Path<K, V>, t : Tree<K, V>) -> Tree<K, V> {
             let tl = rank(t);
             if r - tl <= 2 {
                 if r == 1 && tl == 0 - 1 && rank(rt) == 0 - 1 {
-                    fixup_del(z1, Tree::Node { 0, t, k, v, rt })
+                    fixup_del(z1, Tree::Node(0, t, k, v, rt))
                 } else {
-                    rebuild(z1, Tree::Node { r, t, k, v, rt })
+                    rebuild(z1, Tree::Node(r, t, k, v, rt))
                 }
             } else {
                 match rt {
                     Tree::Node(yrank, yl, yk, yv, yr) =>
                         if r - yrank == 2 {
-                            fixup_del(z1, Tree::Node {
+                            fixup_del(z1, Tree::Node(
                                 r - 1,
                                 t,
                                 k,
                                 v,
-                                Tree::Node { yrank, yl, yk, yv, yr }
-                            })
+                                Tree::Node(yrank, yl, yk, yv, yr)
+                            ))
                         } else {
                             let dyl = yrank - rank(yl);
                             let dyr = yrank - rank(yr);
                             if dyl == 2 && dyr == 2 {
-                                fixup_del(z1, Tree::Node {
+                                fixup_del(z1, Tree::Node(
                                     r - 1,
                                     t,
                                     k,
                                     v,
-                                    Tree::Node { yrank - 1, yl, yk, yv, yr }
-                                })
+                                    Tree::Node(yrank - 1, yl, yk, yv, yr)
+                                ))
                             } else {
                                 if dyr == 1 {
                                     let xrank = if rank(t) == 0 - 1 && rank(yl) == 0 - 1 {
@@ -379,23 +379,23 @@ fn fixup_del<K, V>(z : Path<K, V>, t : Tree<K, V>) -> Tree<K, V> {
                                     } else {
                                         r - 1
                                     };
-                                    rebuild(z1, Tree::Node {
+                                    rebuild(z1, Tree::Node(
                                         r,
-                                        Tree::Node { xrank, t, k, v, yl },
+                                        Tree::Node(xrank, t, k, v, yl),
                                         yk,
                                         yv,
                                         yr
-                                    })
+                                    ))
                                 } else {
                                     match yl {
                                         Tree::Node(_, zl, zk, zv, zr) =>
-                                            rebuild(z1, Tree::Node {
+                                            rebuild(z1, Tree::Node(
                                                 r,
-                                                Tree::Node { r - 2, t, k, v, zl },
+                                                Tree::Node(r - 2, t, k, v, zl),
                                                 zk,
                                                 zv,
-                                                Tree::Node { r - 2, zr, yk, yv, yr }
-                                            }),
+                                                Tree::Node(r - 2, zr, yk, yv, yr)
+                                            )),
                                         Tree::Leaf => core::intrinsic::panic::panic()
                                     }
                                 }
@@ -409,32 +409,32 @@ fn fixup_del<K, V>(z : Path<K, V>, t : Tree<K, V>) -> Tree<K, V> {
             let tr = rank(t);
             if r - tr <= 2 {
                 if r == 1 && tr == 0 - 1 && rank(l) == 0 - 1 {
-                    fixup_del(z1, Tree::Node { 0, l, k, v, t })
+                    fixup_del(z1, Tree::Node(0, l, k, v, t))
                 } else {
-                    rebuild(z1, Tree::Node { r, l, k, v, t })
+                    rebuild(z1, Tree::Node(r, l, k, v, t))
                 }
             } else {
                 match l {
                     Tree::Node(yrank, yl, yk, yv, yr) =>
                         if r - yrank == 2 {
-                            fixup_del(z1, Tree::Node {
+                            fixup_del(z1, Tree::Node(
                                 r - 1,
-                                Tree::Node { yrank, yl, yk, yv, yr },
+                                Tree::Node(yrank, yl, yk, yv, yr),
                                 k,
                                 v,
                                 t
-                            })
+                            ))
                         } else {
                             let dyl = yrank - rank(yl);
                             let dyr = yrank - rank(yr);
                             if dyl == 2 && dyr == 2 {
-                                fixup_del(z1, Tree::Node {
+                                fixup_del(z1, Tree::Node(
                                     r - 1,
-                                    Tree::Node { yrank - 1, yl, yk, yv, yr },
+                                    Tree::Node(yrank - 1, yl, yk, yv, yr),
                                     k,
                                     v,
                                     t
-                                })
+                                ))
                             } else {
                                 if dyl == 1 {
                                     let xrank = if rank(t) == 0 - 1 && rank(yr) == 0 - 1 {
@@ -442,23 +442,23 @@ fn fixup_del<K, V>(z : Path<K, V>, t : Tree<K, V>) -> Tree<K, V> {
                                     } else {
                                         r - 1
                                     };
-                                    rebuild(z1, Tree::Node {
+                                    rebuild(z1, Tree::Node(
                                         r,
                                         yl,
                                         yk,
                                         yv,
-                                        Tree::Node { xrank, yr, k, v, t }
-                                    })
+                                        Tree::Node(xrank, yr, k, v, t)
+                                    ))
                                 } else {
                                     match yr {
                                         Tree::Node(_, zl, zk, zv, zr) =>
-                                            rebuild(z1, Tree::Node {
+                                            rebuild(z1, Tree::Node(
                                                 r,
-                                                Tree::Node { r - 2, yl, yk, yv, zl },
+                                                Tree::Node(r - 2, yl, yk, yv, zl),
                                                 zk,
                                                 zv,
-                                                Tree::Node { r - 2, zr, k, v, t }
-                                            }),
+                                                Tree::Node(r - 2, zr, k, v, t)
+                                            )),
                                         Tree::Leaf => core::intrinsic::panic::panic()
                                     }
                                 }
@@ -485,9 +485,9 @@ fn splice_succ<K, V>(
 ) -> Tree<K, V> {
     match t {
         Tree::Node(_, Tree::Leaf, mk, mv, mrt) =>
-            fixup_del(Path::ToR { r0, l0, mk, mv, z }, fixup_del(rz, mrt)),
+            fixup_del(Path::ToR(r0, l0, mk, mv, z), fixup_del(rz, mrt)),
         Tree::Node(rm, ml, mk, mv, mrt) =>
-            splice_succ(r0, l0, z, ml, Path::ToL { rm, rz, mk, mv, mrt }),
+            splice_succ(r0, l0, z, ml, Path::ToL(rm, rz, mk, mv, mrt)),
         Tree::Leaf => core::intrinsic::panic::panic()
     }
 }
@@ -511,8 +511,8 @@ fn del_at<K : Ord, V>(t : Tree<K, V>, x : K, z : Path<K, V>) -> Changed<K, V> {
     match t {
         Tree::Leaf => Changed { tree: rebuild(z, Tree::Leaf), changed: false },
         Tree::Node(r, l, k, v, rt) => match x.cmp(k) {
-            Ordering::Less => del_at(l, x, Path::ToL { r, z, k, v, rt }),
-            Ordering::Greater => del_at(rt, x, Path::ToR { r, l, k, v, z }),
+            Ordering::Less => del_at(l, x, Path::ToL(r, z, k, v, rt)),
+            Ordering::Greater => del_at(rt, x, Path::ToR(r, l, k, v, z)),
             Ordering::Equal =>
                 Changed { tree: remove_at(r, l, rt, z), changed: true }
         }
@@ -530,7 +530,7 @@ fn del_min_at<K, V>(t : Tree<K, V>, z : Path<K, V>) -> DelMin<K, V> {
         Tree::Node(_, Tree::Leaf, k, v, rt) =>
             DelMin { key: k, value: v, tree: fixup_del(z, rt) },
         Tree::Node(r, l, k, v, rt) =>
-            del_min_at(l, Path::ToL { r, z, k, v, rt }),
+            del_min_at(l, Path::ToL(r, z, k, v, rt)),
         Tree::Leaf => core::intrinsic::panic::panic()
     }
 }
@@ -546,7 +546,7 @@ fn del_max_at<K, V>(t : Tree<K, V>, z : Path<K, V>) -> DelMin<K, V> {
         Tree::Node(_, l, k, v, Tree::Leaf) =>
             DelMin { key: k, value: v, tree: fixup_del(z, l) },
         Tree::Node(r, l, k, v, rt) =>
-            del_max_at(rt, Path::ToR { r, l, k, v, z }),
+            del_max_at(rt, Path::ToR(r, l, k, v, z)),
         Tree::Leaf => core::intrinsic::panic::panic()
     }
 }
@@ -561,7 +561,7 @@ fn lookup<K : Ord, V>(t : Tree<K, V>, x : K) -> Option<V> {
         Tree::Node(_, l, k, v, rt) => match x.cmp(k) {
             Ordering::Less => lookup(l, x),
             Ordering::Greater => lookup(rt, x),
-            Ordering::Equal => Option::Some { v }
+            Ordering::Equal => Option::Some(v)
         }
     }
 }
@@ -574,7 +574,7 @@ fn lookup_entry<K : Ord, V>(t : Tree<K, V>, x : K) -> Option<Entry<K, V>> {
         Tree::Node(_, l, k, v, rt) => match x.cmp(k) {
             Ordering::Less => lookup_entry(l, x),
             Ordering::Greater => lookup_entry(rt, x),
-            Ordering::Equal => Option::Some { Entry { key: k, value: v } }
+            Ordering::Equal => Option::Some(Entry { key: k, value: v })
         }
     }
 }
@@ -597,12 +597,12 @@ fn floor_entry_tree<K : Ord, V>(
                 let below = floor_entry_tree(rt, x, inclusive);
                 match below {
                     Option::Some(_) => below,
-                    Option::None => Option::Some { Entry { key: k, value: v } }
+                    Option::None => Option::Some(Entry { key: k, value: v })
                 }
             },
             Ordering::Equal =>
                 if inclusive {
-                    Option::Some { Entry { key: k, value: v } }
+                    Option::Some(Entry { key: k, value: v })
                 } else {
                     floor_entry_tree(l, x, inclusive)
                 }
@@ -623,12 +623,12 @@ fn ceil_entry_tree<K : Ord, V>(
                 let below = ceil_entry_tree(l, x, inclusive);
                 match below {
                     Option::Some(_) => below,
-                    Option::None => Option::Some { Entry { key: k, value: v } }
+                    Option::None => Option::Some(Entry { key: k, value: v })
                 }
             },
             Ordering::Equal =>
                 if inclusive {
-                    Option::Some { Entry { key: k, value: v } }
+                    Option::Some(Entry { key: k, value: v })
                 } else {
                     ceil_entry_tree(rt, x, inclusive)
                 }
@@ -658,10 +658,10 @@ fn range_acc<K : Ord, V>(
                         l,
                         low,
                         high,
-                        List::Cons {
+                        List::Cons(
                             Entry { key: k, value: v },
                             range_acc(rt, low, high, acc)
-                        }
+                        )
                     )
                 }
             }
@@ -673,7 +673,7 @@ fn min_tree<K, V>(t : Tree<K, V>) -> Option<Entry<K, V>> {
     match t {
         Tree::Leaf => Option::None,
         Tree::Node(_, Tree::Leaf, k, v, _) =>
-            Option::Some { Entry { key: k, value: v } },
+            Option::Some(Entry { key: k, value: v }),
         Tree::Node(_, l, _, _, _) => min_tree(l)
     }
 }
@@ -682,7 +682,7 @@ fn max_tree<K, V>(t : Tree<K, V>) -> Option<Entry<K, V>> {
     match t {
         Tree::Leaf => Option::None,
         Tree::Node(_, _, k, v, Tree::Leaf) =>
-            Option::Some { Entry { key: k, value: v } },
+            Option::Some(Entry { key: k, value: v }),
         Tree::Node(_, _, _, _, rt) => max_tree(rt)
     }
 }
@@ -695,7 +695,7 @@ fn to_list_acc<K, V>(
         Tree::Leaf => acc,
         Tree::Node(_, l, k, v, rt) => to_list_acc(
             l,
-            List::Cons { Entry { key: k, value: v }, to_list_acc(rt, acc) }
+            List::Cons(Entry { key: k, value: v }, to_list_acc(rt, acc))
         )
     }
 }
@@ -727,7 +727,7 @@ fn keys_acc<K, V>(t : Tree<K, V>, acc : List<K>) -> List<K> {
     match t {
         Tree::Leaf => acc,
         Tree::Node(_, l, k, _, rt) =>
-            keys_acc(l, List::Cons { k, keys_acc(rt, acc) })
+            keys_acc(l, List::Cons(k, keys_acc(rt, acc)))
     }
 }
 
@@ -735,7 +735,7 @@ fn values_acc<K, V>(t : Tree<K, V>, acc : List<V>) -> List<V> {
     match t {
         Tree::Leaf => acc,
         Tree::Node(_, l, _, v, rt) =>
-            values_acc(l, List::Cons { v, values_acc(rt, acc) })
+            values_acc(l, List::Cons(v, values_acc(rt, acc)))
     }
 }
 
@@ -747,7 +747,7 @@ fn to_list_desc_acc<K, V>(
         Tree::Leaf => acc,
         Tree::Node(_, l, k, v, rt) => to_list_desc_acc(
             rt,
-            List::Cons { Entry { key: k, value: v }, to_list_desc_acc(l, acc) }
+            List::Cons(Entry { key: k, value: v }, to_list_desc_acc(l, acc))
         )
     }
 }
@@ -799,7 +799,7 @@ fn find_tree<K, V>(
                 Option::Some(_) => left,
                 Option::None =>
                     if predicate(k, v) {
-                        Option::Some { Entry { key: k, value: v } }
+                        Option::Some(Entry { key: k, value: v })
                     } else {
                         find_tree(rt, predicate)
                     }
@@ -813,7 +813,7 @@ fn find_tree<K, V>(
 fn left_spine<K, V>(t : Tree<K, V>, z : Path<K, V>) -> Path<K, V> {
     match t {
         Tree::Leaf => z,
-        Tree::Node(r, l, k, v, rt) => left_spine(l, Path::ToL { r, z, k, v, rt })
+        Tree::Node(r, l, k, v, rt) => left_spine(l, Path::ToL(r, z, k, v, rt))
     }
 }
 
@@ -821,7 +821,7 @@ fn left_spine<K, V>(t : Tree<K, V>, z : Path<K, V>) -> Path<K, V> {
 // entered on the left. `lower` is its mirror.
 fn upper<K, V>(z : Path<K, V>) -> Option<Entry<K, V>> {
     match z {
-        Path::ToL(_, _, k, v, _) => Option::Some { Entry { key: k, value: v } },
+        Path::ToL(_, _, k, v, _) => Option::Some(Entry { key: k, value: v }),
         Path::ToR(_, _, _, _, z1) => upper(z1),
         Path::Top => Option::None
     }
@@ -829,7 +829,7 @@ fn upper<K, V>(z : Path<K, V>) -> Option<Entry<K, V>> {
 
 fn lower<K, V>(z : Path<K, V>) -> Option<Entry<K, V>> {
     match z {
-        Path::ToR(_, _, k, v, _) => Option::Some { Entry { key: k, value: v } },
+        Path::ToR(_, _, k, v, _) => Option::Some(Entry { key: k, value: v }),
         Path::ToL(_, z1, _, _, _) => lower(z1),
         Path::Top => Option::None
     }
@@ -873,16 +873,16 @@ fn below<K : Ord, V>(z : Path<K, V>, x : K) -> bool {
 // the one next below. Without such an entry the climb ends at the root.
 fn up_next<K, V>(z : Path<K, V>, t : Tree<K, V>) -> Spot<K, V> {
     match z {
-        Path::ToL(r, z1, k, v, rt) => Spot { path: z1, tree: Tree::Node { r, t, k, v, rt } },
-        Path::ToR(r, l, k, v, z1) => up_next(z1, Tree::Node { r, l, k, v, t }),
+        Path::ToL(r, z1, k, v, rt) => Spot { path: z1, tree: Tree::Node(r, t, k, v, rt) },
+        Path::ToR(r, l, k, v, z1) => up_next(z1, Tree::Node(r, l, k, v, t)),
         Path::Top => Spot { path: Path::Top, tree: t }
     }
 }
 
 fn up_prev<K, V>(z : Path<K, V>, t : Tree<K, V>) -> Spot<K, V> {
     match z {
-        Path::ToR(r, l, k, v, z1) => Spot { path: z1, tree: Tree::Node { r, l, k, v, t } },
-        Path::ToL(r, z1, k, v, rt) => up_prev(z1, Tree::Node { r, t, k, v, rt }),
+        Path::ToR(r, l, k, v, z1) => Spot { path: z1, tree: Tree::Node(r, l, k, v, t) },
+        Path::ToL(r, z1, k, v, rt) => up_prev(z1, Tree::Node(r, t, k, v, rt)),
         Path::Top => Spot { path: Path::Top, tree: t }
     }
 }
@@ -892,9 +892,9 @@ fn down<K : Ord, V>(z : Path<K, V>, t : Tree<K, V>, x : K) -> Spot<K, V> {
     match t {
         Tree::Leaf => Spot { path: z, tree: Tree::Leaf },
         Tree::Node(r, l, k, v, rt) => match x.cmp(k) {
-            Ordering::Less => down(Path::ToL { r, z, k, v, rt }, l, x),
-            Ordering::Greater => down(Path::ToR { r, l, k, v, z }, rt, x),
-            Ordering::Equal => Spot { path: z, tree: Tree::Node { r, l, k, v, rt } }
+            Ordering::Less => down(Path::ToL(r, z, k, v, rt), l, x),
+            Ordering::Greater => down(Path::ToR(r, l, k, v, z), rt, x),
+            Ordering::Equal => Spot { path: z, tree: Tree::Node(r, l, k, v, rt) }
         }
     }
 }
@@ -919,8 +919,8 @@ fn leftmost<K, V>(z : Path<K, V>, t : Tree<K, V>) -> Spot<K, V> {
     match t {
         Tree::Leaf => Spot { path: z, tree: Tree::Leaf },
         Tree::Node(r, l, k, v, rt) => match l {
-            Tree::Leaf => Spot { path: z, tree: Tree::Node { r, Tree::Leaf, k, v, rt } },
-            ll => leftmost(Path::ToL { r, z, k, v, rt }, ll)
+            Tree::Leaf => Spot { path: z, tree: Tree::Node(r, Tree::Leaf, k, v, rt) },
+            ll => leftmost(Path::ToL(r, z, k, v, rt), ll)
         }
     }
 }
@@ -929,8 +929,8 @@ fn rightmost<K, V>(z : Path<K, V>, t : Tree<K, V>) -> Spot<K, V> {
     match t {
         Tree::Leaf => Spot { path: z, tree: Tree::Leaf },
         Tree::Node(r, l, k, v, rt) => match rt {
-            Tree::Leaf => Spot { path: z, tree: Tree::Node { r, l, k, v, Tree::Leaf } },
-            rr => rightmost(Path::ToR { r, l, k, v, z }, rr)
+            Tree::Leaf => Spot { path: z, tree: Tree::Node(r, l, k, v, Tree::Leaf) },
+            rr => rightmost(Path::ToR(r, l, k, v, z), rr)
         }
     }
 }
@@ -944,11 +944,11 @@ fn next_at<K, V>(z : Path<K, V>, t : Tree<K, V>) -> Spot<K, V> {
         Tree::Node(r, l, k, v, rt) => match rt {
             Tree::Leaf =>
                 if has_upper(z) {
-                    up_next(z, Tree::Node { r, l, k, v, Tree::Leaf })
+                    up_next(z, Tree::Node(r, l, k, v, Tree::Leaf))
                 } else {
-                    Spot { path: Path::ToR { r, l, k, v, z }, tree: Tree::Leaf }
+                    Spot { path: Path::ToR(r, l, k, v, z), tree: Tree::Leaf }
                 },
-            rr => leftmost(Path::ToR { r, l, k, v, z }, rr)
+            rr => leftmost(Path::ToR(r, l, k, v, z), rr)
         }
     }
 }
@@ -960,11 +960,11 @@ fn prev_at<K, V>(z : Path<K, V>, t : Tree<K, V>) -> Spot<K, V> {
         Tree::Node(r, l, k, v, rt) => match l {
             Tree::Leaf =>
                 if has_lower(z) {
-                    up_prev(z, Tree::Node { r, Tree::Leaf, k, v, rt })
+                    up_prev(z, Tree::Node(r, Tree::Leaf, k, v, rt))
                 } else {
-                    Spot { path: Path::ToL { r, z, k, v, rt }, tree: Tree::Leaf }
+                    Spot { path: Path::ToL(r, z, k, v, rt), tree: Tree::Leaf }
                 },
-            ll => rightmost(Path::ToL { r, z, k, v, rt }, ll)
+            ll => rightmost(Path::ToL(r, z, k, v, rt), ll)
         }
     }
 }
@@ -995,7 +995,7 @@ fn equals_impl<K : Ord, V : PartialEq>(
     others : Iter<K, V>
 ) -> Compared<K, V> {
     match t {
-        Tree::Leaf => Compared::Same { others },
+        Tree::Leaf => Compared::Same(others),
         Tree::Node(_, l, k, v, rt) => match equals_impl(l, others) {
             Compared::Same(others) => match others.next() {
                 Step::More(other, rest) => match k.cmp(other.key) {
@@ -1060,8 +1060,8 @@ impl<K : Ord, V> WavlMap<K, V> {
     pub fn insert_result(self : Self, key : K, value : V) -> InsertResult<K, V> {
         match self.get(key) {
             Option::Some(previous) =>
-                InsertResult::Replaced { previous, self.insert(key, value) },
-            Option::None => InsertResult::Added { self.insert(key, value) }
+                InsertResult::Replaced(previous, self.insert(key, value)),
+            Option::None => InsertResult::Added(self.insert(key, value))
         }
     }
 
@@ -1094,8 +1094,8 @@ impl<K : Ord, V> WavlMap<K, V> {
     pub fn remove_entry(self : Self, key : K) -> RemoveResult<K, V> {
         match lookup_entry(self.root, key) {
             Option::Some(entry) =>
-                RemoveResult::Removed { entry, self.remove(key) },
-            Option::None => RemoveResult::Missing { self }
+                RemoveResult::Removed(entry, self.remove(key)),
+            Option::None => RemoveResult::Missing(self)
         }
     }
 
@@ -1104,13 +1104,13 @@ impl<K : Ord, V> WavlMap<K, V> {
         let size = self.size;
         let root = self.root;
         if size == 0 {
-            PopResult::Empty { WavlMap { size, root } }
+            PopResult::Empty(WavlMap { size, root })
         } else {
             let least = del_min(root);
-            PopResult::Popped {
+            PopResult::Popped(
                 Entry { key: least.key, value: least.value },
                 WavlMap { size: size - 1, root: least.tree }
-            }
+            )
         }
     }
 
@@ -1119,13 +1119,13 @@ impl<K : Ord, V> WavlMap<K, V> {
         let size = self.size;
         let root = self.root;
         if size == 0 {
-            PopResult::Empty { WavlMap { size, root } }
+            PopResult::Empty(WavlMap { size, root })
         } else {
             let greatest = del_max(root);
-            PopResult::Popped {
+            PopResult::Popped(
                 Entry { key: greatest.key, value: greatest.value },
                 WavlMap { size: size - 1, root: greatest.tree }
-            }
+            )
         }
     }
 
@@ -1461,10 +1461,10 @@ impl<K, V> Iter<K, V> {
     /// iterator after it. O(1) on average over a whole map, O(log n) at most.
     pub fn next(self : Self) -> Step<K, V> {
         match self.rest {
-            Path::ToL(_, z, k, v, rt) => Step::More {
+            Path::ToL(_, z, k, v, rt) => Step::More(
                 Entry { key: k, value: v },
                 Iter { rest: left_spine(rt, z) }
-            },
+            ),
             _ => Step::Done
         }
     }
@@ -1514,7 +1514,7 @@ impl<K : Ord, V> Walker<K, V> {
     /// O(1).
     pub fn entry(self : Self) -> Option<Entry<K, V>> {
         match self.focus {
-            Tree::Node(_, _, k, v, _) => Option::Some { Entry { key: k, value: v } },
+            Tree::Node(_, _, k, v, _) => Option::Some(Entry { key: k, value: v }),
             Tree::Leaf => Option::None
         }
     }

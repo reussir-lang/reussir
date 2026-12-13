@@ -14,11 +14,11 @@
 // RUN: %cc %t.default.o %S/unique_carrying_shared_field.c -o %t.default.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
 // RUN: %t.default.exe
 
-struct B(u64)
-struct P(B)
+struct B(u64);
+struct P(B);
 
 // Rebuilds b: in place when b's cell is unique.
-fn bump(b : B) -> B { B { b.0 + 100 } }
+fn bump(b : B) -> B { B(b.0 + 100) }
 
 // a (unique here) or p.0 (shared with p).
 fn pick(a : B, p : P, n : u64) -> B { if n == 2 { p.0 } else { a } }
@@ -29,8 +29,8 @@ fn f(x : B, p : P, n : u64) -> B {
 
 // r.0 * 1000 + p.0.0: 101001 (r is p.0 rebuilt; p.0 is untouched).
 pub fn shared_field(n : u64) -> u64 {
-    let p = P { B { 1 } };
-    let r = f(B { 5 }, p, n);
+    let p = P(B(1));
+    let r = f(B(5), p, n);
     r.0 * 1000 + p.0.0
 }
 

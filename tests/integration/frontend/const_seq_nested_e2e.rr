@@ -21,8 +21,8 @@ fn rows() -> ConstSeq<ConstSeq<i64>> { [[8, 128], [], [2, 1]] }
 fn layouts() -> ConstSeq<Layout> {
     [
         Layout::Auto,
-        Layout::Tiled { Tile { dims: [8, 128], major: true } },
-        Layout::Tiled { Tile { dims: [], major: false } },
+        Layout::Tiled(Tile { dims: [8, 128], major: true }),
+        Layout::Tiled(Tile { dims: [], major: false }),
     ]
 }
 

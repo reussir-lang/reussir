@@ -10,8 +10,8 @@ enum List<T> {
 
 fn inc1(list : List<i32>) -> List<i32> {
     match list {
-        List::Nil => List::Nil {},
-        List::Cons(x, xs) => List::Cons{x + 1, inc1(xs)}
+        List::Nil => List::Nil,
+        List::Cons(x, xs) => List::Cons(x + 1, inc1(xs))
     }
 }
 

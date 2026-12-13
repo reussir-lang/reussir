@@ -48,7 +48,7 @@ pub fn atomic(x: Arc<DevArray<f32>>, y: Arc<DevArray<f32>>, c: bool) -> Arc<DevA
 // LLVM-DAG: llvm.func @device_identity({{.*}}!llvm.ptr) -> !llvm.ptr
 
 pub fn optional(x: DevArray<f32>, c: bool) -> Nullable<DevArray<f32>> {
-    if c { Nullable::NonNull { x } } else { Nullable::Null }
+    if c { Nullable::NonNull(x) } else { Nullable::Null }
 }
 pub fn optional_drop(x: Nullable<DevArray<f32>>) {}
 

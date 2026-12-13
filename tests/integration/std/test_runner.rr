@@ -74,7 +74,7 @@ pub fn main() {
     if summary.examples != 7 || summary.failures != 3 || summary.is_success() {
         core::intrinsic::panic::panic()
     };
-    let _ = Format::Text { Text::from_str("summary ok") }
+    let _ = Format::Text(Text::from_str("summary ok"))
         .append(Format::Hardline)
         .dump_stdout(Options::default());
     let zero = Config { color: ColorChoice::Never, width: 80, iterations: 0, seed: 12345 };

@@ -260,7 +260,7 @@ fn path_of(node: &ResolvedNode) -> Path {
 }
 
 /// Merge every direct `Path` child of a call node into one path: committed
-/// mid-path type arguments (`Arc<List<i32>>::Cons{…}`) split the spelling
+/// mid-path type arguments (`Arc<List<i32>>::Cons(…)`) split the spelling
 /// into two path nodes around the argument list.
 fn call_path_of(node: &ResolvedNode) -> Path {
     let mut segments: SmallVec<[TokenKey; 2]> = SmallVec::new();
@@ -1944,7 +1944,7 @@ mod tests {
     #[test]
     fn views_regional_and_struct() {
         let parse = parse(
-            "struct [regional] L<T> { v: T, next: [field] L<T> }\nregional fn push<T>(c : [flex] L<T>, e : T) { c->next := Nullable::NonNull{c} }",
+            "struct [regional] L<T> { v: T, next: [field] L<T> }\nregional fn push<T>(c : [flex] L<T>, e : T) { c->next := Nullable::NonNull(c) }",
         );
         let prog = program(&parse.root);
         assert_eq!(prog.len(), 2);

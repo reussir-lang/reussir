@@ -46,7 +46,7 @@ fn rows_from(set: Bits, row: u64, seen: List<u64>) -> List<u64> {
         let seen = if low == 0 || has(seen, low) {
             seen
         } else {
-            List::Cons { low, seen }
+            List::Cons(low, seen)
         };
         rows_from(set, row + 1, seen)
     }

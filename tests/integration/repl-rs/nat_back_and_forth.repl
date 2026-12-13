@@ -14,7 +14,7 @@ fn fromU32(x: u32) -> Nat {
     if x == 0 {
         Nat::Zero
     } else {
-        Nat::Succ{fromU32(x - 1)}
+        Nat::Succ(fromU32(x - 1))
     }
 }
 }:
@@ -24,7 +24,7 @@ fn fromU32(x: u32) -> Nat {
 fn add(x: Nat, y: Nat) -> Nat {
     match x {
         Nat::Zero => y,
-        Nat::Succ(z) => add(z, Nat::Succ{y})
+        Nat::Succ(z) => add(z, Nat::Succ(y))
     }
 }
 }:

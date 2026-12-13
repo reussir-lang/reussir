@@ -213,7 +213,7 @@ fn step<R: RandomState>(
             State {
                 specs: next_specs,
                 groups: groups,
-                failures: List::Cons { failure, state.failures },
+                failures: List::Cons(failure, state.failures),
                 examples: state.examples + 1,
                 failed: index
             }
@@ -231,7 +231,7 @@ fn step<R: RandomState>(
             State {
                 specs: next_specs,
                 groups: groups,
-                failures: List::Cons { failure, state.failures },
+                failures: List::Cons(failure, state.failures),
                 examples: state.examples + 1,
                 failed: index
             }
@@ -312,7 +312,7 @@ fn emit(config: Config, doc: Format) {
 }
 
 fn text(s: str) -> Format {
-    Format::Text { Text::from_str(s) }
+    Format::Text(Text::from_str(s))
 }
 
 fn plural(n: u64, word: str) -> Format {
@@ -328,8 +328,8 @@ fn show_path(path: List<Text>) -> Format {
     join(text(" / "), path.map(|name: Text| name.fmt()))
 }
 
-fn green(doc: Format) -> Format { doc.ansi(Ansi::Foreground { Color::Green }) }
-fn red(doc: Format) -> Format { doc.ansi(Ansi::Foreground { Color::Red }) }
+fn green(doc: Format) -> Format { doc.ansi(Ansi::Foreground(Color::Green)) }
+fn red(doc: Format) -> Format { doc.ansi(Ansi::Foreground(Color::Red)) }
 fn bold(doc: Format) -> Format { doc.ansi(Ansi::Bold) }
 
 // All but the last element.
@@ -337,7 +337,7 @@ fn init(path: List<Text>) -> List<Text> {
     match path {
         Nil => List::Nil,
         Cons(head, rest) => {
-            if rest.is_nil() { List::Nil } else { List::Cons { head, init(rest) } }
+            if rest.is_nil() { List::Nil } else { List::Cons(head, init(rest)) }
         }
     }
 }

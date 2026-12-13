@@ -6,28 +6,28 @@
 // link's problem, not ours.
 
 fn transactions() -> collections::List<store::Txn> {
-    collections::List::Cons{
-        store::Txn::Restock{1002, 5, 1299},
-        collections::List::Cons{
-            store::Txn::Restock{17, 12, 250},
-            collections::List::Cons{
-                store::Txn::Sale{1002, 3},
-                collections::List::Cons{
-                    store::Txn::Restock{504, 2, 7500},
-                    collections::List::Cons{
-                        store::Txn::Sale{17, 2},
-                        collections::List::Cons{
-                            store::Txn::Restock{1002, 4, 1350},
-                            collections::List::Cons{
-                                store::Txn::Sale{9999, 1},
+    collections::List::Cons(
+        store::Txn::Restock(1002, 5, 1299),
+        collections::List::Cons(
+            store::Txn::Restock(17, 12, 250),
+            collections::List::Cons(
+                store::Txn::Sale(1002, 3),
+                collections::List::Cons(
+                    store::Txn::Restock(504, 2, 7500),
+                    collections::List::Cons(
+                        store::Txn::Sale(17, 2),
+                        collections::List::Cons(
+                            store::Txn::Restock(1002, 4, 1350),
+                            collections::List::Cons(
+                                store::Txn::Sale(9999, 1),
                                 collections::List::Nil
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+                            )
+                        )
+                    )
+                )
+            )
+        )
+    )
 }
 
 #[main]

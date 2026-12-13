@@ -36,7 +36,7 @@ impl Outcome {
 }
 
 fn text(s: str) -> Format {
-    Format::Text { Text::from_str(s) }
+    Format::Text(Text::from_str(s))
 }
 
 /// Passes unconditionally.
@@ -46,7 +46,7 @@ pub fn pass() -> Outcome {
 
 /// Fails with `message`.
 pub fn fail(message: str) -> Outcome {
-    Outcome::Fail { text(message) }
+    Outcome::Fail(text(message))
 }
 
 /// Passes when `condition` holds; otherwise fails with `message`.
@@ -59,11 +59,11 @@ pub fn should_be<T: PartialEq + Display>(actual: T, expected: T) -> Outcome {
     if actual == expected {
         Outcome::Pass
     } else {
-        Outcome::Fail {
+        Outcome::Fail(
             text("expected: ").append(expected.fmt())
                 .append(Format::Hardline)
                 .append(text(" but got: ")).append(actual.fmt())
-        }
+        )
     }
 }
 
@@ -72,7 +72,7 @@ pub fn should_not_be<T: PartialEq + Display>(actual: T, unexpected: T) -> Outcom
     if actual != unexpected {
         Outcome::Pass
     } else {
-        Outcome::Fail { text("not expected: ").append(actual.fmt()) }
+        Outcome::Fail(text("not expected: ").append(actual.fmt()))
     }
 }
 
@@ -81,6 +81,6 @@ pub fn should_satisfy<T: Display>(actual: T, predicate: T -> bool) -> Outcome {
     if predicate(actual) {
         Outcome::Pass
     } else {
-        Outcome::Fail { text("predicate failed on: ").append(actual.fmt()) }
+        Outcome::Fail(text("predicate failed on: ").append(actual.fmt()))
     }
 }

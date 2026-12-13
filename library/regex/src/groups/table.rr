@@ -45,7 +45,7 @@ pub struct Table {
 /// states gives up when it has found more than `limit` of them.
 pub fn build(lists: List<List<ByteRegex>>, sets: ByteClasses, limit: u64) -> Result<Table, TooManyStates> {
     match explore::explore_each(lists, sets, limit) {
-        Err(error) => Result::Err { error },
+        Err(error) => Result::Err(error),
         Ok(explored) => {
             let (found, begins) = explored;
             let classes = found.classes;
@@ -66,8 +66,8 @@ pub fn build(lists: List<List<ByteRegex>>, sets: ByteClasses, limit: u64) -> Res
             };
             let states = live.len() + 1;
             // A cell is 32 bits.
-            if (states << shift) > 0xFFFFFFFF { Result::Err { TooManyStates { limit } } } else {
-                Result::Ok { Table {
+            if (states << shift) > 0xFFFFFFFF { Result::Err(TooManyStates { limit }) } else {
+                Result::Ok(Table {
                     next: array::tabulate<[u32; ?]>(states << shift, |at: i64| {
                         let row = (at as u64) >> shift;
                         let class = (at as u64) & ((1 << shift) - 1);
@@ -83,7 +83,7 @@ pub fn build(lists: List<List<ByteRegex>>, sets: ByteClasses, limit: u64) -> Res
                     }),
                     shift,
                     states
-                } }
+                })
             }
         }
     }

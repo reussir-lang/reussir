@@ -49,11 +49,11 @@ pub fn same<T: PartialEq>(lhs: T, rhs: T) -> bool [{ lhs == rhs }];
 pub fn largest<T: Ord>(lhs: T, rhs: T) -> T [{ ::std::cmp::max(lhs, rhs) }];
 
 pub fn main() -> i64 {
-    let equal = same(Key{7}, Key{7});
-    let different = same(Key{7}, Key{8});
+    let equal = same(Key{value: 7}, Key{value: 7});
+    let different = same(Key{value: 7}, Key{value: 8});
 
     // Under the reversed order the greatest Key carries the smallest payload.
-    let top = largest(Key{2}, Key{5}).value;
+    let top = largest(Key{value: 2}, Key{value: 5}).value;
 
     if equal && !different && top == 2 { 42 } else { 0 }
 }

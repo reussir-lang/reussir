@@ -35,12 +35,12 @@ pub fn array(x: [i64; 3]) -> bool { generic(x) }
 pub fn cell(x: Cell<i64>) -> bool { object::is_unique(x) }
 pub fn atomic(x: Arc<Box>) -> bool { object::is_unique(x) }
 pub fn frozen(n: i64) {
-    let x = regional { Node{n} };
+    let x = regional { Node{value: n} };
     object::unsafe_inc(x);
     object::unsafe_dec(x);
 }
 pub fn projected(x: Outer) -> bool { object::is_unique(x.inner) }
-pub fn temporary() -> bool { object::is_unique(Box{1}) }
+pub fn temporary() -> bool { object::is_unique(Box{value: 1}) }
 
 // MIR-DAG: intrinsic#object#is_unique#0
 // MIR-DAG: intrinsic#object#unsafe_inc#0

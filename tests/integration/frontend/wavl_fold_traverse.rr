@@ -42,8 +42,8 @@ enum List {
 fn view(t : Tree) -> View {
     match t {
         Tree::Leaf => View::VLeaf,
-        Tree::Even(l, k, r) => View::VNode { false, l, k, r },
-        Tree::Odd(l, k, r) => View::VNode { true, l, k, r }
+        Tree::Even(l, k, r) => View::VNode(false, l, k, r),
+        Tree::Odd(l, k, r) => View::VNode(true, l, k, r)
     }
 }
 
@@ -51,17 +51,17 @@ fn view(t : Tree) -> View {
 // single node reproduced it), and keeping it out keeps the test readable.
 fn ins(t : Tree, x : i64) -> Tree {
     match view(t) {
-        View::VLeaf => Tree::Even { Tree::Leaf, x, Tree::Leaf },
+        View::VLeaf => Tree::Even(Tree::Leaf, x, Tree::Leaf),
         View::VNode(p, l, k, r) =>
             if x < k {
-                if p { Tree::Odd { ins(l, x), k, r } }
-                else { Tree::Even { ins(l, x), k, r } }
+                if p { Tree::Odd(ins(l, x), k, r) }
+                else { Tree::Even(ins(l, x), k, r) }
             } else {
                 if x > k {
-                    if p { Tree::Odd { l, k, ins(r, x) } }
-                    else { Tree::Even { l, k, ins(r, x) } }
+                    if p { Tree::Odd(l, k, ins(r, x)) }
+                    else { Tree::Even(l, k, ins(r, x)) }
                 } else {
-                    if p { Tree::Odd { l, k, r } } else { Tree::Even { l, k, r } }
+                    if p { Tree::Odd(l, k, r) } else { Tree::Even(l, k, r) }
                 }
             }
     }
@@ -71,7 +71,7 @@ fn to_list_acc(t : Tree, acc : List) -> List {
     match view(t) {
         View::VLeaf => acc,
         View::VNode(_, l, k, r) =>
-            to_list_acc(l, List::Cons { k, to_list_acc(r, acc) })
+            to_list_acc(l, List::Cons(k, to_list_acc(r, acc)))
     }
 }
 

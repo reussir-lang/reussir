@@ -34,20 +34,20 @@ enum List { Nil, Cons(u64, List) }
 
 // `holder` is used after the recursion, so its handle is open during it.
 fn hold(n: u64) -> List {
-    if n == 0 { List::Cons { open_count(), List::Nil } } else {
-        let holder = Holder { n, open() };
+    if n == 0 { List::Cons(open_count(), List::Nil) } else {
+        let holder = Holder { id: n, handle: open() };
         let rest = hold(n - 1);
-        List::Cons { holder.id, rest }
+        List::Cons(holder.id, rest)
     }
 }
 
 // So is a handle that a closure captured.
 fn capture(n: u64) -> List {
-    if n == 0 { List::Cons { open_count(), List::Nil } } else {
+    if n == 0 { List::Cons(open_count(), List::Nil) } else {
         let handle = open();
         let keep = |x: u64| { let h = handle; x };
         let rest = capture(n - 1);
-        List::Cons { keep(n), rest }
+        List::Cons(keep(n), rest)
     }
 }
 
@@ -56,7 +56,7 @@ fn last(l: List) -> u64 {
         List::Nil => 0,
         List::Cons(x, rest) => match rest {
             List::Nil => x,
-            List::Cons(y, more) => last(List::Cons { y, more })
+            List::Cons(y, more) => last(List::Cons(y, more))
         }
     }
 }

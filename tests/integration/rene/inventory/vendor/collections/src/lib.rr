@@ -32,15 +32,15 @@ pub enum Map<V> {
 // (existing value first, incoming second).
 pub fn insert_with<V>(m: Map<V>, key: i64, value: V, combine: (V, V) -> V) -> Map<V> {
     match m {
-        Map::Leaf => Map::Node{Map::Leaf, key, value, Map::Leaf},
+        Map::Leaf => Map::Node(Map::Leaf, key, value, Map::Leaf),
         Map::Node(l, k, v, r) =>
             if key < k {
-                Map::Node{insert_with(l, key, value, combine), k, v, r}
+                Map::Node(insert_with(l, key, value, combine), k, v, r)
             } else {
                 if key > k {
-                    Map::Node{l, k, v, insert_with(r, key, value, combine)}
+                    Map::Node(l, k, v, insert_with(r, key, value, combine))
                 } else {
-                    Map::Node{l, k, combine(v, value), r}
+                    Map::Node(l, k, combine(v, value), r)
                 }
             }
     }

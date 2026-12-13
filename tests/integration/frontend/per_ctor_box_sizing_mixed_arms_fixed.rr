@@ -26,9 +26,9 @@ fn rotate(t: T, depth: i64, acc: i64) -> i64 {
         total(t, acc)
     } else {
         match t {
-            T::One(a) => rotate(T::Two{a, a + 1}, depth - 1, acc + 1),
-            T::Two(a, b) => rotate(T::Three{a, b, a + b}, depth - 1, acc + 1),
-            T::Three(a, _, c) => rotate(T::One{a + c}, depth - 1, acc + 1),
+            T::One(a) => rotate(T::Two(a, a + 1), depth - 1, acc + 1),
+            T::Two(a, b) => rotate(T::Three(a, b, a + b), depth - 1, acc + 1),
+            T::Three(a, _, c) => rotate(T::One(a + c), depth - 1, acc + 1),
             T::Nil => acc
         }
     }
@@ -49,7 +49,7 @@ fn drive(i: i64, acc: i64) -> i64 {
     if i <= 0 {
         acc
     } else {
-        drive(i - 1, acc + rotate(T::One{i}, 3, 0))
+        drive(i - 1, acc + rotate(T::One(i), 3, 0))
     }
 }
 

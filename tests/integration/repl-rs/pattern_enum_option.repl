@@ -34,26 +34,26 @@ fn unwrap_or(x: Option, default: i32) -> i32 {
 :{
 fn map_double(x: Option) -> Option {
     match x {
-        Option::Some(v) => Option::Some{v * 2},
+        Option::Some(v) => Option::Some(v * 2),
         Option::None => Option::None
     }
 }
 }:
 // CHECK: Definition added.
 
-is_some(Option::Some{5})
+is_some(Option::Some(5))
 // CHECK: true : bool
 
 is_some(Option::None)
 // CHECK: false : bool
 
-unwrap_or(Option::Some{42}, 0)
+unwrap_or(Option::Some(42), 0)
 // CHECK: 42 : i32
 
 unwrap_or(Option::None, 99)
 // CHECK: 99 : i32
 
-unwrap_or(map_double(Option::Some{3}), 0)
+unwrap_or(map_double(Option::Some(3)), 0)
 // CHECK: 6 : i32
 
 unwrap_or(map_double(Option::None), 0)

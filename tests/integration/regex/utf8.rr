@@ -31,17 +31,17 @@ fn r(start: u32, end: u32) -> Utf8Range {
     Utf8Range { start: start as u8, end: end as u8 }
 }
 
-fn one(a: Utf8Range) -> Utf8Sequence { Utf8Sequence::One { a } }
-fn two(a: Utf8Range, b: Utf8Range) -> Utf8Sequence { Utf8Sequence::Two { a, b } }
-fn three(a: Utf8Range, b: Utf8Range, c: Utf8Range) -> Utf8Sequence { Utf8Sequence::Three { a, b, c } }
-fn four(a: Utf8Range, b: Utf8Range, c: Utf8Range, d: Utf8Range) -> Utf8Sequence { Utf8Sequence::Four { a, b, c, d } }
+fn one(a: Utf8Range) -> Utf8Sequence { Utf8Sequence::One(a) }
+fn two(a: Utf8Range, b: Utf8Range) -> Utf8Sequence { Utf8Sequence::Two(a, b) }
+fn three(a: Utf8Range, b: Utf8Range, c: Utf8Range) -> Utf8Sequence { Utf8Sequence::Three(a, b, c) }
+fn four(a: Utf8Range, b: Utf8Range, c: Utf8Range, d: Utf8Range) -> Utf8Sequence { Utf8Sequence::Four(a, b, c, d) }
 
 // The sequences of `set`, in the order they are given.
 fn sequences(set: CharSet) -> List<Utf8Sequence> {
     fold_sequences(
         set,
         List::Nil,
-        |found: List<Utf8Sequence>, sequence: Utf8Sequence| List::Cons { sequence, found }
+        |found: List<Utf8Sequence>, sequence: Utf8Sequence| List::Cons(sequence, found)
     ).reverse()
 }
 
@@ -56,7 +56,7 @@ fn same(found: List<Utf8Sequence>, wanted: List<Utf8Sequence>) -> bool {
 }
 
 fn list2(a: Utf8Sequence, b: Utf8Sequence) -> List<Utf8Sequence> {
-    List::Cons { a, List::Cons { b, List::Nil } }
+    List::Cons(a, List::Cons(b, List::Nil))
 }
 
 fn test_small() -> Outcome {
@@ -68,13 +68,13 @@ fn test_small() -> Outcome {
         same(greek, list2(two(r(0xCE, 0xCE), r(0xB1, 0xBF)), two(r(0xCF, 0xCF), r(0x80, 0x89)))),
         "[α-ω] is CE [B1-BF] and CF [80-89]"
     )
-        .and_then(|| expect(same(ascii, List::Cons { one(r(0x20, 0x7E)), List::Nil }), "ASCII is one byte range"))
+        .and_then(|| expect(same(ascii, List::Cons(one(r(0x20, 0x7E)), List::Nil)), "ASCII is one byte range"))
         .and_then(|| expect(
-            same(euro, List::Cons { three(r(0xE2, 0xE2), r(0x82, 0x82), r(0xAC, 0xAC)), List::Nil }),
+            same(euro, List::Cons(three(r(0xE2, 0xE2), r(0x82, 0x82), r(0xAC, 0xAC)), List::Nil)),
             "€ is E2 82 AC"
         ))
         .and_then(|| expect(
-            same(face, List::Cons { four(r(0xF0, 0xF0), r(0x9F, 0x9F), r(0x98, 0x98), r(0x80, 0x80)), List::Nil }),
+            same(face, List::Cons(four(r(0xF0, 0xF0), r(0x9F, 0x9F), r(0x98, 0x98), r(0x80, 0x80)), List::Nil)),
             "U+1F600 is F0 9F 98 80"
         ))
         .and_then(|| expect(sequences(CharSet::empty()).is_nil(), "the empty set has no sequence"))
@@ -86,18 +86,18 @@ fn test_small() -> Outcome {
 fn test_across() -> Outcome {
     // U+0061 to U+00E9: one byte up to 7F, then C2 [80-BF] and C3 [80-A9].
     let latin = sequences(CharSet::range('a', 'é'));
-    let wanted = List::Cons {
+    let wanted = List::Cons(
         one(r(0x61, 0x7F)),
         list2(two(r(0xC2, 0xC2), r(0x80, 0xBF)), two(r(0xC3, 0xC3), r(0x80, 0xA9)))
-    };
+    );
     // Two stretches of one set come one after the other.
     let both = sequences(CharSet::range('a', 'c').union(CharSet::range('α', 'ω')));
     expect(same(latin, wanted), "a stretch across one and two bytes")
         .and_then(|| expect(
-            same(both, List::Cons {
+            same(both, List::Cons(
                 one(r(0x61, 0x63)),
                 list2(two(r(0xCE, 0xCE), r(0xB1, 0xBF)), two(r(0xCF, 0xCF), r(0x80, 0x89)))
-            }),
+            )),
             "the sequences of two stretches"
         ))
 }
@@ -105,15 +105,15 @@ fn test_across() -> Outcome {
 // Every character: the nine sequences of well-formed UTF-8.
 fn test_every() -> Outcome {
     let tail = r(0x80, 0xBF);
-    let wanted = List::Cons { one(r(0x00, 0x7F)),
-        List::Cons { two(r(0xC2, 0xDF), tail),
-        List::Cons { three(r(0xE0, 0xE0), r(0xA0, 0xBF), tail),
-        List::Cons { three(r(0xE1, 0xEC), tail, tail),
-        List::Cons { three(r(0xED, 0xED), r(0x80, 0x9F), tail),
-        List::Cons { three(r(0xEE, 0xEF), tail, tail),
-        List::Cons { four(r(0xF0, 0xF0), r(0x90, 0xBF), tail, tail),
-        List::Cons { four(r(0xF1, 0xF3), tail, tail, tail),
-        List::Cons { four(r(0xF4, 0xF4), r(0x80, 0x8F), tail, tail), List::Nil } } } } } } } } };
+    let wanted = List::Cons(one(r(0x00, 0x7F)),
+        List::Cons(two(r(0xC2, 0xDF), tail),
+        List::Cons(three(r(0xE0, 0xE0), r(0xA0, 0xBF), tail),
+        List::Cons(three(r(0xE1, 0xEC), tail, tail),
+        List::Cons(three(r(0xED, 0xED), r(0x80, 0x9F), tail),
+        List::Cons(three(r(0xEE, 0xEF), tail, tail),
+        List::Cons(four(r(0xF0, 0xF0), r(0x90, 0xBF), tail, tail),
+        List::Cons(four(r(0xF1, 0xF3), tail, tail, tail),
+        List::Cons(four(r(0xF4, 0xF4), r(0x80, 0x8F), tail, tail), List::Nil)))))))));
     expect(same(sequences(CharSet::full()), wanted), "the sequences of every character")
         .and_then(|| expect(
             same(regex::alphabet::utf8::sequences(CharSet::full()), wanted),

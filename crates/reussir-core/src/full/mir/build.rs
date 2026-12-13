@@ -1311,7 +1311,7 @@ mod tests {
             #[ffi(import)]
             pub fn push<T>(v: Vec<T>, x: T) -> Vec<T> [{ RVec::push(v, x) }];
 
-            pub fn use_it() -> Vec<Item> { push(new<Item>(), Item{1}) }
+            pub fn use_it() -> Vec<Item> { push(new<Item>(), Item { value: 1 }) }
             "#,
         );
     }
@@ -1415,7 +1415,7 @@ mod tests {
                 Arc<Data> { value: v }
             }
             pub fn make_some() -> Arc<Opt<i64>> {
-                Arc<Opt<i64>>::Some{1}
+                Arc<Opt<i64>>::Some(1)
             }
             pub fn read(a: Arc<Data>) -> i64 {
                 a.value
@@ -1503,7 +1503,7 @@ mod tests {
         // `_RNvI…lE…`), and the `@sym Name(..)` form must survive print → parse.
         roundtrip(
             "pub enum Opt<T> { None, Some(T) } \
-             pub fn wrap(x: i32) -> Opt<i32> { Opt::Some{x} }",
+             pub fn wrap(x: i32) -> Opt<i32> { Opt::Some(x) }",
         );
     }
 

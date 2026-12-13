@@ -166,7 +166,7 @@ fn report_fuzz_failure(path: List<Text>, counterexample: Format, message: Format
     let doc = Format::Hardline
         .append(header)
         .append(input_line)
-        .append(body.ansi(Ansi::Foreground { Color::Red }))
+        .append(body.ansi(Ansi::Foreground(Color::Red)))
         .append(rerun)
         .append(Format::Hardline);
     let options = Options { width: 80, indent: 2 };
@@ -178,5 +178,5 @@ fn show_path(path: List<Text>) -> Format {
 }
 
 fn lit(s: str) -> Format {
-    Format::Text { Text::from_str(s) }
+    Format::Text(Text::from_str(s))
 }

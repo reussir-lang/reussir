@@ -94,17 +94,17 @@ fn link<T : Ord>(a : Tree<T>, b : Tree<T>) -> Tree<T> {
         Tree::Node(r, x, xs) => match b {
             Tree::Node(_, y, ys) => {
                 if x <= y {
-                    Tree::Node {
+                    Tree::Node(
                         r + 1,
                         x,
-                        List::Cons { Tree::Node { r, y, ys }, xs }
-                    }
+                        List::Cons(Tree::Node(r, y, ys), xs)
+                    )
                 } else {
-                    Tree::Node {
+                    Tree::Node(
                         r + 1,
                         y,
-                        List::Cons { Tree::Node { r, x, xs }, ys }
-                    }
+                        List::Cons(Tree::Node(r, x, xs), ys)
+                    )
                 }
             }
         }
@@ -115,10 +115,10 @@ fn link<T : Ord>(a : Tree<T>, b : Tree<T>) -> Tree<T> {
 // increment that gives insertion its amortized O(1).
 fn ins_tree<T : Ord>(t : Tree<T>, ts : List<Tree<T>>) -> List<Tree<T>> {
     match ts {
-        List::Nil => List::Cons { t, List::Nil },
+        List::Nil => List::Cons(t, List::Nil),
         List::Cons(t2, rest) => {
             if rank(t) < rank(t2) {
-                List::Cons { t, List::Cons { t2, rest } }
+                List::Cons(t, List::Cons(t2, rest))
             } else {
                 ins_tree(link(t, t2), rest)
             }
@@ -129,7 +129,7 @@ fn ins_tree<T : Ord>(t : Tree<T>, ts : List<Tree<T>>) -> List<Tree<T>> {
 fn rev_append<T>(acc : List<Tree<T>>, tail : List<Tree<T>>) -> List<Tree<T>> {
     match acc {
         List::Nil => tail,
-        List::Cons(t, rest) => rev_append(rest, List::Cons { t, tail })
+        List::Cons(t, rest) => rev_append(rest, List::Cons(t, tail))
     }
 }
 
@@ -146,20 +146,20 @@ fn merge_trees_acc<T : Ord>(
     match a {
         List::Nil => rev_append(acc, b),
         List::Cons(x, xs) => match b {
-            List::Nil => rev_append(acc, List::Cons { x, xs }),
+            List::Nil => rev_append(acc, List::Cons(x, xs)),
             List::Cons(y, ys) => {
                 if rank(x) < rank(y) {
                     merge_trees_acc(
                         xs,
-                        List::Cons { y, ys },
-                        List::Cons { x, acc }
+                        List::Cons(y, ys),
+                        List::Cons(x, acc)
                     )
                 } else {
                     if rank(y) < rank(x) {
                         merge_trees_acc(
-                            List::Cons { x, xs },
+                            List::Cons(x, xs),
                             ys,
-                            List::Cons { y, acc }
+                            List::Cons(y, acc)
                         )
                     } else {
                         rev_append(
@@ -197,7 +197,7 @@ fn min_root_from<T : Ord>(ts : List<Tree<T>>, best : T) -> T {
 fn min_root<T : Ord>(ts : List<Tree<T>>) -> Option<T> {
     match ts {
         List::Nil => Option::None,
-        List::Cons(t, rest) => Option::Some { min_root_from(rest, root(t)) }
+        List::Cons(t, rest) => Option::Some(min_root_from(rest, root(t)))
     }
 }
 
@@ -215,7 +215,7 @@ fn remove_min_tree<T : Ord>(ts : List<Tree<T>>) -> Split<T> {
             if root(t) <= root(best) {
                 Split { tree: t, rest }
             } else {
-                Split { tree: best, rest: List::Cons { t, others } }
+                Split { tree: best, rest: List::Cons(t, others) }
             }
         }
     }
@@ -249,7 +249,7 @@ fn from_list_impl<T : Ord>(
 fn drain_acc<T : Ord>(h : BinomialHeap<T>, acc : List<T>) -> List<T> {
     match h.pop_min() {
         Pop::Empty => acc,
-        Pop::Pop(x, rest) => drain_acc(rest, List::Cons { x, acc })
+        Pop::Pop(x, rest) => drain_acc(rest, List::Cons(x, acc))
     }
 }
 
@@ -315,7 +315,7 @@ impl<T : Ord> BinomialHeap<T> {
     pub fn insert(self : Self, value : T) -> Self {
         BinomialHeap {
             size: self.size + 1,
-            trees: ins_tree(Tree::Node { 0, value, List::Nil }, self.trees)
+            trees: ins_tree(Tree::Node(0, value, List::Nil), self.trees)
         }
     }
 
@@ -346,13 +346,13 @@ impl<T : Ord> BinomialHeap<T> {
                 let best = split.tree;
                 let others = split.rest;
                 match best {
-                    Tree::Node(_, x, cs) => Pop::Pop {
+                    Tree::Node(_, x, cs) => Pop::Pop(
                         x,
                         BinomialHeap {
                             size: self.size - 1,
                             trees: merge_trees(cs.reverse(), others)
                         }
-                    }
+                    )
                 }
             }
         }

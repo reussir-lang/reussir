@@ -21,8 +21,8 @@ enum Zipper {
 
 fn move_up(z : Zipper, t : Tree) -> Tree {
     match z {
-        Zipper::NodeR(c, l, k, v, z1) => move_up(z1, Tree::Branch{c, l, k, v, t}),
-        Zipper::NodeL(c, z1, k, v, r) => move_up(z1, Tree::Branch{c, t, k, v, r}),
+        Zipper::NodeR(c, l, k, v, z1) => move_up(z1, Tree::Branch(c, l, k, v, t)),
+        Zipper::NodeL(c, z1, k, v, r) => move_up(z1, Tree::Branch(c, t, k, v, r)),
         Zipper::Done => t
     }
 }
@@ -31,66 +31,66 @@ fn balance_red(z : Zipper, l : Tree, k : i32, v : bool, r : Tree) -> Tree {
     match z {
         Zipper::NodeR(Color::Black, l1, k1, v1, z1) =>
             move_up(z1,
-                Tree::Branch {
+                Tree::Branch(
                     Color::Black, l1, k1, v1,
-                    Tree::Branch { Color::Red, l, k, v, r }
-                }),
+                    Tree::Branch(Color::Red, l, k, v, r)
+                )),
 
         Zipper::NodeL(Color::Black, z1, k1, v1, r1) =>
             move_up(z1,
-                Tree::Branch {
+                Tree::Branch(
                     Color::Black,
-                    Tree::Branch { Color::Red, l, k, v, r },
+                    Tree::Branch(Color::Red, l, k, v, r),
                     k1, v1, r1
-                }),
+                )),
 
         Zipper::NodeR(Color::Red, l1, k1, v1, z1) => match z1 {
             Zipper::NodeR(_, l2, k2, v2, z2) =>
                 balance_red(z2,
-                    Tree::Branch { Color::Black, l2, k2, v2, l1 },
+                    Tree::Branch(Color::Black, l2, k2, v2, l1),
                     k1,
                     v1,
-                    Tree::Branch { Color::Black, l, k, v, r }),
+                    Tree::Branch(Color::Black, l, k, v, r)),
 
             Zipper::NodeL(_, z2, k2, v2, r2) =>
                 balance_red(z2,
-                    Tree::Branch { Color::Black, l1, k1, v1, l },
+                    Tree::Branch(Color::Black, l1, k1, v1, l),
                     k,
                     v,
-                    Tree::Branch { Color::Black, r, k2, v2, r2 }),
+                    Tree::Branch(Color::Black, r, k2, v2, r2)),
 
             Zipper::Done =>
-                Tree::Branch {
+                Tree::Branch(
                     Color::Black, l1, k1, v1,
-                    Tree::Branch { Color::Red, l, k, v, r }
-                }
+                    Tree::Branch(Color::Red, l, k, v, r)
+                )
         },
 
         Zipper::NodeL(Color::Red, z1, k1, v1, r1) => match z1 {
             Zipper::NodeR(_, l2, k2, v2, z2) =>
                 balance_red(z2,
-                    Tree::Branch { Color::Black, l2, k2, v2, l },
+                    Tree::Branch(Color::Black, l2, k2, v2, l),
                     k,
                     v,
-                    Tree::Branch { Color::Black, r, k1, v1, r1 }),
+                    Tree::Branch(Color::Black, r, k1, v1, r1)),
 
             Zipper::NodeL(_, z2, k2, v2, r2) =>
                 balance_red(z2,
-                    Tree::Branch { Color::Black, l, k, v, r },
+                    Tree::Branch(Color::Black, l, k, v, r),
                     k1,
                     v1,
-                    Tree::Branch { Color::Black, r1, k2, v2, r2 }),
+                    Tree::Branch(Color::Black, r1, k2, v2, r2)),
 
             Zipper::Done =>
-                Tree::Branch {
+                Tree::Branch(
                     Color::Black,
-                    Tree::Branch { Color::Red, l, k, v, r },
+                    Tree::Branch(Color::Red, l, k, v, r),
                     k1, v1, r1
-                }
+                )
         },
 
         Zipper::Done =>
-            Tree::Branch { Color::Black, l, k, v, r }
+            Tree::Branch(Color::Black, l, k, v, r)
     }
 }
 
@@ -98,12 +98,12 @@ fn ins(t: Tree, k: i32, v: bool, z: Zipper) -> Tree {
     match t {
         Tree::Branch(c, l, kx, vx, r) =>
             if k < kx {
-                ins(l, k, v, Zipper::NodeL{c, z, kx, vx, r})
+                ins(l, k, v, Zipper::NodeL(c, z, kx, vx, r))
             } else {
                 if k > kx {
-                    ins(r, k, v, Zipper::NodeR{c, l, kx, vx, z})
+                    ins(r, k, v, Zipper::NodeR(c, l, kx, vx, z))
                 } else {
-                    move_up(z, Tree::Branch {c, l, kx, vx, r})
+                    move_up(z, Tree::Branch(c, l, kx, vx, r))
                 }
             },
         Tree::Leaf => balance_red(z, Tree::Leaf, k, v, Tree::Leaf)

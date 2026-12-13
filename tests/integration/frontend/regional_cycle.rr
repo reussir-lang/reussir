@@ -15,7 +15,7 @@ struct [regional] Node {
 }
 
 regional fn new_node(v: u64) -> [flex] Node {
-    Node { val: v, next: Nullable::Null {} }
+    Node { val: v, next: Nullable::Null }
 }
 
 // A minimal ring: 1 -> 2 -> 3 -> back to 1.
@@ -23,9 +23,9 @@ regional fn make_ring3() -> [flex] Node {
     let a = new_node(1);
     let b = new_node(2);
     let c = new_node(3);
-    a->next := Nullable::NonNull{b};
-    b->next := Nullable::NonNull{c};
-    c->next := Nullable::NonNull{a};
+    a->next := Nullable::NonNull(b);
+    b->next := Nullable::NonNull(c);
+    c->next := Nullable::NonNull(a);
     a
 }
 
@@ -35,7 +35,7 @@ regional fn chain(k: u64, head: [flex] Node) -> [flex] Node {
         head
     } else {
         let m = new_node(k);
-        m->next := Nullable::NonNull{head};
+        m->next := Nullable::NonNull(head);
         chain(k - 1, m)
     }
 }
@@ -44,7 +44,7 @@ regional fn chain(k: u64, head: [flex] Node) -> [flex] Node {
 regional fn make_ring_n(n: u64) -> [flex] Node {
     let last = new_node(n);
     let head = chain(n - 1, last);
-    last->next := Nullable::NonNull{head};
+    last->next := Nullable::NonNull(head);
     head
 }
 

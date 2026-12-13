@@ -35,7 +35,7 @@ fn report(o: eval::Out) -> i64 {
 fn skip_line(ts: lexer::Toks) -> lexer::Toks {
     match ts {
         lexer::Toks::Cons(lexer::Tok::Newline, rest) => rest,
-        lexer::Toks::Cons(lexer::Tok::End, rest) => lexer::Toks::Cons{lexer::Tok::End, rest},
+        lexer::Toks::Cons(lexer::Tok::End, rest) => lexer::Toks::Cons(lexer::Tok::End, rest),
         lexer::Toks::Cons(_, rest) => skip_line(rest),
         lexer::Toks::Nil => lexer::Toks::Nil
     }
@@ -47,7 +47,7 @@ fn bind_commit(name: lexer::Chars, e: parser::Expr, env: eval::Env) -> eval::Env
     match eval::eval(env, e) {
         eval::Out::Val(v) => {
             textio::print_bound(v);
-            eval::Env::Bind{name, v, env}
+            eval::Env::Bind(name, v, env)
         },
         err => {
             report(err);
@@ -120,7 +120,7 @@ fn run(ts: lexer::Toks, env: eval::Env, count: i64) -> i64 {
                 lexer::Tok::End => count,
                 lexer::Tok::Newline => run(rest, env, count),
                 lexer::Tok::KwLet => bind_line(rest, env, count),
-                other => expr_line(lexer::Toks::Cons{other, rest}, env, count)
+                other => expr_line(lexer::Toks::Cons(other, rest), env, count)
             }
     }
 }

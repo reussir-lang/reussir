@@ -123,13 +123,13 @@ pub fn pord_cmp<T: PartialOrd>(value: T, values: PartialOrdVec<T>) -> i64 [{
 }];
 
 pub fn main() -> i64 {
-    let peq_values = peq_push(peq_new<PeqKey>(), PeqKey{7});
-    let peq_equal = peq_same(PeqKey{7}, peq_values);
-    let peq_different = peq_same(PeqKey{8}, peq_values);
+    let peq_values = peq_push(peq_new<PeqKey>(), PeqKey{value: 7});
+    let peq_equal = peq_same(PeqKey{value: 7}, peq_values);
+    let peq_different = peq_same(PeqKey{value: 8}, peq_values);
 
-    let eq_values = eq_push(eq_new<EqKey>(), EqKey{11});
-    let eq_equal = eq_same(EqKey{11}, eq_values);
-    let eq_different = eq_same(EqKey{12}, eq_values);
+    let eq_values = eq_push(eq_new<EqKey>(), EqKey{value: 11});
+    let eq_equal = eq_same(EqKey{value: 11}, eq_values);
+    let eq_different = eq_same(EqKey{value: 12}, eq_values);
 
     let pord_values = pord_push(
         pord_new<PordKey>(),

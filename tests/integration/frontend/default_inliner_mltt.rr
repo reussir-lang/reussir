@@ -25,7 +25,7 @@ enum Env { Nil, Bind(i64, Value, Env) }
 struct [value] Context { env: Env, types: Env, level: i64 }
 
 fn empty() -> Env { Env::Nil }
-fn bind(name: i64, value: Value, env: Env) -> Env { Env::Bind{name, value, env} }
+fn bind(name: i64, value: Value, env: Env) -> Env { Env::Bind(name, value, env) }
 fn lookup(env: Env, name: i64) -> Value {
     match env {
         Env::Nil => Value::Error,
@@ -35,46 +35,46 @@ fn lookup(env: Env, name: i64) -> Value {
 fn extend(ctx: Context, name: i64, ty: Value, value: Value, level: i64) -> Context {
     Context { env: bind(name, value, ctx.env), types: bind(name, ty, ctx.types), level: level }
 }
-fn fresh(level: i64) -> Value { Value::Var{level} }
+fn fresh(level: i64) -> Value { Value::Var(level) }
 fn closure(name: i64, body: Term, env: Env) -> Closure { Closure { name: name, body: body, env: env } }
 fn instantiate(c: Closure, arg: Value) -> Value { eval(bind(c.name, arg, c.env), c.body) }
 fn apply(fun: Value, arg: Value) -> Value {
-    match fun { Value::Lam(c) => instantiate(c, arg), _ => Value::App{fun, arg} }
+    match fun { Value::Lam(c) => instantiate(c, arg), _ => Value::App(fun, arg) }
 }
 fn nat_elim(m: Value, z: Value, s: Value, n: Value) -> Value {
     match n {
         Value::Zero => z,
         Value::Suc(k) => apply(apply(s, k), nat_elim(m, z, s, k)),
-        _ => Value::NatElim{m, z, s, n}
+        _ => Value::NatElim(m, z, s, n)
     }
 }
 fn id_elim(a: Value, x: Value, m: Value, d: Value, y: Value, p: Value) -> Value {
-    match p { Value::Refl(_) => d, _ => Value::J{a, x, m, d, y, p} }
+    match p { Value::Refl(_) => d, _ => Value::J(a, x, m, d, y, p) }
 }
 fn first(p: Value) -> Value {
-    match p { Value::Pair(a, _) => a, _ => Value::Fst{p} }
+    match p { Value::Pair(a, _) => a, _ => Value::Fst(p) }
 }
 fn second(p: Value) -> Value {
-    match p { Value::Pair(_, b) => b, _ => Value::Snd{p} }
+    match p { Value::Pair(_, b) => b, _ => Value::Snd(p) }
 }
 fn eval(env: Env, term: Term) -> Value {
     match term {
         Term::Var(i) => lookup(env, i),
-        Term::U(i) => Value::U{i},
-        Term::Pi(i, a, b) => Value::Pi{eval(env, a), closure(i, b, env)},
-        Term::Lam(i, b) => Value::Lam{closure(i, b, env)},
+        Term::U(i) => Value::U(i),
+        Term::Pi(i, a, b) => Value::Pi(eval(env, a), closure(i, b, env)),
+        Term::Lam(i, b) => Value::Lam(closure(i, b, env)),
         Term::App(f, a) => apply(eval(env, f), eval(env, a)),
         Term::Let(i, _, a, b) => eval(bind(i, eval(env, a), env), b),
         Term::Ann(a, _) => eval(env, a),
         Term::Nat => Value::Nat,
         Term::Zero => Value::Zero,
-        Term::Suc(n) => Value::Suc{eval(env, n)},
+        Term::Suc(n) => Value::Suc(eval(env, n)),
         Term::NatElim(m, z, s, n) => nat_elim(eval(env, m), eval(env, z), eval(env, s), eval(env, n)),
-        Term::Id(a, x, y) => Value::Id{eval(env, a), eval(env, x), eval(env, y)},
-        Term::Refl(x) => Value::Refl{eval(env, x)},
+        Term::Id(a, x, y) => Value::Id(eval(env, a), eval(env, x), eval(env, y)),
+        Term::Refl(x) => Value::Refl(eval(env, x)),
         Term::J(a, x, m, d, y, p) => id_elim(eval(env, a), eval(env, x), eval(env, m), eval(env, d), eval(env, y), eval(env, p)),
-        Term::Sigma(i, a, b) => Value::Sigma{eval(env, a), closure(i, b, env)},
-        Term::Pair(a, b) => Value::Pair{eval(env, a), eval(env, b)},
+        Term::Sigma(i, a, b) => Value::Sigma(eval(env, a), closure(i, b, env)),
+        Term::Pair(a, b) => Value::Pair(eval(env, a), eval(env, b)),
         Term::Fst(p) => first(eval(env, p)),
         Term::Snd(p) => second(eval(env, p))
     }
@@ -142,7 +142,7 @@ fn check(ctx: Context, term: Term, ty: Value) -> bool {
 }
 fn nat_step_type(motive: Value) -> Value {
     let body = pi(-2, app(v(-3), v(-1)), app(v(-3), suc(v(-1))));
-    Value::Pi{Value::Nat, closure(-1, body, bind(-3, motive, empty()))}
+    Value::Pi(Value::Nat, closure(-1, body, bind(-3, motive, empty())))
 }
 fn is_universe(ty: Value) -> bool { match ty { Value::U(_) => true, _ => false } }
 fn nat_motive_ok(ctx: Context, ty: Value) -> bool {
@@ -158,7 +158,7 @@ fn id_motive_ok(ctx: Context, a: Value, x: Value, ty: Value) -> bool {
         Value::Pi(b, c) => if conv(ctx.level, a, b) {
             let y = fresh(ctx.level);
             match instantiate(c, y) {
-                Value::Pi(p, d) => conv(ctx.level + 1, p, Value::Id{a, x, y}) &&
+                Value::Pi(p, d) => conv(ctx.level + 1, p, Value::Id(a, x, y)) &&
                     is_universe(instantiate(d, fresh(ctx.level + 1))),
                 _ => false
             }
@@ -171,13 +171,13 @@ fn infer_binder(ctx: Context, name: i64, a: Term, b: Term) -> Value {
     if i < 0 { Value::Error } else {
         let next = extend(ctx, name, eval(ctx.env, a), fresh(ctx.level), ctx.level + 1);
         let j = sort(next, b);
-        if j < 0 { Value::Error } else { Value::U{if i > j { i } else { j }} }
+        if j < 0 { Value::Error } else { Value::U(if i > j { i } else { j }) }
     }
 }
 fn infer(ctx: Context, term: Term) -> Value {
     match term {
         Term::Var(i) => lookup(ctx.types, i),
-        Term::U(i) => if i >= 0 && i < 9223372036854775807 { Value::U{i + 1} } else { Value::Error },
+        Term::U(i) => if i >= 0 && i < 9223372036854775807 { Value::U(i + 1) } else { Value::Error },
         Term::Pi(name, a, b) => infer_binder(ctx, name, a, b),
         Term::Sigma(name, a, b) => infer_binder(ctx, name, a, b),
         Term::App(f, x) => match infer(ctx, f) {
@@ -194,7 +194,7 @@ fn infer(ctx: Context, term: Term) -> Value {
             let ty = eval(ctx.env, ty);
             if check(ctx, body, ty) { ty } else { Value::Error }
         },
-        Term::Nat => Value::U{0},
+        Term::Nat => Value::U(0),
         Term::Zero => Value::Nat,
         Term::Suc(n) => if check(ctx, n, Value::Nat) { Value::Nat } else { Value::Error },
         Term::NatElim(m, z, s, n) => if !nat_motive_ok(ctx, infer(ctx, m)) || !check(ctx, n, Value::Nat) {
@@ -209,14 +209,14 @@ fn infer(ctx: Context, term: Term) -> Value {
             let level = sort(ctx, a);
             if level < 0 { Value::Error } else {
                 let a = eval(ctx.env, a);
-                if check(ctx, x, a) && check(ctx, y, a) { Value::U{level} } else { Value::Error }
+                if check(ctx, x, a) && check(ctx, y, a) { Value::U(level) } else { Value::Error }
             }
         },
         Term::Refl(x) => {
             let a = infer(ctx, x);
             if is_error(a) { Value::Error } else {
                 let x = eval(ctx.env, x);
-                Value::Id{a, x, x}
+                Value::Id(a, x, x)
             }
         },
         Term::J(a, x, m, d, y, p) => if sort(ctx, a) < 0 { Value::Error } else {
@@ -224,11 +224,11 @@ fn infer(ctx: Context, term: Term) -> Value {
             if !check(ctx, x, a) || !check(ctx, y, a) { Value::Error } else {
                 let x = eval(ctx.env, x);
                 let y = eval(ctx.env, y);
-                if !check(ctx, p, Value::Id{a, x, y}) || !id_motive_ok(ctx, a, x, infer(ctx, m)) {
+                if !check(ctx, p, Value::Id(a, x, y)) || !id_motive_ok(ctx, a, x, infer(ctx, m)) {
                     Value::Error
                 } else {
                     let m = eval(ctx.env, m);
-                    if check(ctx, d, apply(apply(m, x), Value::Refl{x})) {
+                    if check(ctx, d, apply(apply(m, x), Value::Refl(x))) {
                         apply(apply(m, y), eval(ctx.env, p))
                     } else { Value::Error }
                 }
@@ -242,26 +242,26 @@ fn infer(ctx: Context, term: Term) -> Value {
     }
 }
 
-fn v(i: i64) -> Term { Term::Var{i} }
-fn u(i: i64) -> Term { Term::U{i} }
-fn pi(i: i64, a: Term, b: Term) -> Term { Term::Pi{i, a, b} }
-fn lam(i: i64, body: Term) -> Term { Term::Lam{i, body} }
-fn app(f: Term, a: Term) -> Term { Term::App{f, a} }
+fn v(i: i64) -> Term { Term::Var(i) }
+fn u(i: i64) -> Term { Term::U(i) }
+fn pi(i: i64, a: Term, b: Term) -> Term { Term::Pi(i, a, b) }
+fn lam(i: i64, body: Term) -> Term { Term::Lam(i, body) }
+fn app(f: Term, a: Term) -> Term { Term::App(f, a) }
 fn app2(f: Term, a: Term, b: Term) -> Term { app(app(f, a), b) }
 fn app3(f: Term, a: Term, b: Term, c: Term) -> Term { app(app2(f, a, b), c) }
-fn let_(i: i64, ty: Term, rhs: Term, body: Term) -> Term { Term::Let{i, ty, rhs, body} }
-fn ann(body: Term, ty: Term) -> Term { Term::Ann{body, ty} }
+fn let_(i: i64, ty: Term, rhs: Term, body: Term) -> Term { Term::Let(i, ty, rhs, body) }
+fn ann(body: Term, ty: Term) -> Term { Term::Ann(body, ty) }
 fn nat() -> Term { Term::Nat }
 fn zero() -> Term { Term::Zero }
-fn suc(n: Term) -> Term { Term::Suc{n} }
-fn natelim(m: Term, z: Term, s: Term, n: Term) -> Term { Term::NatElim{m, z, s, n} }
-fn eq(a: Term, x: Term, y: Term) -> Term { Term::Id{a, x, y} }
-fn refl(x: Term) -> Term { Term::Refl{x} }
-fn j(a: Term, x: Term, m: Term, d: Term, y: Term, p: Term) -> Term { Term::J{a, x, m, d, y, p} }
-fn sigma(i: i64, a: Term, b: Term) -> Term { Term::Sigma{i, a, b} }
-fn pair(a: Term, b: Term) -> Term { Term::Pair{a, b} }
-fn fst(p: Term) -> Term { Term::Fst{p} }
-fn snd(p: Term) -> Term { Term::Snd{p} }
+fn suc(n: Term) -> Term { Term::Suc(n) }
+fn natelim(m: Term, z: Term, s: Term, n: Term) -> Term { Term::NatElim(m, z, s, n) }
+fn eq(a: Term, x: Term, y: Term) -> Term { Term::Id(a, x, y) }
+fn refl(x: Term) -> Term { Term::Refl(x) }
+fn j(a: Term, x: Term, m: Term, d: Term, y: Term, p: Term) -> Term { Term::J(a, x, m, d, y, p) }
+fn sigma(i: i64, a: Term, b: Term) -> Term { Term::Sigma(i, a, b) }
+fn pair(a: Term, b: Term) -> Term { Term::Pair(a, b) }
+fn fst(p: Term) -> Term { Term::Fst(p) }
+fn snd(p: Term) -> Term { Term::Snd(p) }
 fn is_error(value: Value) -> bool { match value { Value::Error => true, _ => false } }
 fn infer_top(ctx: Context, term: Term) -> Value { infer(ctx, term) }
 

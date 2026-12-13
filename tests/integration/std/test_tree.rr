@@ -43,11 +43,11 @@ fn check(value: bool) {
 }
 
 fn path2(a: str, b: str) -> List<Text> {
-    List::Cons { Text::from_str(a), List::Cons { Text::from_str(b), List::Nil } }
+    List::Cons(Text::from_str(a), List::Cons(Text::from_str(b), List::Nil))
 }
 
 fn path3(a: str, b: str, c: str) -> List<Text> {
-    List::Cons { Text::from_str(a), path2(b, c) }
+    List::Cons(Text::from_str(a), path2(b, c))
 }
 
 fn is_pass_result(res: CaseResult) -> bool {
@@ -429,37 +429,37 @@ fn test_spec_derivation_and_serialization() {
     check(filtered_roundtrip.unwrap_or_panic() == filtered_spec);
 
     // Also test ValueSpec standalone round-trip on every variant.
-    let complex_vspec = ValueSpec::Tuple {
-        List::Cons {
+    let complex_vspec = ValueSpec::Tuple(
+        List::Cons(
             ValueSpec::Unit,
-            List::Cons {
+            List::Cons(
                 ValueSpec::Bool,
-                List::Cons {
-                    ValueSpec::Int { IntWidth::I16, -200, 300 },
-                    List::Cons {
-                        ValueSpec::UInt { IntWidth::I32, 10, 50000 },
-                        List::Cons {
-                            ValueSpec::Float { FloatWidth::F64, -1.5, 2.5, true, false },
-                            List::Cons {
-                                ValueSpec::Char { Charset::Identifier },
-                                List::Cons {
-                                    ValueSpec::String { Charset::AsciiPrintable, 2, 12 },
-                                    List::Cons {
-                                        ValueSpec::Array {
-                                            ValueSpec::Int { IntWidth::I64, -99, 99 },
+                List::Cons(
+                    ValueSpec::Int(IntWidth::I16, -200, 300),
+                    List::Cons(
+                        ValueSpec::UInt(IntWidth::I32, 10, 50000),
+                        List::Cons(
+                            ValueSpec::Float(FloatWidth::F64, -1.5, 2.5, true, false),
+                            List::Cons(
+                                ValueSpec::Char(Charset::Identifier),
+                                List::Cons(
+                                    ValueSpec::String(Charset::AsciiPrintable, 2, 12),
+                                    List::Cons(
+                                        ValueSpec::Array(
+                                            ValueSpec::Int(IntWidth::I64, -99, 99),
                                             1,
                                             5
-                                        },
+                                        ),
                                         List::Nil
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    };
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        )
+    );
     let vbytes = complex_vspec.to_bytes();
     let vdecoded = ValueSpec::from_bytes(vbytes);
     check(vdecoded.is_some());

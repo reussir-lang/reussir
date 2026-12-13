@@ -11,8 +11,8 @@ pub mod result;
 pub mod string;
 pub mod text;
 
-pub struct [value] LibVersion(i64, i64, i64)
+pub struct [value] LibVersion(i64, i64, i64);
 
 pub fn library_version() -> LibVersion {
-    LibVersion { 0, 1, 0 }
+    LibVersion(0, 1, 0)
 }

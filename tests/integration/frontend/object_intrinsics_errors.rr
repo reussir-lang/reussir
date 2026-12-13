@@ -27,6 +27,6 @@ fn unknown(x: Box) { core::object::unknown(x); }
 
 // CHECK-DAG: uniqueness is not defined for frozen regional objects
 fn frozen(n: i64) -> bool {
-    let x = regional { Node{n} };
+    let x = regional { Node{value: n} };
     core::object::is_unique(x)
 }

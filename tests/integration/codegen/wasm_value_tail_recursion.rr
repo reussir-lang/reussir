@@ -12,7 +12,7 @@ enum [value] Out {
 
 fn spin(n : i64, acc : i64, count : i32) -> Out {
     if n <= 0 {
-        if n == 0 { Out::Done{acc, count} } else { Out::Empty }
+        if n == 0 { Out::Done(acc, count) } else { Out::Empty }
     } else {
         spin(n - 1, (acc + n) % 1000000007, count + 1)
     }

@@ -13,7 +13,7 @@
 struct RcBox<T> { value: T }
 
 fn wrap(v: i32) -> Nullable<RcBox<i32>> {
-    Nullable::NonNull { RcBox { value: v } }
+    Nullable::NonNull(RcBox { value: v })
 }
 
 fn empty() -> Nullable<RcBox<i32>> {
@@ -51,7 +51,7 @@ struct [regional] TestCell { v: u64, next: [field] TestCell }
 regional fn mk2(v: u64) -> [flex] TestCell {
     let tail : [flex] TestCell = TestCell { v: v + 1, next: Nullable::Null };
     let head : [flex] TestCell = TestCell { v: v, next: Nullable::Null };
-    head->next := Nullable::NonNull { tail };
+    head->next := Nullable::NonNull(tail);
     head
 }
 

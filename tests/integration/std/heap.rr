@@ -77,7 +77,7 @@ fn sorted_nondescending<T : Ord>(l : List<T>) -> bool {
         List::Nil => true,
         List::Cons(_, List::Nil) => true,
         List::Cons(a, List::Cons(b, rest)) =>
-            a <= b && sorted_nondescending(List::Cons { b, rest })
+            a <= b && sorted_nondescending(List::Cons(b, rest))
     }
 }
 
@@ -103,12 +103,12 @@ fn opt_eq<T : Eq>(a : Option<T>, b : Option<T>) -> bool {
 
 fn model_insert<T : Ord>(l : List<T>, x : T) -> List<T> {
     match l {
-        List::Nil => List::Cons { x, List::Nil },
+        List::Nil => List::Cons(x, List::Nil),
         List::Cons(h, t) =>
             if x <= h {
-                List::Cons { x, List::Cons { h, t } }
+                List::Cons(x, List::Cons(h, t))
             } else {
-                List::Cons { h, model_insert(t, x) }
+                List::Cons(h, model_insert(t, x))
             }
     }
 }
@@ -117,12 +117,12 @@ fn model_merge<T : Ord>(a : List<T>, b : List<T>) -> List<T> {
     match a {
         List::Nil => b,
         List::Cons(x, xs) => match b {
-            List::Nil => List::Cons { x, xs },
+            List::Nil => List::Cons(x, xs),
             List::Cons(y, ys) =>
                 if x <= y {
-                    List::Cons { x, model_merge(xs, List::Cons { y, ys }) }
+                    List::Cons(x, model_merge(xs, List::Cons(y, ys)))
                 } else {
-                    List::Cons { y, model_merge(List::Cons { x, xs }, ys) }
+                    List::Cons(y, model_merge(List::Cons(x, xs), ys))
                 }
         }
     }
