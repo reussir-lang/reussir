@@ -582,7 +582,10 @@ mod tests {
         );
         let text = json.to_string();
         assert!(text.contains(r#""patCtorTyArgs":["#), "{text}");
-        assert!(!text.contains("BindPat"), "{text}");
+        assert!(
+            text.contains(r#""patCtorPath":{"pathBasename":"none""#),
+            "{text}"
+        );
         assert!(!parse("fn f(x: Opt<i32>) { match x { Opt::Some::(n) => n } }").ok());
     }
 
