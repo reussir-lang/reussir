@@ -663,6 +663,13 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return Pat::Wild;
         };
         let (found, variant) = match resolved {
+            // An unqualified variant of the scrutinee takes precedence over a
+            // record of the same name, including types from the prelude.
+            _ if path.segments.is_empty()
+                && matches!(decl, RecordFields::Variants(vs) if vs.iter().any(|v| v.name == path.basename)) =>
+            {
+                (def, Some(path.basename))
+            }
             Some(Constructor::Struct(d)) => {
                 self.record_use(path.basename);
                 (d, None)
@@ -670,10 +677,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             Some(Constructor::Variant(d, name)) => {
                 self.record_use(*path.segments.last().expect("qualified variant"));
                 (d, Some(name))
-            }
-            // Preserve the unqualified variant spelling in a match on a known enum.
-            None if path.segments.is_empty() && matches!(decl, RecordFields::Variants(_)) => {
-                (def, Some(path.basename))
             }
             _ => {
                 self.unknown_ctor(path, span);

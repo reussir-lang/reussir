@@ -5,7 +5,7 @@
 //! under the case that produced it.
 //!
 //! ```text
-//! || should_be(List::Cons { 1, List::Nil }.len(), 1)
+//! || should_be(List::Cons(1, List::Nil).len(), 1)
 //!     .and_then(|| expect(Text::from_str("hi").eq_str("hi"), "literal equality"))
 //! ```
 

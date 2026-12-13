@@ -191,7 +191,7 @@ fn update<T>(boxed: Box<T>, value: T) -> Box<T> {
     match boxed {
         Box::Wrap(_) => {
             let next = value;
-            Box::Wrap { next }
+            Box::Wrap(next)
         }
     }
 }
@@ -259,7 +259,7 @@ pub fn update_i32(boxed: Box<i32>, value: i32) -> Box<i32> {
                 "kind": "file",
                 "file": 0,
                 "start": { "line": 9, "column": 13 },
-                "end": { "line": 9, "column": 31 },
+                "end": { "line": 9, "column": 28 },
             },
         ])
     );
