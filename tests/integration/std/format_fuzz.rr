@@ -1,0 +1,197 @@
+// RUN: %rene build --manifest-path %S/rene.ncl --build-dir %std_rene_build --profile fuzz --bin format_fuzz %rrc_linker
+// RUN: env REUSSIR_FUZZ_LIST=1 %std_rene_build/fuzz/format_fuzz%exe_ext -runs=0 | %FileCheck %s
+// RUN: %std_rene_build/fuzz/format_fuzz%exe_ext -runs=512 -seed=12345 -artifact_prefix=%t.
+// CHECK: format/exhaustive layout
+// CHECK-NEXT: format/bounded layout
+
+import std::collections::pure::list::List;
+import std::console::Ansi;
+import std::format::{BreakSpec, CostPolicy, Display, Format, LayoutCost, OptimalOptions, Options};
+import std::string::String;
+import std::text::Text;
+import test::domain::{tuple3, u8_domain};
+import test::expect::{Outcome, expect};
+import test::fuzz::fuzz_init;
+import test::tree::TestTree;
+
+// Each byte adds at most one binary decision. Keep exhaustive enumeration small.
+fn document(ops: List<u8>) -> Format {
+    ops.fold_left(Format::Empty, |doc: Format, op: u8| match op % 20 {
+        0 => doc.append("xx".fmt()),
+        1 => doc.append(Format::Line),
+        2 => doc.append(Format::Softline),
+        3 => doc.append(Format::Hardline),
+        4 => doc.group(),
+        5 => doc.fill(),
+        6 => doc.nest(2),
+        7 => doc.align(),
+        8 => doc.hang(1),
+        9 => doc.penalty(3),
+        10 => doc.choice("y".fmt()),
+        11 => doc.ansi(Ansi::Bold),
+        12 => doc.append(Format::Break(BreakSpec {
+            flat: "", before: ",", after: "> ", offset: -1
+        })),
+        13 => doc.append(Format::Break(BreakSpec {
+            flat: " / ", before: "", after: "", offset: 1
+        })),
+        14 => "λ".fmt().append(doc),
+        15 => doc.append(Format::Character('猫')),
+        16 => doc.append("a\nb".fmt()),
+        17 => "first".fmt().penalty(1).choice(doc),
+        18 => doc.append(" ".fmt()),
+        _ => doc.append(Format::Line.append("z".fmt()).group())
+    })
+}
+
+// Enumerate full strings. Keep pending indentation separate from literal spaces.
+struct Output {
+    text: String,
+    column: u64,
+    spaces: u64,
+    penalty: u64
+}
+
+impl Output {
+    fn newline(self: Self, indent: u64) -> Self {
+        Output { text: self.text.push_char('\n'), column: 0, spaces: indent, penalty: self.penalty }
+    }
+
+    fn put(self: Self, ch: char, indent: u64) -> Self {
+        if ch == '\n' { self.newline(indent) } else {
+            let (_, text) = while [n = self.spaces, text = self.text] (n > 0) {
+                (n - 1, text.push_char(' '))
+            };
+            Output { text: text.push_char(ch), column: self.column + self.spaces + 1,
+                     spaces: 0, penalty: self.penalty }
+        }
+    }
+
+    fn write(self: Self, fragment: Text, indent: u64) -> Self {
+        let (_, out) = while [i = (0 as u64), out = self] (i < fragment.len()) {
+            let (ch, next) = fragment.decode_char(i).unwrap_or_panic();
+            (next, out.put(ch, indent))
+        };
+        out
+    }
+
+    fn score(self: Self, width: u64) -> LayoutCost {
+        let text = Text::from_string(self.text);
+        let (_, last, overflow, slack, breaks) = while [i = (0 as u64), col = (0 as u64),
+            over = (0 as u64), under = (0 as u64), lines = (0 as u64)] (i < text.len()) {
+            let (ch, next) = text.decode_char(i).unwrap_or_panic();
+            if ch == '\n' {
+                (next, 0, over + excess(col, width), under + excess(width, col), lines + 1)
+            } else { (next, col + 1, over, under, lines) }
+        };
+        LayoutCost { overflow: overflow + excess(last, width), penalty: self.penalty,
+                     breaks: breaks, raggedness: slack }
+    }
+}
+
+fn excess(a: u64, b: u64) -> u64 {
+    if a > b { (a - b) * (a - b) } else { 0 }
+}
+
+enum [value] Mode { Flat, Broken, Fill }
+
+fn split(out: Output, spec: BreakSpec, indent: u64, mode: Mode) -> List<Output> {
+    let flat = if spec.flat == " " {
+        Output { text: out.text, column: out.column, spaces: out.spaces + 1, penalty: out.penalty }
+    } else { out.write(Text::Literal(spec.flat), indent) };
+    let level = (indent as i64) + spec.offset;
+    let broken = out.write(Text::Literal(spec.before), indent)
+        .newline(if level < 0 { 0 } else { level as u64 }).write(Text::Literal(spec.after), indent);
+    match mode {
+        Flat => List::Cons(flat, List::Nil),
+        Broken => List::Cons(broken, List::Nil),
+        Fill => List::Cons(flat, List::Cons(broken, List::Nil))
+    }
+}
+
+fn combine(a: List<Output>, b: List<Output>) -> List<Output> {
+    a.fold_left(b, |xs: List<Output>, x: Output| List::Cons(x, xs))
+}
+
+fn enumerate(doc: Format, out: Output, indent: u64, mode: Mode) -> List<Output> {
+    let flat = match mode { Flat => true, _ => false };
+    match doc {
+        Empty => List::Cons(out, List::Nil),
+        Format::Text(t) => {
+            let next = out.write(t, indent);
+            if flat && t.eq_str("a\nb") { List::Nil } else { List::Cons(next, List::Nil) }
+        },
+        Character(ch) => List::Cons(out.put(ch, indent), List::Nil),
+        Hardline => if flat { List::Nil } else { List::Cons(out.newline(indent), List::Nil) },
+        Line => split(out, BreakSpec { flat: " ", before: "", after: "", offset: 0 }, indent, mode),
+        Softline => split(out, BreakSpec { flat: "", before: "", after: "", offset: 0 }, indent, mode),
+        Break(spec) => split(out, spec, indent, mode),
+        Append(a, b) => enumerate(a, out, indent, mode).fold_left(List::Nil,
+            |all: List<Output>, prefix: Output| combine(enumerate(b, prefix, indent, mode), all)),
+        Nest(n, body) => enumerate(body, out, indent + n, mode),
+        Align(body) => enumerate(body, out, out.column + out.spaces, mode),
+        Format::Ansi(_, body) => enumerate(body, out, indent, mode),
+        Choice(a, b) => combine(enumerate(a, out, indent, mode), enumerate(b, out, indent, mode)),
+        Penalty(n, body) => enumerate(body, Output { text: out.text, column: out.column,
+            spaces: out.spaces, penalty: out.penalty + n }, indent, mode),
+        Group(kind, body) => if flat { enumerate(body, out, indent, Mode::Flat) } else {
+            match kind {
+                Consistent => combine(enumerate(body, out, indent, Mode::Flat),
+                                      enumerate(body, out, indent, Mode::Broken)),
+                Fill => enumerate(body, out, indent, Mode::Fill)
+            }
+        },
+        _ => core::intrinsic::panic::panic()
+    }
+}
+
+// The generator bounds the number of breaks and the sum of penalties below 64.
+// Its squared slack fits in the low 16 bits.
+fn rank(cost: LayoutCost, policy: CostPolicy) -> u64 {
+    let low = match policy {
+        Compact => cost.breaks * 64 + cost.penalty,
+        _ => cost.penalty * 64 + cost.breaks
+    };
+    let slack = match policy { Balanced => cost.raggedness, _ => 0 };
+    (cost.overflow * 4096 + low) * 65536 + slack
+}
+
+fn check(input: (u8, u8, List<u8>), bounded: bool) -> Outcome {
+    let (page, selector, ops) = input;
+    let width = (page % 16) as u64;
+    let policy = match selector % 3 {
+        0 => CostPolicy::Default, 1 => CostPolicy::Compact, _ => CostPolicy::Balanced
+    };
+    let doc = document(ops);
+    let result = doc.render_optimal_with(OptimalOptions {
+        layout: Options { width: width, indent: 2 },
+        computation_width: if bounded { ((selector / 3) % 12) as u64 } else { 256 },
+        cost: policy
+    });
+    let initial = Output { text: String::new(), column: 0, spaces: 0, penalty: 0 };
+    let layouts = enumerate(doc, initial, 0, Mode::Fill);
+    let actual = result.text.to_plain_string();
+    let cost = result.cost;
+    let feasible = layouts.any(|x: Output| {
+        let c = x.score(width);
+        x.text == actual && c.penalty == cost.penalty && c.breaks == cost.breaks
+            && c.overflow == cost.overflow && c.raggedness == cost.raggedness
+    });
+    expect(feasible, "output and cost must describe a legal layout").and_then(|| match result.status {
+        BestEffort => expect(bounded, "unrestricted search must prove optimality"),
+        Optimal => expect(layouts.all(|x: Output| rank(x.score(width), policy) >= rank(cost, policy)),
+                          "a legal layout has lower cost")
+    })
+}
+
+fn exhaustive(input: (u8, u8, List<u8>)) -> Outcome { check(input, false) }
+fn bounded(input: (u8, u8, List<u8>)) -> Outcome { check(input, true) }
+
+pub fn fuzz_entry() {
+    let cases = tuple3(u8_domain(), u8_domain(), u8_domain().list_with_len(0, 8));
+    fuzz_init(TestTree::group("format")
+        .with_fuzz("exhaustive layout", cases, exhaustive)
+        .with_fuzz("bounded layout", cases, bounded));
+}
+
+extern "C" trampoline "reussir_fuzz_init" = fuzz_entry;
