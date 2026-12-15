@@ -790,26 +790,21 @@ mod tests {
         assert_eq!(missing, 0, "allocations not found at block starts");
     }
 
-    /// snmalloc must have the size classes of `allocatorBinSize` in
-    /// include/Reussir/Support/AllocatorBinModel.h, with a minimum of 16
-    /// bytes. TokenReuse uses that model to pair blocks of one size class.
-    /// A failure shows that the build lost `SNMALLOC_MIN_ALLOC_STEP_SIZE=8`.
+    /// Check the minimum block, the configured step and the transition to
+    /// four bins per power-of-two interval against the linked allocator.
     #[cfg(all(feature = "snmalloc", not(miri)))]
     #[test]
     fn snmalloc_size_classes_match_bin_model() {
-        fn bin_size(size: usize) -> usize {
-            if size <= 64 {
-                return size.next_multiple_of(8);
-            }
-            size.next_multiple_of(size.next_power_of_two() / 8)
-        }
-        for size in 1..=1024usize {
+        for (align, size) in (1..=65536usize).map(|n| (8, n)).chain([(16, 24), (64, 65)]) {
+            let aligned = size.next_multiple_of(align).max(2 * size_of::<usize>());
+            let step = (aligned.next_power_of_two() / 8).max(8);
+            let expected = aligned.next_multiple_of(step);
             unsafe {
-                let p = super::backend::alloc(8, size);
+                let p = super::backend::alloc(align, size);
                 assert!(!p.is_null());
                 let usable = snmalloc_sys::sn_rust_usable_size(p.cast());
-                assert_eq!(usable, bin_size(size.max(16)), "size {size}");
                 super::backend::free(p);
+                assert_eq!(usable, expected, "align {align}, size {size}");
             }
         }
     }

@@ -3,6 +3,7 @@ project(Reussir LANGUAGES CXX C VERSION 0.1.0)
 
 # Options
 option(REUSSIR_ENABLE_TESTS "Build tests for Reussir" ON)
+option(REUSSIR_USE_SNMALLOC "Use snmalloc for the in-tree runtime and token reuse model" OFF)
 option(REUSSIR_ENABLE_PEDANTIC "Use pedantic compiler flags" OFF)
 option(REUSSIR_ENABLE_OPENXLA "Build StableHLO and IFRT tooling (requires Bazel)" OFF)
 # GMP is not readily available to MSVC toolchains, so arbitrary-precision

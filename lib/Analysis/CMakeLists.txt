@@ -14,3 +14,7 @@ add_mlir_library(MLIRReussirAnalysis
     ${dialect_libs}
 )
 
+
+if(REUSSIR_USE_SNMALLOC)
+  target_compile_definitions(obj.MLIRReussirAnalysis PRIVATE REUSSIR_USE_SNMALLOC)
+endif()

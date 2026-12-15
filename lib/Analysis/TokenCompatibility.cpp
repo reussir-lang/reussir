@@ -200,7 +200,12 @@ int scoreTokenForAcceptor(TokenType producedType,
   size_t newAlign = consumerType.getAlign();
   // A fixed-size same-bin donor also reallocs, but is preferred over a
   // dynamic one — score it one tier above.
-  return sameAllocatorBin(oldAlign, oldSize, newAlign, newSize) ? 1 : -1;
+#ifdef REUSSIR_USE_SNMALLOC
+  constexpr auto model = AllocatorBinModel::Snmalloc;
+#else
+  constexpr auto model = AllocatorBinModel::Mimalloc;
+#endif
+  return sameAllocatorBin(model, oldAlign, oldSize, newAlign, newSize) ? 1 : -1;
 }
 
 // A call sits in tail position when nothing observable runs after it on any
