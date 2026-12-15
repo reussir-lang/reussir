@@ -3,8 +3,7 @@
 // reason there is none. Errors propagate outward through the match arms —
 // the first failing subexpression decides the line's report.
 
-import root::lexer;
-import root::parser;
+import root::{lexer, parser};
 
 pub enum Env {
     Bind(lexer::Chars, i64, Env),
@@ -37,7 +36,7 @@ fn lookup(env: Env, name: lexer::Chars) -> Out {
         Env::Nil => Out::Unbound,
         Env::Bind(key, value, rest) =>
             if chars_eq(key, name) {
-                Out::Val{value}
+                Out::Val(value)
             } else {
                 lookup(rest, name)
             }
@@ -46,24 +45,24 @@ fn lookup(env: Env, name: lexer::Chars) -> Out {
 
 fn apply(op: i64, a: i64, b: i64) -> Out {
     match op {
-        43 => Out::Val{a + b},
-        45 => Out::Val{a - b},
-        42 => Out::Val{a * b},
+        43 => Out::Val(a + b),
+        45 => Out::Val(a - b),
+        42 => Out::Val(a * b),
         // The remaining operators divide; a zero divisor is the error, not
         // a trap.
         _ if b == 0 => Out::DivZero,
-        47 => Out::Val{a / b},
-        _ => Out::Val{a % b}
+        47 => Out::Val(a / b),
+        _ => Out::Val(a % b)
     }
 }
 
 pub fn eval(env: Env, e: parser::Expr) -> Out {
     match e {
-        parser::Expr::Lit(v) => Out::Val{v},
+        parser::Expr::Lit(v) => Out::Val(v),
         parser::Expr::Var(name) => lookup(env, name),
         parser::Expr::Neg(inner) =>
             match eval(env, inner) {
-                Out::Val(v) => Out::Val{0 - v},
+                Out::Val(v) => Out::Val(0 - v),
                 err => err
             },
         parser::Expr::Bin(op, l, r) =>

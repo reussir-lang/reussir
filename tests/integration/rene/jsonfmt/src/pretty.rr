@@ -5,12 +5,9 @@
 // own, one level in. Groups decide one by one, so a short array stays on
 // one line inside an object that does not fit.
 
-import root::json::Json;
-import root::json::Member;
+import root::json::{Json, Member};
 import std::collections::pure::list::List;
-import std::format::Display;
-import std::format::Format;
-import std::format::join;
+import std::format::{Display, Format, join};
 
 // `items` between `open` and `close`, `indent` columns in when they do
 // not fit on the line.

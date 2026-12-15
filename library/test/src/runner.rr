@@ -35,24 +35,13 @@
 
 import std::collections::cow::vec::Vec;
 import std::collections::pure::list::List;
-import std::console::Ansi;
-import std::console::Color;
-import std::console::ColorChoice;
-import std::format::Display;
-import std::format::Format;
-import std::format::Options;
-import std::format::join;
-import std::random::RandomState;
-import std::random::Rng;
-import std::random::Xoshiro256pp;
+import std::console::{Ansi, Color, ColorChoice};
+import std::format::{Display, Format, Options, join};
+import std::random::{RandomState, Rng, Xoshiro256pp};
 import std::text::Text;
-import test::cli::Command;
-import test::cli::format_path;
-import test::spec::CaseSpec;
-import test::spec::ValueSpec;
-import test::tree::Case;
-import test::tree::CaseResult;
-import test::tree::TestTree;
+import test::cli::{Command, format_path};
+import test::spec::{CaseSpec, ValueSpec};
+import test::tree::{Case, CaseResult, TestTree};
 
 /// How a run executes and renders its report.
 pub struct [value] Config {
@@ -224,7 +213,7 @@ fn step<R: RandomState>(
             State {
                 specs: next_specs,
                 groups: groups,
-                failures: List::Cons { failure, state.failures },
+                failures: List::Cons(failure, state.failures),
                 examples: state.examples + 1,
                 failed: index
             }
@@ -242,7 +231,7 @@ fn step<R: RandomState>(
             State {
                 specs: next_specs,
                 groups: groups,
-                failures: List::Cons { failure, state.failures },
+                failures: List::Cons(failure, state.failures),
                 examples: state.examples + 1,
                 failed: index
             }
@@ -323,7 +312,7 @@ fn emit(config: Config, doc: Format) {
 }
 
 fn text(s: str) -> Format {
-    Format::Text { Text::from_str(s) }
+    Format::Text(Text::from_str(s))
 }
 
 fn plural(n: u64, word: str) -> Format {
@@ -339,8 +328,8 @@ fn show_path(path: List<Text>) -> Format {
     join(text(" / "), path.map(|name: Text| name.fmt()))
 }
 
-fn green(doc: Format) -> Format { doc.ansi(Ansi::Foreground { Color::Green }) }
-fn red(doc: Format) -> Format { doc.ansi(Ansi::Foreground { Color::Red }) }
+fn green(doc: Format) -> Format { doc.ansi(Ansi::Foreground(Color::Green)) }
+fn red(doc: Format) -> Format { doc.ansi(Ansi::Foreground(Color::Red)) }
 fn bold(doc: Format) -> Format { doc.ansi(Ansi::Bold) }
 
 // All but the last element.
@@ -348,7 +337,7 @@ fn init(path: List<Text>) -> List<Text> {
     match path {
         Nil => List::Nil,
         Cons(head, rest) => {
-            if rest.is_nil() { List::Nil } else { List::Cons { head, init(rest) } }
+            if rest.is_nil() { List::Nil } else { List::Cons(head, init(rest)) }
         }
     }
 }

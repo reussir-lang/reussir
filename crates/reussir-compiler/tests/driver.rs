@@ -191,7 +191,7 @@ fn update<T>(boxed: Box<T>, value: T) -> Box<T> {
     match boxed {
         Box::Wrap(_) => {
             let next = value;
-            Box::Wrap { next }
+            Box::Wrap(next)
         }
     }
 }
@@ -259,7 +259,7 @@ pub fn update_i32(boxed: Box<i32>, value: i32) -> Box<i32> {
                 "kind": "file",
                 "file": 0,
                 "start": { "line": 9, "column": 13 },
-                "end": { "line": 9, "column": 31 },
+                "end": { "line": 9, "column": 28 },
             },
         ])
     );
@@ -1243,7 +1243,7 @@ fn mem(x: i64, xs: List) -> bool {
     }
 }
 fn build(n: i64, acc: List) -> List {
-    if n == 0 { acc } else { build(n - 1, List::Cons{n, acc}) }
+    if n == 0 { acc } else { build(n - 1, List::Cons(n, acc)) }
 }
 fn search(k: i64, xs: List, hits: i64) -> i64 {
     if k == 0 { hits } else {

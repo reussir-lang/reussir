@@ -81,18 +81,10 @@
 
 import std::collections::cow::vec::Vec;
 import std::collections::pure::list::List;
-import std::format::Display;
-import std::format::Format;
-import std::format::brackets;
-import std::format::call;
-import std::format::comma_list;
-import std::format::join;
-import std::format::parens;
+import std::format::{Display, Format, brackets, call, comma_list, join, parens};
 import std::option::Option;
-import std::random::RandomState;
-import std::random::Rng;
-import std::string::RawString;
-import std::string::String;
+import std::random::{RandomState, Rng};
+import std::string::{RawString, String};
 import std::text::Text;
 
 extern "rust" [{
@@ -137,12 +129,12 @@ pub fn f32_from_bits(bits: u32) -> f32 { raw_f32_from_bits(bits) }
 
 /// Formats an `f64` for diagnostic output.
 pub fn format_f64(value: f64) -> Format {
-    Format::Text { Text::Owned { String::from_raw(raw_format_f64(value)) } }
+    Format::Text(Text::Owned(String::from_raw(raw_format_f64(value))))
 }
 
 /// Formats an `f32` for diagnostic output.
 pub fn format_f32(value: f32) -> Format {
-    Format::Text { Text::Owned { String::from_raw(raw_format_f32(value)) } }
+    Format::Text(Text::Owned(String::from_raw(raw_format_f32(value))))
 }
 
 /// Bit width of a fixed-size integer domain.
@@ -165,10 +157,10 @@ impl IntWidth {
 
     fn from_tag(tag: u8) -> Option<Self> {
         match tag {
-            0 => Option::Some { IntWidth::I8 },
-            1 => Option::Some { IntWidth::I16 },
-            2 => Option::Some { IntWidth::I32 },
-            3 => Option::Some { IntWidth::I64 },
+            0 => Option::Some(IntWidth::I8),
+            1 => Option::Some(IntWidth::I16),
+            2 => Option::Some(IntWidth::I32),
+            3 => Option::Some(IntWidth::I64),
             _ => Option::None
         }
     }
@@ -239,8 +231,8 @@ impl FloatWidth {
 
     fn from_tag(tag: u8) -> Option<Self> {
         match tag {
-            0 => Option::Some { FloatWidth::F32 },
-            1 => Option::Some { FloatWidth::F64 },
+            0 => Option::Some(FloatWidth::F32),
+            1 => Option::Some(FloatWidth::F64),
             _ => Option::None
         }
     }
@@ -296,13 +288,13 @@ impl Charset {
 
     fn from_tag(tag: u8) -> Option<Self> {
         match tag {
-            0 => Option::Some { Charset::Ascii },
-            1 => Option::Some { Charset::AsciiPrintable },
-            2 => Option::Some { Charset::Alphanumeric },
-            3 => Option::Some { Charset::Alpha },
-            4 => Option::Some { Charset::Digits },
-            5 => Option::Some { Charset::Identifier },
-            6 => Option::Some { Charset::Utf8 },
+            0 => Option::Some(Charset::Ascii),
+            1 => Option::Some(Charset::AsciiPrintable),
+            2 => Option::Some(Charset::Alphanumeric),
+            3 => Option::Some(Charset::Alpha),
+            4 => Option::Some(Charset::Digits),
+            5 => Option::Some(Charset::Identifier),
+            6 => Option::Some(Charset::Utf8),
             _ => Option::None
         }
     }
@@ -463,7 +455,7 @@ impl ValueSpec {
                 let (_, generated) = while [i = (0 as u64), s = String::new()] (i < char_count) {
                     (i + 1, s.push_char(charset.map_word(rng.next())))
                 };
-                write_string_bytes(out, Text::Owned { generated })
+                write_string_bytes(out, Text::Owned(generated))
             },
             Array(elem, min_len, max_len) => {
                 let count = sample_u64(rng, min_len, max_len);
@@ -495,7 +487,7 @@ impl ValueSpec {
             })
             .and_then(|res: (ValueSpec, ByteCursor)| {
                 let (spec, rest) = res;
-                if rest.is_eof() { Option::Some { spec } } else { Option::None }
+                if rest.is_eof() { Option::Some(spec) } else { Option::None }
             })
     }
 
@@ -538,8 +530,8 @@ fn decode_value_spec(cursor: ByteCursor) -> Option<(ValueSpec, ByteCursor)> {
     cursor.read_u8().and_then(|tag_and_cursor: (u8, ByteCursor)| {
         let (tag, cursor) = tag_and_cursor;
         match tag {
-            0 => Option::Some { (ValueSpec::Unit, cursor) },
-            1 => Option::Some { (ValueSpec::Bool, cursor) },
+            0 => Option::Some((ValueSpec::Unit, cursor)),
+            1 => Option::Some((ValueSpec::Bool, cursor)),
             2 => cursor.read_u8()
                 .and_then(|w_and_c: (u8, ByteCursor)| {
                     let (w_tag, c1) = w_and_c;
@@ -551,7 +543,7 @@ fn decode_value_spec(cursor: ByteCursor) -> Option<(ValueSpec, ByteCursor)> {
                         let (min_u, c2) = min_and_c;
                         c2.read_u64_le().map(|max_and_c: (u64, ByteCursor)| {
                             let (max_u, c3) = max_and_c;
-                            (ValueSpec::Int { width, min_u as i64, max_u as i64 }, c3)
+                            (ValueSpec::Int(width, min_u as i64, max_u as i64), c3)
                         })
                     })
                 }),
@@ -566,7 +558,7 @@ fn decode_value_spec(cursor: ByteCursor) -> Option<(ValueSpec, ByteCursor)> {
                         let (min_u, c2) = min_and_c;
                         c2.read_u64_le().map(|max_and_c: (u64, ByteCursor)| {
                             let (max_u, c3) = max_and_c;
-                            (ValueSpec::UInt { width, min_u, max_u }, c3)
+                            (ValueSpec::UInt(width, min_u, max_u), c3)
                         })
                     })
                 }),
@@ -588,16 +580,16 @@ fn decode_value_spec(cursor: ByteCursor) -> Option<(ValueSpec, ByteCursor)> {
                                     if nan_flag > 1 || inf_flag > 1 {
                                         Option::None
                                     } else {
-                                        Option::Some { (
-                                            ValueSpec::Float {
+                                        Option::Some((
+                                            ValueSpec::Float(
                                                 width,
                                                 f64_from_bits(min_bits),
                                                 f64_from_bits(max_bits),
                                                 nan_flag == 1,
                                                 inf_flag == 1
-                                            },
+                                            ),
                                             c5
-                                        ) }
+                                        ))
                                     }
                                 })
                             })
@@ -606,7 +598,7 @@ fn decode_value_spec(cursor: ByteCursor) -> Option<(ValueSpec, ByteCursor)> {
                 }),
             5 => cursor.read_u8().and_then(|cs_and_c: (u8, ByteCursor)| {
                 let (cs_tag, c1) = cs_and_c;
-                Charset::from_tag(cs_tag).map(|cs: Charset| (ValueSpec::Char { cs }, c1))
+                Charset::from_tag(cs_tag).map(|cs: Charset| (ValueSpec::Char(cs), c1))
             }),
             6 => cursor.read_u8()
                 .and_then(|cs_and_c: (u8, ByteCursor)| {
@@ -619,7 +611,7 @@ fn decode_value_spec(cursor: ByteCursor) -> Option<(ValueSpec, ByteCursor)> {
                         let (min_len, c2) = min_and_c;
                         c2.read_u64_le().map(|max_and_c: (u64, ByteCursor)| {
                             let (max_len, c3) = max_and_c;
-                            (ValueSpec::String { cs, min_len, max_len }, c3)
+                            (ValueSpec::String(cs, min_len, max_len), c3)
                         })
                     })
                 }),
@@ -629,7 +621,7 @@ fn decode_value_spec(cursor: ByteCursor) -> Option<(ValueSpec, ByteCursor)> {
                     let (max_len, c2) = max_and_c;
                     decode_value_spec(c2).map(|elem_and_c: (ValueSpec, ByteCursor)| {
                         let (elem, c3) = elem_and_c;
-                        (ValueSpec::Array { elem, min_len, max_len }, c3)
+                        (ValueSpec::Array(elem, min_len, max_len), c3)
                     })
                 })
             }),
@@ -638,7 +630,7 @@ fn decode_value_spec(cursor: ByteCursor) -> Option<(ValueSpec, ByteCursor)> {
                 decode_value_spec_list(c1, arity, List::Nil).map(
                     |items_and_c: (List<ValueSpec>, ByteCursor)| {
                         let (items, c2) = items_and_c;
-                        (ValueSpec::Tuple { items }, c2)
+                        (ValueSpec::Tuple(items), c2)
                     }
                 )
             }),
@@ -653,11 +645,11 @@ fn decode_value_spec_list(
     acc: List<ValueSpec>
 ) -> Option<(List<ValueSpec>, ByteCursor)> {
     if remaining == 0 {
-        Option::Some { (acc.reverse(), cursor) }
+        Option::Some((acc.reverse(), cursor))
     } else {
         decode_value_spec(cursor).and_then(|item_and_c: (ValueSpec, ByteCursor)| {
             let (item, next_cursor) = item_and_c;
-            decode_value_spec_list(next_cursor, remaining - 1, List::Cons { item, acc })
+            decode_value_spec_list(next_cursor, remaining - 1, List::Cons(item, acc))
         })
     }
 }
@@ -713,7 +705,7 @@ impl Display for ValueSpec {
                 let with_nan = if allow_nan { base.append(lit("+nan")) } else { base };
                 if allow_inf { with_nan.append(lit("+inf")) } else { with_nan }
             },
-            Char(charset) => call(lit("char"), List::Cons { charset.fmt(), List::Nil }, 2),
+            Char(charset) => call(lit("char"), List::Cons(charset.fmt(), List::Nil), 2),
             ValueSpec::String(charset, min_len, max_len) => {
                 lit("string").append(parens(charset.fmt()))
                     .append(brackets(min_len.fmt().append(lit("..=")).append(max_len.fmt())))
@@ -817,7 +809,7 @@ impl SuiteSpec {
             })
             .and_then(|cases_and_c: (List<CaseSpec>, ByteCursor)| {
                 let (cases, rest) = cases_and_c;
-                if rest.is_eof() { Option::Some { SuiteSpec { cases: cases } } } else { Option::None }
+                if rest.is_eof() { Option::Some(SuiteSpec { cases: cases }) } else { Option::None }
             })
     }
 }
@@ -839,7 +831,7 @@ impl Display for SuiteSpec {
 fn nth_case(cases: List<CaseSpec>, index: u64) -> Option<CaseSpec> {
     match cases {
         Nil => Option::None,
-        Cons(head, _) if index == 0 => Option::Some { head },
+        Cons(head, _) if index == 0 => Option::Some(head),
         Cons(_, tail) => nth_case(tail, index - 1)
     }
 }
@@ -850,7 +842,7 @@ fn decode_case_specs(
     acc: List<CaseSpec>
 ) -> Option<(List<CaseSpec>, ByteCursor)> {
     if remaining == 0 {
-        Option::Some { (acc.reverse(), cursor) }
+        Option::Some((acc.reverse(), cursor))
     } else {
         cursor.read_u64_le()
             .and_then(|plen_and_c: (u64, ByteCursor)| {
@@ -864,7 +856,7 @@ fn decode_case_specs(
                     decode_case_specs(
                         c3,
                         remaining - 1,
-                        List::Cons { CaseSpec { path: path, input: input }, acc }
+                        List::Cons(CaseSpec { path: path, input: input }, acc)
                     )
                 })
             })
@@ -877,7 +869,7 @@ fn decode_path_segments(
     acc: List<Text>
 ) -> Option<(List<Text>, ByteCursor)> {
     if remaining == 0 {
-        Option::Some { (acc.reverse(), cursor) }
+        Option::Some((acc.reverse(), cursor))
     } else {
         cursor.read_exact_utf8(acc).and_then(|next_and_c: (List<Text>, ByteCursor)| {
             let (next_acc, c1) = next_and_c;
@@ -916,10 +908,10 @@ impl ByteCursor {
             Option::None
         } else {
             let end = self.offset + count;
-            Option::Some { (
+            Option::Some((
                 ByteCursor { bytes: self.bytes, offset: self.offset, limit: end },
                 ByteCursor { bytes: self.bytes, offset: end, limit: self.limit }
-            ) }
+            ))
         }
     }
 
@@ -937,7 +929,7 @@ impl ByteCursor {
             let (first_byte, rest) = first_and_rest;
             let first = first_byte as u32;
             if first < 128 {
-                Option::Some { (raw_scalar_to_char(first), rest) }
+                Option::Some((raw_scalar_to_char(first), rest))
             } else {
                 let (count, initial, min_scalar) =
                     if first >= 194 && first <= 223 { ((2 as u64), first - 192, (128 as u32)) }
@@ -957,7 +949,7 @@ impl ByteCursor {
                     }
                 };
                 if valid && scalar >= min_scalar && raw_is_valid_scalar(scalar) {
-                    Option::Some { (raw_scalar_to_char(scalar), cursor) }
+                    Option::Some((raw_scalar_to_char(scalar), cursor))
                 } else {
                     Option::None
                 }
@@ -980,7 +972,7 @@ impl ByteCursor {
             Option::None
         } else {
             let b = self.bytes.get(self.offset).unwrap_or(0);
-            Option::Some { (b, ByteCursor { bytes: self.bytes, offset: self.offset + 1, limit: self.limit }) }
+            Option::Some((b, ByteCursor { bytes: self.bytes, offset: self.offset + 1, limit: self.limit }))
         }
     }
 
@@ -991,7 +983,7 @@ impl ByteCursor {
         } else {
             let b0 = self.bytes.get(self.offset).unwrap_or(0) as u16;
             let b1 = self.bytes.get(self.offset + 1).unwrap_or(0) as u16;
-            Option::Some { (b0 | (b1 << 8), ByteCursor { bytes: self.bytes, offset: self.offset + 2, limit: self.limit }) }
+            Option::Some((b0 | (b1 << 8), ByteCursor { bytes: self.bytes, offset: self.offset + 2, limit: self.limit }))
         }
     }
 
@@ -1005,7 +997,7 @@ impl ByteCursor {
             let b2 = self.bytes.get(self.offset + 2).unwrap_or(0) as u32;
             let b3 = self.bytes.get(self.offset + 3).unwrap_or(0) as u32;
             let value = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
-            Option::Some { (value, ByteCursor { bytes: self.bytes, offset: self.offset + 4, limit: self.limit }) }
+            Option::Some((value, ByteCursor { bytes: self.bytes, offset: self.offset + 4, limit: self.limit }))
         }
     }
 
@@ -1018,7 +1010,7 @@ impl ByteCursor {
                 let b = self.bytes.get(self.offset + i).unwrap_or(0) as u64;
                 (i + 1, acc | (b << (i * 8)))
             };
-            Option::Some { (value, ByteCursor { bytes: self.bytes, offset: self.offset + 8, limit: self.limit }) }
+            Option::Some((value, ByteCursor { bytes: self.bytes, offset: self.offset + 8, limit: self.limit }))
         }
     }
 
@@ -1032,7 +1024,7 @@ impl ByteCursor {
             } else {
                 decode_utf8_range(c1.bytes, c1.offset, c1.offset + byte_len, String::new())
                     .map(|s: String| (
-                        List::Cons { Text::from_string(s), acc },
+                        List::Cons(Text::from_string(s), acc),
                         ByteCursor { bytes: c1.bytes, offset: c1.offset + byte_len, limit: c1.limit }
                     ))
             }
@@ -1059,7 +1051,7 @@ pub fn decode_utf8_range(bytes: Vec<u8>, start: u64, end: u64, out: String) -> O
                         }
                     }
                 };
-                if valid { Option::Some { result } } else { Option::None }
+                if valid { Option::Some(result) } else { Option::None }
             })
         })
     }
@@ -1136,7 +1128,7 @@ fn read_magic(cursor: ByteCursor, b0: u8, b1: u8, b2: u8, b3: u8) -> Option<Byte
             && cursor.bytes.get(cursor.offset + 2).unwrap_or(0) == b2
             && cursor.bytes.get(cursor.offset + 3).unwrap_or(0) == b3;
         if ok {
-            Option::Some { ByteCursor { bytes: cursor.bytes, offset: cursor.offset + 4, limit: cursor.limit } }
+            Option::Some(ByteCursor { bytes: cursor.bytes, offset: cursor.offset + 4, limit: cursor.limit })
         } else {
             Option::None
         }
@@ -1241,5 +1233,5 @@ fn sample_f64<R: RandomState>(
 }
 
 fn lit(s: str) -> Format {
-    Format::Text { Text::from_str(s) }
+    Format::Text(Text::from_str(s))
 }

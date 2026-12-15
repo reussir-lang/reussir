@@ -72,13 +72,13 @@ pub fn len<T: Ord>(set: BTreeSet<T>) -> i64 [{ set.len() as i64 }];
 pub fn first<T: Ord>(set: BTreeSet<T>) -> T [{ set.first().unwrap() }];
 
 pub fn main() -> i64 {
-    let old = insert(insert(new<Key>(), Key{2}), Key{4});
+    let old = insert(insert(new<Key>(), Key{value: 2}), Key{value: 4});
 
     // `old` remains live below, so deriving `new` first shares the outer
     // Rust Rc. Inserting 1 clones the old tree and its bridged Key elements.
-    let changed = insert(old, Key{1});
-    let changed = insert(changed, Key{3});
-    let changed = insert(changed, Key{2});
+    let changed = insert(old, Key{value: 1});
+    let changed = insert(changed, Key{value: 3});
+    let changed = insert(changed, Key{value: 2});
 
     let old_first = first(old).value;
     let old_len = len(old);

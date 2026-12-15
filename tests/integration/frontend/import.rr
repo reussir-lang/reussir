@@ -12,6 +12,8 @@ import core::intrinsic::math;
 import core::intrinsic::array as arr;
 import core::intrinsic::math::sqrt as rt;
 import List as L;
+// A group shares the path before it. `self` binds that path itself.
+import core::intrinsic::{math::{self as m, sqrt}, array::{get, set as put}};
 
 pub enum List<T> { Nil, Cons(T, List<T>) }
 
@@ -48,7 +50,20 @@ pub fn len(l : L<i64>) -> i64 {
 
 // CHECK: fn #make() -> #List::<i64> {
 pub fn make() -> L<i64> {
-    L::Cons{1, L::Nil}
+    L::Cons(1, L::Nil)
+}
+
+// The group bindings expand to the same paths as the plain imports.
+// CHECK: fn #hypot_grouped(v0 (x): f64, v1 (y): f64) -> f64 {
+// CHECK: intrinsic#math#sqrt#0
+pub fn hypot_grouped(x : f64, y : f64) -> f64 {
+    m::sqrt(x * x, 0) + sqrt(y * y, 0)
+}
+
+// CHECK: fn #bump_grouped(v0 (a): [f64; 8], v1 (i): i64, v2 (v): f64) -> [f64; 8] {
+// CHECK: array#set(v0 : [f64; 8]{{.*}}array#get(v0
+pub fn bump_grouped(a : [f64; 8], i : i64, v : f64) -> [f64; 8] {
+    put(a, i, get(a, i) + v)
 }
 
 pub fn main(x : f64, y : f64) -> f64 {

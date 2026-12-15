@@ -5,10 +5,10 @@
 //! or nothing at all.
 //!
 //! ```text
-//! let word = Action::InvokeOnLexeme { |lexeme: Lexeme| Emit::Value { Token::Word { lexeme.view() } } };
-//! let rules = List::Cons { Rule::new(letters, word),
-//!     List::Cons { Rule::new(plus, Action::Constant { Token::Plus }),
-//!     List::Cons { Rule::new(spaces, Action::Skip), List::Nil } } };
+//! let word = Action::InvokeOnLexeme(|lexeme: Lexeme| Emit::Value(Token::Word(lexeme.view())));
+//! let rules = List::Cons(Rule::new(letters, word),
+//!     List::Cons(Rule::new(plus, Action::Constant(Token::Plus)),
+//!         List::Cons(Rule::new(spaces, Action::Skip), List::Nil)));
 //! match Lexer::build(rules, 100) {
 //!     Ok(lexer) => {
 //!         let (rest, lexed) = lexer.tokens(input, 0).next();
@@ -33,13 +33,8 @@
 //! of such a rule. `Constant` and `Skip` allocate nothing.
 
 import core::intrinsic::array;
-import regex::automaton::Automaton;
-import regex::automaton::Found;
-import regex::automaton::Match;
-import regex::automaton::Matches;
-import regex::automaton::TooManyStates;
-import regex::tree::ByteRegex;
-import regex::tree::Regex;
+import regex::automaton::{Automaton, Found, Match, Matches, TooManyStates};
+import regex::tree::{ByteRegex, Regex};
 import std::collections::pure::list::List;
 import std::result::Result;
 import std::text::TextView;
@@ -86,9 +81,9 @@ impl<R> Action<R> {
     // The text is asked for only by the form that reads it.
     fn run(self: Self, matches: Matches, found: Match) -> Emit<R> {
         match self {
-            Constant(value) => Emit::Value { value },
+            Constant(value) => Emit::Value(value),
             Skip => Emit::Skipped,
-            InvokeOnView(make) => Emit::Value { make(Lexeme { input: matches.input(), found }.view()) },
+            InvokeOnView(make) => Emit::Value(make(Lexeme { input: matches.input(), found }.view())),
             InvokeOnLexeme(decide) => decide(Lexeme { input: matches.input(), found })
         }
     }
@@ -159,8 +154,8 @@ impl<R> Lexer<R> {
     /// up when it has found more than `limit` of them.
     pub fn build(rules: List<Rule<R>>, limit: u64) -> Result<Lexer<R>, TooManyStates> {
         match Automaton::build(regexes(rules), limit) {
-            Ok(automaton) => Result::Ok { Lexer { automaton, actions: actions(rules) } },
-            Err(error) => Result::Err { error }
+            Ok(automaton) => Result::Ok(Lexer { automaton, actions: actions(rules) }),
+            Err(error) => Result::Err(error)
         }
     }
 
@@ -207,7 +202,7 @@ impl<R> Tokens<R> {
                 // The rule of a match is one of the lexer's, each of which
                 // has an action.
                 Matched(found) => match array::get(actions, found.rule as i64).run(rest, found) {
-                    Value(value) => (rest, Lexed::Token { value, found }, false),
+                    Value(value) => (rest, Lexed::Token(value, found), false),
                     Skipped => (rest, lexed, true)
                 },
                 Nothing if rest.at() < rest.input().len() => (rest, Lexed::Stuck, false),

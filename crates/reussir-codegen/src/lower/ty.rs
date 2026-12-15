@@ -273,9 +273,8 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
             }
             // The arc coloring: the same shared payload behind a box whose
             // refcount is adjusted with atomic operations. Of the shared rc
-            // boxes an `Arc` may color, shared records and device arrays lower
-            // here; a host array or closure inner is a valid arc type
-            // reported as unimplemented.
+            // boxes an `Arc` may color, shared records, arrays and closures
+            // lower here.
             // Any other inner is kept out by elaboration and mono's
             // instantiation check — rejecting it here is the backstop for
             // directly lowered textual MIR.
@@ -291,11 +290,10 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
                     ))
                 } else if matches!(inner.kind(), TyKind::DevArray { .. }) {
                     Ok(self.rc_type_in(self.devarray_inner_of(inner)?, true))
-                } else if matches!(inner.kind(), TyKind::Array { .. } | TyKind::Closure { .. }) {
-                    err(
-                        "arc'd arrays and closures do not lower yet: only a `[shared]` \
-                         record inner is implemented",
-                    )
+                } else if matches!(inner.kind(), TyKind::Array { .. }) {
+                    Ok(self.rc_type_in(self.array_inner_of(inner)?, true))
+                } else if let TyKind::Closure { params, ret } = *inner.kind() {
+                    self.closure_type_in(params, ret, true)
                 } else {
                     err(
                         "`Arc` requires a shared rc box inner (a `[shared]` record, an \
@@ -369,7 +367,7 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
                     if let Some(record) = self.record_of(ty) {
                         match record.layout {
                             mir::RecordLayout::Opaque { drop_hook, .. } => hooks.push(drop_hook),
-                            mir::RecordLayout::Compound(fields) => {
+                            mir::RecordLayout::Compound(_, fields) => {
                                 pending.extend(fields.iter().map(|field| field.ty));
                             }
                             mir::RecordLayout::Variant(variants) => {
@@ -432,7 +430,7 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
                     .ok_or_else(|| LoweringError("variant index out of range".into()))?;
                 self.variant_payload_type(v)
             }
-            mir::RecordLayout::Compound(_) => err("variant payload requested for a struct record"),
+            mir::RecordLayout::Compound(..) => err("variant payload requested for a struct record"),
             mir::RecordLayout::Opaque { .. } => {
                 err("variant payload requested for an opaque `#[ffi]` record")
             }
@@ -484,7 +482,7 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
     /// to the still-incomplete handle instead of recursing forever.
     fn record_inner_type(&self, rec: &mir::RecordInstance<'tcx>) -> Result<Type<'c>> {
         let kind = match rec.layout {
-            mir::RecordLayout::Compound(_) => ReussirRecordKind::Compound,
+            mir::RecordLayout::Compound(..) => ReussirRecordKind::Compound,
             mir::RecordLayout::Variant(_) => ReussirRecordKind::Variant,
             // The payload of an opaque `#[ffi]` box is the foreign object
             // itself — there is no identified record layout to build.
@@ -518,7 +516,7 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
             mir::RecordLayout::Opaque { .. } => {
                 return err("an opaque `#[ffi]` record has no layout to complete");
             }
-            mir::RecordLayout::Compound(members) => {
+            mir::RecordLayout::Compound(_, members) => {
                 let mut tys = Vec::with_capacity(members.len());
                 let mut is_field = Vec::with_capacity(members.len());
                 for m in members {
@@ -609,7 +607,18 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
     /// the remaining parameters once captures have been applied). A unit return is
     /// a closure with no output type.
     pub(super) fn closure_type(&self, inputs: &[Ty<'tcx>], ret: Ty<'tcx>) -> Result<Type<'c>> {
-        Ok(self.rc_type(self.closure_inner(inputs, ret)?))
+        self.closure_type_in(inputs, ret, false)
+    }
+
+    /// [`closure_type`](Self::closure_type) at an explicit atomic context:
+    /// each residual of an `Arc` closure keeps the atomic box.
+    pub(super) fn closure_type_in(
+        &self,
+        inputs: &[Ty<'tcx>],
+        ret: Ty<'tcx>,
+        atomic: bool,
+    ) -> Result<Type<'c>> {
+        Ok(self.rc_type_in(self.closure_inner(inputs, ret)?, atomic))
     }
 
     /// `!reussir.closure<(inputs) -> ret>` — the *bare* closure type, without the
@@ -688,7 +697,7 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
     /// Full type lowering: an rc element's slot is its `!reussir.rc<…>`
     /// pointer, a scalar's the scalar itself.
     pub(super) fn array_inner_of(&self, ty: Ty<'tcx>) -> Result<Type<'c>> {
-        let TyKind::Array { elem, dims } = *ty.kind() else {
+        let Some((elem, dims, _)) = ty.array() else {
             return err("array payload requested for a non-array type");
         };
         let elem = self.mlir_ty(elem)?;
@@ -797,11 +806,18 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
     /// `!reussir.ref<inner>` with unspecified capability — the form a spilled
     /// stack reference takes, used to acquire/drop an inline value in place.
     pub(super) fn unspecified_ref_type(&self, inner: Type<'c>) -> Type<'c> {
-        r#ref(
-            inner,
-            ReussirCapability::Unspecified,
-            ReussirAtomicKind::Normal,
-        )
+        self.unspecified_ref_type_in(inner, false)
+    }
+
+    /// [`unspecified_ref_type`](Self::unspecified_ref_type) at an explicit
+    /// atomic context: a borrow takes the atomic kind of its box.
+    pub(super) fn unspecified_ref_type_in(&self, inner: Type<'c>, atomic: bool) -> Type<'c> {
+        let kind = if atomic {
+            ReussirAtomicKind::Atomic
+        } else {
+            ReussirAtomicKind::Normal
+        };
+        r#ref(inner, ReussirCapability::Unspecified, kind)
     }
 }
 

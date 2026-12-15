@@ -25,7 +25,7 @@ pub enum List { Nil, Cons(i64, List) }
 fn inc_all(xs: List) -> List {
     match xs {
         List::Nil => List::Nil,
-        List::Cons(x, t) => List::Cons{x + 1, inc_all(t)}
+        List::Cons(x, t) => List::Cons(x + 1, inc_all(t))
     }
 }
 
@@ -37,7 +37,7 @@ fn head(xs: List) -> i64 {
 }
 
 fn build(n: i64, acc: List) -> List {
-    if n == 0 { acc } else { build(n - 1, List::Cons{n, acc}) }
+    if n == 0 { acc } else { build(n - 1, List::Cons(n, acc)) }
 }
 
 fn unique_loop(k: i64, xs: List) -> i64 {
@@ -55,7 +55,7 @@ pub fn run_shared(n: i64, k: i64) -> i64 { shared_loop(k, build(n, List::Nil), 0
 pub enum Expr { Leaf(i64), Node(Expr, Expr) }
 
 fn mk(d: i64) -> Expr {
-    if d == 0 { Expr::Leaf{1} } else { let s = mk(d - 1); Expr::Node{s, s} }
+    if d == 0 { Expr::Leaf(1) } else { let s = mk(d - 1); Expr::Node(s, s) }
 }
 
 fn count(e: Expr) -> i64 {

@@ -2,6 +2,7 @@
 
 use reussir_syntax::kind::TokenKey;
 
+use super::constructor::{CtorArgs, CtorUse};
 use crate::semi::infer::Instantiation;
 use crate::semi::lang::{IntrinsicItem, OperatorMethod, OperatorTrait};
 use crate::semi::resolve::DefKind;
@@ -10,7 +11,7 @@ use crate::semi::traits::{
 };
 use crate::semi::ty::CellKind;
 use crate::semi::ty::{DefId, Flexivity, GenericId, IntTy, Ty, TyKind, bigint_cast_rejection};
-use crate::surface::{self, BinOp, Const, Span, UnaryOp};
+use crate::surface::{self, BinOp, Const, CtorForm, Span, UnaryOp};
 
 use super::ctxt::{Elaborator, FuncProto, RecordFields};
 use super::fulfill::{collect_holes, ty_has_hole};
@@ -23,6 +24,15 @@ use super::hir::{ArithOp, ClosureExpr, CmpOp, Expr, ExprKind, Function, VarId};
 enum FieldErr {
     Missing,
     Private { field: String, record: String },
+}
+
+/// A call can name a constructor even when the path ends in a lowercase name.
+#[derive(Clone, Copy)]
+pub(super) enum Constructor {
+    Struct(DefId),
+    Variant(DefId, TokenKey),
+    Nullable,
+    Arc(Option<TokenKey>),
 }
 
 impl<'a, 'tcx> Elaborator<'a, 'tcx> {
@@ -277,9 +287,20 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             ));
         }
         if arc_is_expected {
+            let hint = match inner.kind() {
+                TyKind::Array { .. } => {
+                    format!(
+                        "construct it with `array::splat<Arc<{shown}>>` or \
+                         `array::tabulate<Arc<{shown}>>`"
+                    )
+                }
+                TyKind::Closure { .. } => {
+                    format!("write a closure literal where `Arc<{shown}>` is expected")
+                }
+                _ => format!("construct it as `Arc<{shown}>::…` from the start"),
+            };
             message.push_str(&format!(
-                "\nnote: a plain value is never re-colored; construct it as \
-                 `Arc<{shown}>::…` from the start",
+                "\nnote: a plain value is never re-colored; {hint}"
             ));
         } else {
             message.push_str("\nnote: a value read out of an arc'd box keeps its `Arc` coloring");
@@ -332,10 +353,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return self.poison(Some(e.span()));
         }
         if let surface::ExprKind::Lambda(lam) = e.kind()
-            && let TyKind::Closure { params, ret } = *self.infer.shallow_resolve(expected).kind()
+            && let Some((params, ret, atomic)) = self.peel_arc_closure(expected)
             && params.len() == lam.args.len()
         {
-            let h = self.lambda(&lam, Some((params, ret)), Some(e.span()));
+            let h = self.lambda(&lam, Some((params, ret)), atomic, Some(e.span()));
             self.expect(h.ty, expected, h.span);
             return h;
         }
@@ -369,6 +390,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     expected,
                     Some(e.span()),
                 )
+            }
+            surface::ExprKind::Match(scrut, arms) => {
+                self.infer_match(&scrut, &arms, Some(e.span()), Some(expected))
             }
             surface::ExprKind::While(bindings, condition, body) => self.infer_while_expected(
                 &bindings,
@@ -466,7 +490,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             surface::ExprKind::RegionalExpr(body) => self.infer_region(body, span),
             surface::ExprKind::AsyncExpr(body) => self.infer_async(body, span),
             surface::ExprKind::Lambda(lam) => self.infer_lambda(lam, span),
-            surface::ExprKind::Match(scrut, arms) => self.infer_match(scrut, arms, span),
+            surface::ExprKind::Match(scrut, arms) => self.infer_match(scrut, arms, span, None),
         }
     }
 
@@ -571,12 +595,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 }
                 return self.lift_function(def, &proto, &inst, span);
             }
-            // A bare name bound by an import to a *qualified* path (e.g.
-            // `import List::Nil;`) is a nullary-constructor reference.
-            if let Some(expanded) = self.expand_path(path)
-                && !expanded.segments.is_empty()
-            {
-                return self.infer_ctor(&expanded, &[], &[], span);
+            let expanded = self.expand_path(path);
+            let path = expanded.as_ref().unwrap_or(path);
+            if let Some(ctor) = self.lookup_ctor(path) {
+                return self.infer_resolved_ctor(ctor, path, &[], CtorArgs::Unit, span);
             }
             let hint = self.variable_suggestion(path.basename);
             self.error(
@@ -590,7 +612,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         if let Some(done) = self.try_type_assoc_const(path, span) {
             return done;
         }
-        self.infer_ctor(path, &[], &[], span)
+        self.infer_ctor(path, &[], CtorArgs::Unit, span)
     }
 
     /// The `Type::NAME` / `G::NAME` spellings of an associated const: the
@@ -995,99 +1017,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             span,
         );
         let mut out = vec![bind];
-        let mut names = rustc_hash::FxHashSet::default();
-        self.bind_tuple_pattern(
-            &pattern.kind(),
-            root,
-            ty,
-            ty,
-            &mut vec![],
-            &mut names,
-            &mut out,
-            Some(pattern.span()),
-        );
+        self.bind_let_pattern(pattern, root, ty, &mut out);
         self.mk_expr(ExprKind::Seq(out), unit, span)
-    }
-
-    fn bind_tuple_pattern(
-        &mut self,
-        pattern: &surface::PatternKind,
-        root: VarId,
-        root_ty: Ty<'tcx>,
-        ty: Ty<'tcx>,
-        path: &mut Vec<u32>,
-        names: &mut rustc_hash::FxHashSet<reussir_syntax::kind::TokenKey>,
-        out: &mut Vec<Expr<'tcx>>,
-        span: Option<Span>,
-    ) {
-        match pattern {
-            surface::PatternKind::Wildcard => {}
-            surface::PatternKind::Bind(name) => {
-                if !names.insert(*name) {
-                    self.error(
-                        span,
-                        format!(
-                            "duplicate binding `{}` in destructuring pattern",
-                            self.sym(*name)
-                        ),
-                    );
-                    return;
-                }
-                let base = self.mk_expr(ExprKind::Var(root), root_ty, span);
-                let value = if path.is_empty() {
-                    base
-                } else {
-                    self.mk_expr(ExprKind::Proj(Box::new(base), path.clone()), ty, span)
-                };
-                let var = self.vars.fresh(*name, ty, span);
-                out.push(self.mk_expr(
-                    ExprKind::Let {
-                        var,
-                        name: *name,
-                        span,
-                        value: Box::new(value),
-                    },
-                    self.tcx.mk_unit(),
-                    span,
-                ));
-            }
-            surface::PatternKind::Tuple(patterns) => {
-                let ty = self.infer.shallow_resolve(ty);
-                let ty = if matches!(ty.kind(), TyKind::Hole(_)) {
-                    let fields: Vec<_> =
-                        patterns.iter().map(|_| self.infer.new_hole_ty()).collect();
-                    let tuple = self.tcx.mk_tuple(&fields);
-                    self.expect(ty, tuple, span);
-                    tuple
-                } else {
-                    ty
-                };
-                let fields = match ty.kind() {
-                    TyKind::Unit if patterns.is_empty() => return,
-                    TyKind::Tuple(fields) if fields.len() == patterns.len() => *fields,
-                    _ => {
-                        self.error(
-                            span,
-                            format!(
-                                "tuple pattern with {} fields does not match `{}`",
-                                patterns.len(),
-                                self.ty_display(ty)
-                            ),
-                        );
-                        return;
-                    }
-                };
-                for (i, (pattern, &field)) in patterns.iter().zip(fields).enumerate() {
-                    path.push(i as u32);
-                    self.bind_tuple_pattern(pattern, root, root_ty, field, path, names, out, span);
-                    path.pop();
-                }
-            }
-            _ => self.error(
-                span,
-                "let destructuring requires an irrefutable tuple, binding, or wildcard pattern",
-            ),
-        }
     }
 
     /// Binary operators synthesize:
@@ -1593,16 +1524,31 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             }
             None => fc,
         };
-        // The built-in `core` package: `core::intrinsic::<family>::<fn>` calls
-        // are intrinsics, and nothing else lives under `core` (the package name
-        // is reserved, so this can never shadow user code).
-        if let Some(done) = self.infer_intrinsic(fc, span, expected) {
+        // A local or a declared function takes precedence over a constructor.
+        // Check constructors before intrinsic dispatch for paths into `core`.
+        let function = self.resolve_function_ref(&fc.name);
+        if function.is_none()
+            && let Some(ctor) = self.lookup_ctor(&fc.name)
+        {
+            return self.infer_resolved_ctor(
+                ctor,
+                &fc.name,
+                &fc.ty_args,
+                CtorArgs::Tuple(&fc.args),
+                span,
+            );
+        }
+        if let Some(done) = self.infer_intrinsic(fc, function, span, expected) {
             return done;
         }
-        let Some(def) = self.resolve_function_ref(&fc.name) else {
+        let Some(def) = function else {
             // A hit on a *private* item of a loaded extern package reports
             // access, not absence.
-            if let Some(msg) = self.extern_private_msg(&fc.name, DefKind::Function) {
+            if let Some(msg) = self
+                .extern_private_msg(&fc.name, DefKind::Function)
+                .or_else(|| self.extern_private_msg(&fc.name, DefKind::Record))
+                .or_else(|| self.extern_private_ctor_msg(&fc.name))
+            {
                 self.error(span, msg);
                 return self.poison(span);
             }
@@ -3104,13 +3050,13 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             self.error(span, "indirect closure calls are not allowed in a kernel");
             return self.poison(span);
         }
-        let (params, ret) = match callee.ty.kind() {
-            TyKind::Closure { params, ret } => (params.to_vec(), *ret),
-            _ => {
-                self.error(span, "called value is not a closure");
-                return self.poison(span);
-            }
+        // An `Arc` closure applies like a plain one. Its type made each
+        // parameter `Sync`, so an applied argument needs no check.
+        let Some((params, ret, atomic)) = self.peel_arc_closure(callee.ty) else {
+            self.error(span, "called value is not a closure");
+            return self.poison(span);
         };
+        let params = params.to_vec();
         // A closure may be applied to fewer arguments than it has parameters:
         // that is a *partial* application, which lowers to one `closure.apply`
         // per supplied argument (no `closure.eval`) and yields a residual closure
@@ -3138,7 +3084,12 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let result = if n >= params.len() {
             ret
         } else {
-            self.tcx.mk_closure(&params[n..], ret)
+            let residual = self.tcx.mk_closure(&params[n..], ret);
+            if atomic {
+                self.tcx.mk_arc(residual)
+            } else {
+                residual
+            }
         };
         self.mk_expr(
             ExprKind::ClosureCall {
@@ -3425,16 +3376,49 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// minus the params. Capturing or returning a flex value is a diagnostic (a flex
     /// value cannot escape its region).
     fn infer_lambda(&mut self, lam: &surface::Lambda, span: Option<Span>) -> Expr<'tcx> {
-        self.lambda(lam, None, span)
+        self.lambda(lam, None, false, span)
+    }
+
+    /// The closure a type resolves to, plain or `Arc`-colored, with the head
+    /// and one `Arc` level shallow-resolved.
+    fn peel_arc_closure(&mut self, ty: Ty<'tcx>) -> Option<(&'tcx [Ty<'tcx>], Ty<'tcx>, bool)> {
+        let (inner, atomic) = self.peel_arc_with_flag(ty);
+        match *inner.kind() {
+            TyKind::Closure { params, ret } => Some((params, ret, atomic)),
+            _ => None,
+        }
+    }
+
+    /// Check that each captured value of an `Arc` closure is `Sync`.
+    /// Runs during zonking so resolved holes and normalized associated types
+    /// are visible here; generic captures defer to monomorphization
+    /// (*agentic-note*: design-thread-safety-s3-2).
+    fn check_arc_closure_captures(&mut self, captures: &[(VarId, Ty<'tcx>)], span: Option<Span>) {
+        use crate::semi::traits::sync::{SyncVerdict, sync_verdict};
+        use crate::semi::ty_eval::ElabSyncEnv;
+        for &(var, ty) in captures {
+            if let SyncVerdict::NotSync(witness) = sync_verdict(&ElabSyncEnv { el: self }, ty) {
+                let name = self.sym(self.vars.def(var).name);
+                self.error(
+                    span,
+                    format!(
+                        "an `Arc` closure cannot capture `{name}`: {}",
+                        witness.describe()
+                    ),
+                );
+            }
+        }
     }
 
     /// The shared lambda rule: synthesis when `expected` is `None`, checking
     /// against an expected `(params) -> ret` otherwise (unannotated
     /// parameters take the expected types; annotations must agree with them).
+    /// `atomic` gives the closure the `Arc` coloring of its expected type.
     fn lambda(
         &mut self,
         lam: &surface::Lambda,
         expected: Option<(&'tcx [Ty<'tcx>], Ty<'tcx>)>,
+        atomic: bool,
         span: Option<Span>,
     ) -> Expr<'tcx> {
         let mark = self.vars.mark();
@@ -3523,7 +3507,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
 
         let param_tys: Vec<Ty<'tcx>> = params.iter().map(|(_, t)| *t).collect();
-        let ty = self.tcx.mk_closure(&param_tys, body.ty);
+        let mut ty = self.tcx.mk_closure(&param_tys, body.ty);
+        if atomic {
+            ty = self.tcx.mk_arc(ty);
+        }
         self.mk_expr(
             ExprKind::Closure(ClosureExpr {
                 captures,
@@ -3626,12 +3613,16 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// Reads see through the arc coloring: `Arc<X>` projects and matches as
     /// `X` — only the rc discipline differs. Returns the shallow-resolved
     /// type, unwrapped once if it is an arc.
-    pub(super) fn peel_arc(&mut self, ty: Ty<'tcx>) -> Ty<'tcx> {
+    pub(super) fn peel_arc_with_flag(&mut self, ty: Ty<'tcx>) -> (Ty<'tcx>, bool) {
         let ty = self.infer.shallow_resolve(ty);
-        match ty.kind() {
-            TyKind::Arc(inner) => self.infer.shallow_resolve(*inner),
-            _ => ty,
+        match *ty.kind() {
+            TyKind::Arc(inner) => (self.infer.shallow_resolve(inner), true),
+            _ => (ty, false),
         }
+    }
+
+    pub(super) fn peel_arc(&mut self, ty: Ty<'tcx>) -> Ty<'tcx> {
+        self.peel_arc_with_flag(ty).0
     }
 
     fn infer_access(
@@ -3722,7 +3713,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// defining module and its descendant modules. An extern record's path is
     /// headed by its package name, which is never a prefix of a consumer
     /// module, so cross-package privacy falls out of the same prefix test.
-    fn may_access_private_fields(&self, record_def: DefId) -> bool {
+    pub(super) fn may_access_private_fields(&self, record_def: DefId) -> bool {
         let path = &self.defs.path(record_def).0;
         let def_module = &path[..path.len() - 1];
         self.defs.module().starts_with(def_module)
@@ -3782,7 +3773,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
 
     /// A constructor-call expression; see [`Self::infer_ctor`] for the dispatch rules.
     fn infer_ctor_call(&mut self, cc: &surface::CtorCall, span: Option<Span>) -> Expr<'tcx> {
-        self.infer_ctor(&cc.name, &cc.ty_args, &cc.args, span)
+        self.infer_ctor(&cc.name, &cc.ty_args, cc.into(), span)
     }
 
     /// The built-in `core` package's intrinsics, spelled
@@ -3792,6 +3783,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     fn infer_intrinsic(
         &mut self,
         fc: &surface::FuncCall,
+        function: Option<DefId>,
         span: Option<Span>,
         expected: Option<Ty<'tcx>>,
     ) -> Option<Expr<'tcx>> {
@@ -3801,10 +3793,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         // Core also declares ordinary helper bodies (including inherent
         // methods). Only intrinsic anchors and fallback intrinsic paths use
         // this checker; a loaded ordinary definition follows normal calls.
-        if self
-            .resolve_function_ref(&fc.name)
-            .is_some_and(|def| !self.lang.is_intrinsic_def(def))
-        {
+        if function.is_some_and(|def| !self.lang.is_intrinsic_def(def)) {
             return None;
         }
         if self.inside_kernel
@@ -5943,10 +5932,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     return self.poison(span);
                 }
                 let base = self.infer_expr(&fc.args[0]);
-                if !matches!(
-                    self.infer.shallow_resolve(base.ty).kind(),
-                    TyKind::Array { .. }
-                ) {
+                let (inner, atomic) = self.peel_arc_with_flag(base.ty);
+                let TyKind::Array { elem, dims } = *inner.kind() else {
                     let shown = self.infer.resolve(base.ty);
                     self.error(
                         span,
@@ -5957,8 +5944,13 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                         ),
                     );
                     return self.poison(span);
-                }
-                self.infer_array_op(base, &name, &fc.args[1..], span)
+                };
+                let bty = if atomic {
+                    self.tcx.mk_arc(inner)
+                } else {
+                    inner
+                };
+                self.infer_array_op(base, bty, elem, dims, &name, &fc.args[1..], span)
             }
             None => {
                 self.error(
@@ -5991,7 +5983,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return self.poison(span);
         };
         let arr = self.eval_type(targ);
-        let TyKind::Array { elem, dims } = *arr.kind() else {
+        let Some((elem, dims, _)) = arr.array() else {
             if !matches!(arr.kind(), TyKind::Bottom) {
                 self.error(
                     Some(targ.span()),
@@ -6071,18 +6063,18 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// `i64` (checked against the extents at runtime); `get` borrows and
     /// yields the element, `set` consumes the array and yields the updated
     /// one, `fold` borrows and reduces row-major.
+    #[allow(clippy::too_many_arguments)]
     fn infer_array_op(
         &mut self,
         base: Expr<'tcx>,
+        bty: Ty<'tcx>,
+        elem: Ty<'tcx>,
+        dims: &'tcx [u64],
         method: &str,
         args: &[surface::Expr],
         span: Option<Span>,
     ) -> Expr<'tcx> {
         use crate::intrinsic::ArrayFn;
-        let bty = self.infer.shallow_resolve(base.ty);
-        let TyKind::Array { elem, dims } = *bty.kind() else {
-            unreachable!("routed here only for array bases");
-        };
         // `fold` runs the payload through a borrowed view with no
         // per-element ownership hooks, so rc elements stay out of it (the
         // supported traffic is `splat`/`get`/`set`). A deferred (generic)
@@ -6339,15 +6331,62 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
     }
 
-    /// Dispatch a constructor path: `Nullable::…` → [`Self::infer_nullable`]; a
-    /// qualified path whose qualifier resolves to an enum (`Enum::Variant`,
-    /// `m::Enum::Variant`) → [`Self::infer_variant`]; otherwise a struct —
-    /// bare (`Foo`) or module-qualified (`m::Foo`) — → [`Self::infer_struct_def`].
+    /// Look up an expanded call path without reporting errors. An associated
+    /// function can have the same qualifier as an enum variant.
+    pub(super) fn lookup_ctor(&self, path: &surface::Path) -> Option<Constructor> {
+        let qualifier = path.segments.last().map(|&k| self.sym(k));
+        if qualifier == Some("Nullable") && self.ctor_qualifier_prelude_applies(path, "nullable") {
+            return Some(Constructor::Nullable);
+        }
+        if self.sym(path.basename) == "Arc"
+            && (path.segments.is_empty() && self.defs.resolve_record(path.basename).is_none()
+                || self.is_core_intrinsic_prefix(&path.segments, "arc"))
+        {
+            return Some(Constructor::Arc(None));
+        }
+        if qualifier == Some("Arc") && self.ctor_qualifier_prelude_applies(path, "arc") {
+            return Some(Constructor::Arc(Some(path.basename)));
+        }
+        let alias = self
+            .ctor_alias(path)
+            .and_then(|t| self.ctor_enum(t))
+            .map(|(def, _)| def);
+        if path.segments.is_empty() {
+            return alias
+                .or_else(|| self.resolve_record_ref(path))
+                .map(Constructor::Struct);
+        }
+        if let Some(def) = alias.or_else(|| self.resolve_ctor_qualifier(path))
+            && let Some(RecordFields::Variants(vs)) = &self.records[&def].fields
+            && vs.iter().any(|v| v.name == path.basename)
+        {
+            return Some(Constructor::Variant(def, path.basename));
+        }
+        self.resolve_record_ref(path).map(Constructor::Struct)
+    }
+
     fn infer_ctor(
         &mut self,
         path: &surface::Path,
         ty_args: &[Option<surface::Type>],
-        args: &[(Option<TokenKey>, surface::Expr)],
+        args: CtorArgs<'_>,
+        span: Option<Span>,
+    ) -> Expr<'tcx> {
+        let expanded = self.expand_path(path);
+        let path = expanded.as_ref().unwrap_or(path);
+        let Some(ctor) = self.lookup_ctor(path) else {
+            self.unknown_ctor(path, span);
+            return self.poison(span);
+        };
+        self.infer_resolved_ctor(ctor, path, ty_args, args, span)
+    }
+
+    fn infer_resolved_ctor(
+        &mut self,
+        ctor: Constructor,
+        path: &surface::Path,
+        ty_args: &[Option<surface::Type>],
+        args: CtorArgs<'_>,
         span: Option<Span>,
     ) -> Expr<'tcx> {
         if self.inside_kernel {
@@ -6357,104 +6396,79 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             );
             return self.poison(span);
         }
-
-        // Expand `import` bindings before the builtin-spelling checks so an
-        // imported `Nullable`/`Arc`/enum qualifier dispatches the same as
-        // its full spelling.
-        let expanded = self.expand_path(path);
-        let path = expanded.as_ref().unwrap_or(path);
-        let qualifier = path.segments.last().copied();
-        // The built-in nullable constructors, canonically
-        // `core::intrinsic::nullable::Nullable::…` and prelude-imported as bare
-        // `Nullable::…`; a user record named `Nullable` shadows the bare form.
-        if qualifier.map(|k| self.sym(k)) == Some("Nullable")
-            && self.ctor_qualifier_prelude_applies(path, "nullable")
-        {
-            return self.infer_nullable(self.sym(path.basename), args, span);
+        let alias = self.ctor_alias(path);
+        if alias.is_some() && !ty_args.is_empty() {
+            self.error(span, "`Self` takes no type arguments");
+            return self.poison(span);
         }
-        // The built-in arc-coloring constructors, canonically
-        // `core::intrinsic::arc::Arc` and prelude-imported as bare `Arc`:
-        // `Arc<Inner>{…}` builds the `[shared]` struct `Inner` behind an
-        // atomically counted box, `Arc<Enum<…>>::Variant{…}` the enum flavor.
-        // `Arc<X>` is a specially colored version of `X`, so the constructor
-        // is the inner record's own, at the arc'd type. A user record named
-        // `Arc` shadows the bare form like any other prelude name.
-        if self.sym(path.basename) == "Arc"
-            && (path.segments.is_empty() && self.defs.resolve_record(path.basename).is_none()
-                || self.is_core_intrinsic_prefix(&path.segments, "arc"))
-        {
-            return self.infer_arc_ctor(ty_args, None, args, span);
-        }
-        if qualifier.map(|k| self.sym(k)) == Some("Arc")
-            && self.ctor_qualifier_prelude_applies(path, "arc")
-        {
-            return self.infer_arc_ctor(ty_args, Some(path.basename), args, span);
-        }
-        match self.resolve_ctor_path(path, span) {
-            Some((def, Some(variant))) => {
-                let enum_key = qualifier.expect("a variant path is qualified");
-                self.infer_variant(def, enum_key, variant, ty_args, args, false, span)
+        let value = match ctor {
+            Constructor::Nullable => self.infer_nullable(path.basename, ty_args, args, span),
+            Constructor::Arc(variant) => self.infer_arc_ctor(ty_args, variant, args, span),
+            Constructor::Variant(def, variant) => {
+                let name = *path.segments.last().expect("a variant path is qualified");
+                self.record_use(name);
+                self.infer_variant(def, name, variant, ty_args, args, false, span)
             }
-            Some((def, None)) => {
+            Constructor::Struct(def) => {
+                self.record_use(path.basename);
                 self.infer_struct_def(def, path.basename, ty_args, args, false, span)
             }
-            None => self.poison(span),
+        };
+        if let Some(alias) = alias {
+            self.expect(value.ty, alias, span);
+        }
+        value
+    }
+
+    pub(super) fn unknown_ctor(&mut self, path: &surface::Path, span: Option<Span>) {
+        if let Some(msg) = self
+            .extern_private_ctor_msg(path)
+            .or_else(|| self.extern_private_msg(path, DefKind::Record))
+        {
+            self.error(span, msg);
+        } else if let Some(&name) = path.segments.last() {
+            if let Some(def) = self.resolve_ctor_qualifier(path)
+                && matches!(self.records[&def].fields, Some(RecordFields::Variants(_)))
+            {
+                self.variant_index(def, name, path.basename, span);
+                return;
+            }
+            let hint = self.record_suggestion(name);
+            let shown = self.path_display(path);
+            self.error(span, format!("unknown constructor `{shown}`{hint}"));
+        } else {
+            let hint = self.record_suggestion(path.basename);
+            self.error(
+                span,
+                format!("unknown type `{}`{hint}", self.sym(path.basename)),
+            );
         }
     }
 
-    /// Resolve a constructor path, imports already expanded, to the record
-    /// it builds and, for `Enum::Variant` (also `m::Enum::Variant`), the
-    /// variant's name: a qualifier resolving to an enum wins, and one that
-    /// is a module path instead falls through to a module-qualified struct
-    /// (`m::Foo{…}`); a bare path names a struct. An unknown path is
-    /// reported and yields `None`.
+    /// Only an ordinary struct or enum variant can build a constant record.
     pub(super) fn resolve_ctor_path(
         &mut self,
         path: &surface::Path,
         span: Option<Span>,
     ) -> Option<(DefId, Option<TokenKey>)> {
-        let Some(&enum_key) = path.segments.last() else {
-            let resolved = self.defs.resolve_record(path.basename).or_else(|| {
-                self.prelude_lookup(path.basename, crate::semi::lang::LangItemKind::Record)
-            });
-            let Some(def) = resolved else {
-                let hint = self.record_suggestion(path.basename);
-                self.error(
-                    span,
-                    format!("unknown type `{}`{hint}", self.sym(path.basename)),
-                );
-                return None;
-            };
-            self.record_use(path.basename);
-            return Some((def, None));
-        };
-        if let Some(def) = self.resolve_ctor_qualifier(path)
-            && matches!(self.records[&def].fields, Some(RecordFields::Variants(_)))
-        {
-            self.record_use(enum_key);
-            return Some((def, Some(path.basename)));
-        }
-        let Some(def) = self.resolve_record_ref(path) else {
-            // Either the qualifier (`dep::Enum::Variant`) or the record
-            // itself (`dep::Struct{…}`) may be the private extern hit.
-            if let Some(msg) = self
-                .extern_private_ctor_msg(path)
-                .or_else(|| self.extern_private_msg(path, DefKind::Record))
-            {
-                self.error(span, msg);
-                return None;
+        match self.lookup_ctor(path) {
+            Some(Constructor::Struct(def)) => {
+                self.record_use(path.basename);
+                Some((def, None))
             }
-            let hint = self.record_suggestion(enum_key);
-            let shown = self.path_display(path);
-            self.error(span, format!("unknown constructor `{shown}`{hint}"));
-            return None;
-        };
-        self.record_use(path.basename);
-        Some((def, None))
+            Some(Constructor::Variant(def, variant)) => {
+                self.record_use(*path.segments.last().expect("a variant path is qualified"));
+                Some((def, Some(variant)))
+            }
+            _ => {
+                self.unknown_ctor(path, span);
+                None
+            }
+        }
     }
 
     /// (ARC) `Γ ⊢ Arc<Inner>{args} ⇒ (CompoundCall{…} : Arc<R>)` and
-    /// `Γ ⊢ Arc<Enum<…>>::Variant{args} ⇒ (VariantCall{…} : Arc<R>)`: the inner
+    /// `Γ ⊢ Arc<Enum<…>>::Variant(args) ⇒ (VariantCall{…} : Arc<R>)`: the inner
     /// type names the `[shared]` record being built; the payload is checked
     /// exactly like the plain constructor and only the node's type is wrapped.
     /// The box is atomically counted from birth — an arc is never re-colored
@@ -6463,7 +6477,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         &mut self,
         ty_args: &[Option<surface::Type>],
         variant: Option<TokenKey>,
-        args: &[(Option<TokenKey>, surface::Expr)],
+        args: CtorArgs<'_>,
         span: Option<Span>,
     ) -> Expr<'tcx> {
         let [Some(inner)] = ty_args else {
@@ -6506,20 +6520,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
         self.record_use(ipath.basename);
         let iargs: Vec<Option<surface::Type>> = iargs.iter().cloned().map(Some).collect();
-        let mut e = match variant {
+        match variant {
             None => self.infer_struct_def(def, ipath.basename, &iargs, args, true, span),
             Some(v) => self.infer_variant(def, ipath.basename, v, &iargs, args, true, span),
-        };
-        // Wrap only a successfully built constructor; an error path stays the
-        // poison it already is.
-        if matches!(e.ty.kind(), TyKind::Record { .. } | TyKind::BigInt(_)) {
-            // The coloring site: the arc's contents must be `Sync`. (Ctors
-            // run during body checking, after record fields populate; a
-            // generic-blocked verdict defers to the mono backstop.)
-            self.report_arc_wf(e.ty, span);
-            e.ty = self.tcx.mk_arc(e.ty);
         }
-        e
     }
 
     /// (NULL) the built-in nullable constructors: `Nullable::NonNull(e)` with `e ⇒ T`
@@ -6527,32 +6531,53 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// `NullableCall(None) : Nullable α` for a fresh hole `α`.
     fn infer_nullable(
         &mut self,
-        variant: &str,
-        args: &[(Option<TokenKey>, surface::Expr)],
+        variant: TokenKey,
+        ty_args: &[Option<surface::Type>],
+        args: CtorArgs<'_>,
         span: Option<Span>,
     ) -> Expr<'tcx> {
-        match variant {
-            "NonNull" => {
-                let inner = match args {
-                    [(_, e)] => self.infer_expr(e),
-                    _ => {
-                        self.error(span, "`Nullable::NonNull` takes one argument");
-                        return self.poison(span);
-                    }
-                };
-                let ty = self.tcx.mk_nullable(inner.ty);
-                self.mk_expr(ExprKind::NullableCall(Some(Box::new(inner))), ty, span)
-            }
-            "Null" => {
-                let hole = self.infer.new_hole_ty();
-                let ty = self.tcx.mk_nullable(hole);
-                self.mk_expr(ExprKind::NullableCall(None), ty, span)
-            }
+        let (form, fields): (_, &[_]) = match self.sym(variant) {
+            "NonNull" => (CtorForm::Tuple, &[(None, ())]),
+            "Null" => (CtorForm::Unit, &[]),
             other => {
                 self.error(span, format!("unknown nullable constructor `{other}`"));
-                self.poison(span)
+                return self.poison(span);
             }
+        };
+        let (indices, valid) =
+            self.match_ctor_fields(variant, form, fields, CtorUse::Call(args), span);
+        if !valid {
+            return self.poison(span);
         }
+        self.check_ctor_arity(variant, ty_args.len(), 1, span);
+        let explicit = ty_args
+            .first()
+            .and_then(Option::as_ref)
+            .map(|t| self.eval_type(t));
+        let value = indices.first().copied().flatten().map(|i| {
+            Box::new(match explicit {
+                Some(ty) => self.check_expr(args.expr(i), ty),
+                None => self.infer_expr(args.expr(i)),
+            })
+        });
+        let inner = explicit
+            .or_else(|| value.as_ref().map(|e| e.ty))
+            .unwrap_or_else(|| self.infer.new_hole_ty());
+        let resolved = self.infer.shallow_resolve(inner);
+        if super::ty_eval::is_concretely_non_pointer(resolved) {
+            self.error(
+                span,
+                format!(
+                    "`Nullable` inner type `{}` is not a pointer-like type",
+                    self.ty_display(resolved)
+                ),
+            );
+        }
+        self.mk_expr(
+            ExprKind::NullableCall(value),
+            self.tcx.mk_nullable(inner),
+            span,
+        )
     }
 
     /// (STRUCT) `Γ ⊢ name⟨ty_args⟩{args} ⇒ (CompoundCall{…} : R)` for the struct `def`
@@ -6564,7 +6589,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         def: DefId,
         name: TokenKey,
         ty_args: &[Option<surface::Type>],
-        args: &[(Option<TokenKey>, surface::Expr)],
+        args: CtorArgs<'_>,
         arc: bool,
         span: Option<Span>,
     ) -> Expr<'tcx> {
@@ -6610,29 +6635,25 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         // Checking continues past a private field (no poison — matches the
         // regional check above).
         self.report_private_ctor_fields(def, span);
-        let inst = self.instantiate(&record.generics_as_decls(), ty_args, span);
-        let mut field_tys = self.field_types(&record.fields, &inst);
-        if arc {
-            // The arc'd constructor is the coloring site: its atomic context
-            // flows into the fields (§3.3) — a bare same-group shared field
-            // is expected at its promoted `Arc` type, so the whole spine is
-            // built atomic from birth (the closed colored world).
-            let group = self.arc_recursive_group(def);
-            for (_, ty) in field_tys.iter_mut() {
-                *ty = self.arc_promote_member_ty(&group, *ty);
-            }
-        }
-
-        let checked = self.check_ctor_args(name, args, &field_tys, span);
-        let ty_args = self.inst_args(&record.generics_as_decls(), &inst);
+        self.check_ctor_arity(record.name, ty_args.len(), record.ty_params.len(), span);
+        let inst = self.instantiate(&record.ty_params, ty_args, span);
+        let Some(decl) = &record.fields else {
+            return self.poison(span);
+        };
+        let fields = self.ctor_field_types(&record, None, &inst, Flexivity::Flex, arc);
+        let (checked, prelude) =
+            self.check_ctor_args(name, decl.struct_form(), args, &fields, span);
+        let ty_args = self.inst_args(&record.ty_params, &inst);
         let result = self.record_ty(&record, &inst);
-        self.mk_expr(
+        self.finish_ctor(
             ExprKind::CompoundCall {
                 target: def,
                 ty_args,
                 args: checked,
             },
             result,
+            arc,
+            prelude,
             span,
         )
     }
@@ -6648,7 +6669,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         enum_name: TokenKey,
         variant: TokenKey,
         ty_args: &[Option<surface::Type>],
-        args: &[(Option<TokenKey>, surface::Expr)],
+        args: CtorArgs<'_>,
         arc: bool,
         span: Option<Span>,
     ) -> Expr<'tcx> {
@@ -6666,35 +6687,14 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return self.poison(span);
         };
         self.require_bigint(def, span);
-        let payload = variants[vidx].fields.clone();
-        let inst = self.instantiate(&record.generics_as_decls(), ty_args, span);
-        // Under the arc'd constructor, the atomic context flows into the
-        // payload (§3.3): bare same-group shared fields are expected at their
-        // promoted `Arc` types — the spine is built atomic from birth.
-        let group = if arc {
-            self.arc_recursive_group(def)
-        } else {
-            rustc_hash::FxHashSet::default()
-        };
-        let payload_tys: Vec<Ty<'tcx>> = payload
-            .iter()
-            .map(|t| {
-                let t = self.instantiate_ty(*t, &inst);
-                if arc {
-                    self.arc_promote_member_ty(&group, t)
-                } else {
-                    t
-                }
-            })
-            .collect();
-
-        // Variant payloads are positional.
-        let payload_fields: Vec<(Option<TokenKey>, Ty<'tcx>)> =
-            payload_tys.into_iter().map(|ty| (None, ty)).collect();
-        let checked = self.check_ctor_args(variant, args, &payload_fields, span);
-        let ty_args = self.inst_args(&record.generics_as_decls(), &inst);
+        self.check_ctor_arity(record.name, ty_args.len(), record.ty_params.len(), span);
+        let inst = self.instantiate(&record.ty_params, ty_args, span);
+        let fields = self.ctor_field_types(&record, Some(vidx), &inst, Flexivity::Flex, arc);
+        let (checked, prelude) =
+            self.check_ctor_args(variant, variants[vidx].form.form(), args, &fields, span);
+        let ty_args = self.inst_args(&record.ty_params, &inst);
         let result = self.record_ty(&record, &inst);
-        self.mk_expr(
+        self.finish_ctor(
             ExprKind::VariantCall {
                 target: def,
                 ty_args,
@@ -6702,6 +6702,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 args: checked,
             },
             result,
+            arc,
+            prelude,
             span,
         )
     }
@@ -6767,110 +6769,105 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
     }
 
-    /// Check each constructor argument against the type of the field it
-    /// supplies ([`Self::match_ctor_args`]); a field without one is poison.
+    /// Check fields in source order. The backend takes fields in declaration order.
+    /// Save computations in temporaries when the two orders differ.
     fn check_ctor_args(
         &mut self,
         name: TokenKey,
-        args: &[(Option<TokenKey>, surface::Expr)],
-        field_tys: &[(Option<TokenKey>, Ty<'tcx>)],
+        form: CtorForm,
+        args: CtorArgs<'_>,
+        fields: &[(Option<TokenKey>, Ty<'tcx>)],
         span: Option<Span>,
-    ) -> Vec<Expr<'tcx>> {
-        let names: Vec<Option<TokenKey>> = field_tys.iter().map(|&(name, _)| name).collect();
-        let (by_field, _) = self.match_ctor_args(name, args, &names, span);
-        by_field
-            .iter()
-            .zip(field_tys)
-            .map(|(&arg, &(_, fty))| match arg {
-                Some(i) => self.check_expr(&args[i].1, fty),
-                None => self.poison(span),
-            })
-            .collect()
-    }
-
-    /// Match the arguments of constructor `name` to its `fields` (their
-    /// names in declaration order; `None` for a positional field): the
-    /// argument supplying each field, if any, and whether every field has
-    /// exactly one argument and every argument a field. Named arguments are
-    /// matched by field name (an interned key compare); positional by order.
-    /// Field shorthand auto-forwards: a bare in-scope variable whose name
-    /// matches a field acts as that named argument, so `Point { y, x }` is
-    /// order-independent and composes with explicit named arguments
-    /// (`Point { x, y: 10 }`). An arity mismatch and a missing, unknown, or
-    /// repeated field are reported.
-    pub(super) fn match_ctor_args(
-        &mut self,
-        name: TokenKey,
-        args: &[(Option<TokenKey>, surface::Expr)],
-        fields: &[Option<TokenKey>],
-        span: Option<Span>,
-    ) -> (Vec<Option<usize>>, bool) {
-        let mut exact = args.len() == fields.len();
-        if !exact {
-            self.error(
-                span,
-                format!(
-                    "`{}` expects {} field(s), got {}",
-                    self.sym(name),
-                    fields.len(),
-                    args.len()
-                ),
-            );
-        }
-        let arg_fields: Vec<Option<TokenKey>> = args
-            .iter()
-            .map(|(f, e)| {
-                f.or_else(|| match e.kind() {
-                    surface::ExprKind::Var(path)
-                        if path.segments.is_empty()
-                            && fields.contains(&Some(path.basename))
-                            && self.vars.lookup(path.basename).is_some() =>
-                    {
-                        Some(path.basename)
-                    }
-                    _ => None,
+    ) -> (Vec<Expr<'tcx>>, Vec<Expr<'tcx>>) {
+        let (by_field, _) = self.match_ctor_fields(name, form, fields, CtorUse::Call(args), span);
+        if by_field.iter().flatten().is_sorted() {
+            let checked = by_field
+                .into_iter()
+                .zip(fields)
+                .map(|(arg, &(_, ty))| match arg {
+                    Some(i) => self.check_expr(args.expr(i), ty),
+                    None => self.poison(span),
                 })
-            })
+                .collect();
+            return (checked, Vec::new());
+        }
+        let mut order: Vec<_> = by_field
+            .into_iter()
+            .enumerate()
+            .filter_map(|(field, arg)| Some((arg?, field)))
             .collect();
-        if !arg_fields.iter().any(Option::is_some) {
-            let by_field = (0..fields.len()).map(|i| (i < args.len()).then_some(i));
-            return (by_field.collect(), exact);
+        order.sort_unstable();
+        let mut checked = vec![None; fields.len()];
+        let mut prelude = Vec::new();
+        for (arg, field) in order {
+            let value = self.check_expr(args.expr(arg), fields[field].1);
+            checked[field] = Some(match value.kind {
+                ExprKind::Var(_)
+                | ExprKind::ConstInt(_)
+                | ExprKind::ConstBool(_)
+                | ExprKind::ConstChar(_)
+                | ExprKind::ConstFloat(_)
+                | ExprKind::GlobalStr(_) => value,
+                _ => {
+                    let name = self.tuple_temp_name;
+                    let ty = value.ty;
+                    let var = self.vars.fresh_anonymous(name, ty);
+                    let span = value.span;
+                    prelude.push(self.mk_expr(
+                        ExprKind::Let {
+                            var,
+                            name,
+                            span: None,
+                            value: Box::new(value),
+                        },
+                        self.tcx.mk_unit(),
+                        span,
+                    ));
+                    self.mk_expr(ExprKind::Var(var), ty, span)
+                }
+            });
         }
-        for (i, &field) in arg_fields.iter().enumerate() {
-            let Some(field) = field else { continue };
-            let known = fields.contains(&Some(field));
-            let message = match (known, arg_fields[..i].contains(&Some(field))) {
-                (false, _) => format!("`{}` has no field `{}`", self.sym(name), self.sym(field)),
-                (true, true) => format!("field `{}` is given more than once", self.sym(field)),
-                (true, false) => continue,
-            };
-            self.error(span, message);
-            exact = false;
-        }
-        let mut by_field = Vec::with_capacity(fields.len());
-        for &field in fields {
-            let arg = field.and_then(|f| arg_fields.iter().position(|&af| af == Some(f)));
-            if arg.is_none()
-                && let Some(field) = field
-            {
-                self.error(span, format!("missing field `{}`", self.sym(field)));
-                exact = false;
-            }
-            by_field.push(arg);
-        }
-        (by_field, exact)
+        (
+            checked
+                .into_iter()
+                .map(|e| e.unwrap_or_else(|| self.poison(span)))
+                .collect(),
+            prelude,
+        )
     }
 
-    fn field_types(
+    fn finish_ctor(
         &mut self,
-        fields: &Option<RecordFields<'tcx>>,
+        kind: ExprKind<'tcx>,
+        mut ty: Ty<'tcx>,
+        arc: bool,
+        mut prelude: Vec<Expr<'tcx>>,
+        span: Option<Span>,
+    ) -> Expr<'tcx> {
+        if arc {
+            self.report_arc_wf(ty, span);
+            ty = self.tcx.mk_arc(ty);
+        }
+        let value = self.mk_expr(kind, ty, span);
+        if prelude.is_empty() {
+            return value;
+        }
+        prelude.push(value);
+        self.mk_expr(ExprKind::Seq(prelude), ty, span)
+    }
+
+    /// Constructors and patterns see the same instantiated types. A fresh
+    /// regional record uses flex links. A pattern uses the scrutinee's view.
+    pub(super) fn ctor_field_types(
+        &mut self,
+        record: &super::ctxt::Record<'tcx>,
+        variant: Option<usize>,
         inst: &Instantiation<'tcx>,
+        base_flex: Flexivity,
+        arc: bool,
     ) -> Vec<(Option<TokenKey>, Ty<'tcx>)> {
-        // Construction site: a freshly-built record is born flex, so its
-        // `[field]` link slots are seen at their writable (flex) coloring.
-        let base_flex = Flexivity::Flex;
-        match fields {
-            Some(RecordFields::Named(fs)) => fs
+        let mut fields: Vec<_> = match (&record.fields, variant) {
+            (Some(RecordFields::Named(fs)), None) => fs
                 .iter()
                 .map(|(n, t, is_field, _)| {
                     (
@@ -6879,14 +6876,27 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     )
                 })
                 .collect(),
-            Some(RecordFields::Unnamed(fs)) => fs
+            (Some(RecordFields::Unnamed(fs)), None) => fs
                 .iter()
                 .map(|(t, is_field, _)| {
                     (None, self.field_member_ty(*t, *is_field, base_flex, inst))
                 })
                 .collect(),
+            (Some(RecordFields::Variants(vs)), Some(v)) => vs[v]
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(i, &t)| (vs[v].field_name(i), self.instantiate_ty(t, inst)))
+                .collect(),
             _ => Vec::new(),
+        };
+        if arc {
+            let group = self.arc_recursive_group(record.def);
+            for (_, ty) in &mut fields {
+                *ty = self.arc_promote_member_ty(&group, *ty);
+            }
         }
+        fields
     }
 
     /// The type of a struct member as seen through a base of flexivity
@@ -7203,6 +7213,11 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 let shown = format!("`core::ptr::{}`", func.as_str());
                 self.report_ptr_pointee(ty, &shown, e.span);
             }
+        }
+        if let ExprKind::Closure(c) = &e.kind
+            && e.ty.closure().is_some_and(|(.., atomic)| atomic)
+        {
+            self.check_arc_closure_captures(&c.captures, e.span);
         }
         let validation = match &e.kind {
             ExprKind::Async(c) => crate::async_check::hir(&c.captures, &c.body, e.ty),
@@ -7669,12 +7684,5 @@ fn tree_occurrences<'tcx>(
                 tree_occurrences(null, used, bound);
             }
         },
-    }
-}
-
-impl<'tcx> super::ctxt::Record<'tcx> {
-    /// The record's generics as `(name, id)` declaration pairs.
-    fn generics_as_decls(&self) -> Vec<(TokenKey, GenericId)> {
-        self.ty_params.clone()
     }
 }

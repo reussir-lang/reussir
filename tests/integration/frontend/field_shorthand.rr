@@ -2,10 +2,7 @@
 // RUN: %rrc %s --emit mir --no-source-locations -o - | %FileCheck %s --check-prefix=FULL
 // RUN: %rrc %s -o %t.o
 
-// Test: auto-forward field shorthand syntax
-// When a constructor argument is a simple variable reference matching
-// a field name and in-scope, treat it as a named argument.
-// E.g., `Point { x, y }` becomes `Point { x: x, y: y }`
+// The shorthand `Point { x, y }` means `Point { x: x, y: y }`.
 
 struct Point {
     x: i32,
@@ -27,7 +24,7 @@ fn make_point_reversed(x: i32, y: i32) -> Point {
     Point { y, x }
 }
 
-// Test: shorthand only applies when variable is in scope
+// Shorthand also works with local bindings.
 fn make_point_explicit() -> Point {
     let x: i32 = 5;
     let y: i32 = 10;
@@ -44,8 +41,7 @@ fn make_point_explicit() -> Point {
 // CHECK-NEXT:     #Point{v0 : i32, 10 : i32} : #Point
 // CHECK-NEXT: }
 // CHECK-EMPTY:
-// `Point { y, x }` still assigns `x` to field `x`: shorthand is matched by
-// name, not position.
+// Shorthand identifies each field by name in either order.
 // CHECK-NEXT: fn #make_point_reversed(v0 (x): i32, v1 (y): i32) -> #Point {
 // CHECK-NEXT:     #Point{v0 : i32, v1 : i32} : #Point
 // CHECK-NEXT: }

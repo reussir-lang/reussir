@@ -10,8 +10,7 @@
 // RUN: %rrc %t.hir --emit mir --no-source-locations -o %t.mir
 // RUN: %rrc %t.mir --emit llvm-ir -o %t.ll
 
-import core::intrinsic::cell;
-import core::intrinsic::array;
+import core::intrinsic::{cell, array};
 
 struct [shared] Boxed { value: u64 }
 struct [value] Inline { pair: (Boxed, u64) }
@@ -129,7 +128,7 @@ pub fn tuple_fold(n: u64) -> u64 {
 extern "C" trampoline "tuple_fold_ffi" = tuple_fold;
 
 pub fn tuple_match(n: u64) -> u64 {
-    let t = (n == 0, (Choice::Some { Boxed { value: n } }, true));
+    let t = (n == 0, (Choice::Some(Boxed { value: n }), true));
     match t {
         (true, (Choice::Some(x), _)) => x.value + 10,
         (_, (Choice::Some(x), true)) if x.value > 5 => x.value + 20,

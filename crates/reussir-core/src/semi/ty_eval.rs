@@ -949,9 +949,10 @@ pub(crate) fn is_plain_scalar_or_deferred(t: Ty<'_>) -> bool {
 /// scalar, a shared rc box — a `[shared]` record (struct or enum), whose
 /// payload slot is one pointer the acquire/drop expansions already walk — or
 /// a `Nat`/`Int`, whose slot is one integer handle they retain and release.
-/// Value records (member-wise rc traffic through a view), regional records
-/// (region lifetimes), cells, closures, and `Arc` (atomic context through a
-/// plain view) stay rejected. Generic/hole/bottom defer to the
+/// The `Arc` coloring of a shared record or of a `Nat`/`Int` is the same
+/// slot with an atomic count. Value records (member-wise rc traffic through
+/// a view), regional records (region lifetimes), cells, closures, and nested
+/// arrays stay rejected. Generic/hole/bottom defer to the
 /// monomorphization-time check, exactly like [`arc_inner_rejection`].
 pub fn array_element_rejection<'tcx>(
     cap_of: impl FnOnce(DefId) -> Option<DefaultCap>,
@@ -970,7 +971,27 @@ pub fn array_element_rejection<'tcx>(
                 Some(DefaultCap::Regional) => Some("a `[regional]` record"),
             },
         },
-        TyKind::Arc(_) => Some("an `Arc`"),
+        TyKind::Arc(inner) => match inner.kind() {
+            // Generic, associated, hole, and error-recovery types defer to
+            // monomorphization or avoid secondary errors.
+            TyKind::BigInt(_)
+            | TyKind::Generic(_)
+            | TyKind::Assoc { .. }
+            | TyKind::Hole(_)
+            | TyKind::Bottom => None,
+            TyKind::Record { def, flex, .. } => match flex {
+                Flexivity::Flex | Flexivity::Rigid => Some("an `Arc` of a regional record"),
+                _ => match cap_of(*def) {
+                    Some(DefaultCap::Shared) | None => None,
+                    Some(DefaultCap::Value) => Some("an `Arc` of a `[value]` record"),
+                    Some(DefaultCap::Regional) => Some("an `Arc` of a `[regional]` record"),
+                },
+            },
+            TyKind::Array { .. } => Some("an `Arc` of a nested array"),
+            TyKind::DevArray { .. } => Some("an `Arc` of a device array"),
+            TyKind::Closure { .. } => Some("an `Arc` of a closure"),
+            _ => Some("an unsupported `Arc` element"),
+        },
         TyKind::Cell { .. } => Some("a cell"),
         TyKind::Tuple(_) => {
             Some("an inline tuple (arrays currently require scalar or shared-record elements)")
@@ -1133,7 +1154,7 @@ pub fn arc_inner_rejection<'tcx>(
     }
 }
 
-fn is_concretely_non_pointer(t: Ty<'_>) -> bool {
+pub(super) fn is_concretely_non_pointer(t: Ty<'_>) -> bool {
     matches!(
         t.kind(),
         TyKind::Tuple(_)
@@ -1202,7 +1223,7 @@ impl<'tcx> SyncEnv<'tcx> for ElabSyncEnv<'_, '_, 'tcx> {
                 .collect(),
             // The foreign payload is invisible; `foreign` refutes before
             // members are ever consulted.
-            RecordFields::Opaque => Vec::new(),
+            RecordFields::Unit | RecordFields::Opaque => Vec::new(),
         })
     }
 
@@ -1217,7 +1238,7 @@ impl<'tcx> SyncEnv<'tcx> for ElabSyncEnv<'_, '_, 'tcx> {
             RecordFields::Variants(vs) => vs
                 .iter()
                 .for_each(|v| v.fields.iter().for_each(|t| walk(*t))),
-            RecordFields::Opaque => {}
+            RecordFields::Unit | RecordFields::Opaque => {}
         }
         Some(out)
     }

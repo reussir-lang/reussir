@@ -311,7 +311,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         let members = match rec.layout {
             // An opaque `#[ffi]` box: no visible members.
             mir::RecordLayout::Opaque { .. } => Some(Vec::new()),
-            mir::RecordLayout::Compound(members) => self.dbg_struct_members(members),
+            mir::RecordLayout::Compound(_, members) => self.dbg_struct_members(members),
             mir::RecordLayout::Variant(variants) => variants
                 .iter()
                 .enumerate()
@@ -369,8 +369,10 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             .enumerate()
             .map(|(i, &f)| {
                 let field_type = self.dbg_type(f)?;
-                // Variant fields are positional; name them `fN`.
-                let name = StringAttribute::new(self.context, &format!("f{i}"));
+                let name = match v.field_name(i) {
+                    Some(s) => StringAttribute::new(self.context, self.program.symbol(s)),
+                    None => StringAttribute::new(self.context, &format!("f{i}")),
+                };
                 Some(dbg::record_member(self.context, name, field_type))
             })
             .collect();

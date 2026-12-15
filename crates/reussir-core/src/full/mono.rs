@@ -430,6 +430,17 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
         records: FxHashSet::default(),
         record_defs: input.records,
         reported_arcs: FxHashSet::default(),
+        sync_traits: [
+            Some(crate::semi::traits::builtins::Builtins::IDS.sync),
+            input.traits.db.and_then(|db| {
+                input.lang.iter().find_map(|(&def, &item)| {
+                    (item == crate::semi::lang::LangItem::Sync)
+                        .then(|| db.trait_by_def(def))
+                        .flatten()
+                })
+            }),
+        ],
+        sync_checked_records: FxHashSet::default(),
         reports: Vec::new(),
         cur_file: FileId::ROOT,
         ids: mir::ExprIdGen::default(),
@@ -559,6 +570,16 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
             driver.error(func.span, "a kernel function cannot be a host trampoline, foreign function, intrinsic anchor, or transform anchor");
         }
         driver.reported_arcs.clear();
+
+        // The call that first demanded the instance is the site to correct.
+        let (origin_file, origin_span) = driver
+            .origins
+            .get(&inst)
+            .copied()
+            .unwrap_or((func.file, func.span));
+        driver.cur_file = origin_file;
+        driver.check_sync_bounds(func.def, &func.generics, inst.ty_args, origin_span);
+        driver.cur_file = func.file;
 
         // Bind this instance's generics, then ground the signature and lower the
         // body into the MIR.
@@ -851,7 +872,7 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
                              argument: {err}"
                         ),
                     );
-                    mir::RecordLayout::Compound(&[])
+                    mir::RecordLayout::Compound(crate::surface::CtorForm::Unit, &[])
                 }
             };
             records.push(mir::RecordInstance {
@@ -876,7 +897,10 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
                 &driver.mangler,
                 &mut driver.symbols,
             ),
-            None => (DefaultCap::Value, mir::RecordLayout::Compound(&[])),
+            None => (
+                DefaultCap::Value,
+                mir::RecordLayout::Compound(crate::surface::CtorForm::Unit, &[]),
+            ),
         };
         // `#[repr(fixed)]` is carried straight from the collected record; a
         // missing definition (elaboration failure) is treated as non-fixed.
@@ -1012,7 +1036,10 @@ fn resolve_layout<'tcx>(
                     name: Some(mir::Symbol(symbols.get_or_intern(resolver.resolve(*name)))),
                 })
                 .collect();
-            mir::RecordLayout::Compound(tcx.alloc_slice(&members))
+            mir::RecordLayout::Compound(
+                crate::surface::CtorForm::Named(()),
+                tcx.alloc_slice(&members),
+            )
         }
         Some(RecordFields::Unnamed(fields)) => {
             let members: Vec<mir::Member<'tcx>> = fields
@@ -1023,7 +1050,7 @@ fn resolve_layout<'tcx>(
                     name: None,
                 })
                 .collect();
-            mir::RecordLayout::Compound(tcx.alloc_slice(&members))
+            mir::RecordLayout::Compound(crate::surface::CtorForm::Tuple, tcx.alloc_slice(&members))
         }
         Some(RecordFields::Variants(variants)) => {
             let vdefs: Vec<mir::VariantDef<'tcx>> = variants
@@ -1034,6 +1061,13 @@ fn resolve_layout<'tcx>(
                     let name = resolver.resolve(v.name);
                     let symbol = mangler.mangle_variant(record.def, name, args);
                     mir::VariantDef {
+                        form: v.form.map_names(|names| {
+                            let names = names
+                                .iter()
+                                .map(|&n| mir::Symbol(symbols.get_or_intern(resolver.resolve(n))))
+                                .collect::<Vec<_>>();
+                            tcx.alloc_slice(&names)
+                        }),
                         name: mir::Symbol(symbols.get_or_intern(name)),
                         symbol: mir::Symbol(symbols.get_or_intern(&symbol)),
                         fields: tcx.intern_tys(&fields),
@@ -1046,7 +1080,9 @@ fn resolve_layout<'tcx>(
         // rendering context); a record that failed field population
         // elaborates with no fields. Both get an empty compound so lowering
         // still has a well-formed layout.
-        Some(RecordFields::Opaque) | None => mir::RecordLayout::Compound(&[]),
+        Some(RecordFields::Unit | RecordFields::Opaque) | None => {
+            mir::RecordLayout::Compound(crate::surface::CtorForm::Unit, &[])
+        }
     };
     (record.default_cap, layout)
 }
@@ -1187,7 +1223,7 @@ impl<'tcx> SyncEnv<'tcx> for MonoSyncEnv<'_, 'tcx> {
                 .collect(),
             // The foreign payload is invisible; `foreign` refutes before
             // members are ever consulted.
-            RecordFields::Opaque => Vec::new(),
+            RecordFields::Unit | RecordFields::Opaque => Vec::new(),
         })
     }
 
@@ -1202,7 +1238,7 @@ impl<'tcx> SyncEnv<'tcx> for MonoSyncEnv<'_, 'tcx> {
             RecordFields::Variants(vs) => vs
                 .iter()
                 .for_each(|v| v.fields.iter().for_each(|t| walk(*t))),
-            RecordFields::Opaque => {}
+            RecordFields::Unit | RecordFields::Opaque => {}
         }
         Some(out)
     }
@@ -1242,6 +1278,11 @@ struct Driver<'a, 'tcx> {
     /// function instance so an offending instantiation reports once, not once
     /// per mention in the body.
     reported_arcs: FxHashSet<Ty<'tcx>>,
+    /// The `Sync` trait: the built-in one, and the `#[lang("sync")]`
+    /// declaration that stands for it when `core` is loaded.
+    sync_traits: [Option<crate::semi::traits::TraitId>; 2],
+    /// Record instances whose `Sync` bounds are checked.
+    sync_checked_records: FxHashSet<(DefId, &'tcx [Ty<'tcx>])>,
     reports: Vec<Report>,
     /// The declaration file of the item currently being instantiated; stamped
     /// onto reports so multi-file diagnostics point into the right source.
@@ -2203,6 +2244,55 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         }
     }
 
+    /// Report each argument of one binder that breaks a `Sync` bound of its
+    /// generic. The elaborator solves a `Sync` goal that a generic blocks, so
+    /// a ground instance is the first point that can decide the bound
+    /// (*agentic-note*: design-thread-safety-s2-2).
+    fn check_sync_bounds(
+        &mut self,
+        owner: DefId,
+        generics: &[(TokenKey, crate::semi::ty::GenericId)],
+        args: &[Ty<'tcx>],
+        span: Option<Span>,
+    ) {
+        let (Some(db), Some(bounds)) = (self.traits.db, self.traits.env) else {
+            return;
+        };
+        let sync_traits = self.sync_traits;
+        for (&(name, gid), &ty) in generics.iter().zip(args) {
+            let needs_sync = bounds.get(gid.0 as usize).is_some_and(|info| {
+                info.bounds.iter().any(|&bound| {
+                    sync_traits
+                        .iter()
+                        .flatten()
+                        .any(|&sync| db.implies(bound, sync))
+                })
+            });
+            if !needs_sync {
+                continue;
+            }
+            let env = MonoSyncEnv {
+                ground: &self.ground,
+                record_defs: self.record_defs,
+                resolver: self.resolver,
+            };
+            let SyncVerdict::NotSync(witness) = crate::semi::traits::sync::sync_verdict(&env, ty)
+            else {
+                continue;
+            };
+            let path = self.defs.path(owner).display(self.resolver);
+            let name = self.resolver.resolve(name);
+            self.error(
+                span,
+                format!(
+                    "this instantiation of `{path}` binds `{name}` to a type that is \
+                     not `Sync`: {}",
+                    witness.describe()
+                ),
+            );
+        }
+    }
+
     /// Collect every record instance reachable from a ground type.
     fn note_records(&mut self, ty: Ty<'tcx>) {
         match *ty.kind() {
@@ -2447,6 +2537,20 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             }
             TyKind::Array { elem, .. } => {
                 self.reject_kernel_escape(elem, span, "a host array");
+                if let Some(why) = crate::semi::ty_eval::array_element_rejection(
+                    |def| self.record_defs.get(&def).map(|r| r.default_cap),
+                    elem,
+                ) && self.reported_arcs.insert(ty)
+                {
+                    self.error(
+                        span,
+                        format!(
+                            "this instantiation grounds an array element type that is \
+                             not supported ({why}); elements must be plain scalars or \
+                             `[shared]` records"
+                        ),
+                    );
+                }
                 self.check_arc_inners(elem, span);
             }
             _ => {}
@@ -2511,6 +2615,11 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             let Some(record) = records.get(&def) else {
                 continue;
             };
+            if self.sync_checked_records.insert((def, args)) {
+                let file = std::mem::replace(&mut self.cur_file, record.file);
+                self.check_sync_bounds(def, &record.ty_params, args, record.span);
+                self.cur_file = file;
+            }
             let mut subst = Subst::default();
             for ((_, gid), &ty) in record.ty_params.iter().zip(args.iter()) {
                 subst.insert(*gid, ty);
@@ -2526,7 +2635,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                     .iter()
                     .flat_map(|v| v.fields.iter().copied())
                     .collect(),
-                Some(RecordFields::Opaque) | None => Vec::new(),
+                Some(RecordFields::Unit | RecordFields::Opaque) | None => Vec::new(),
             };
             for field_ty in field_tys {
                 let ground = self.ground.ty(field_ty, &subst);
@@ -2566,7 +2675,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                 .iter()
                 .flat_map(|v| v.fields.iter().copied())
                 .collect(),
-            Some(RecordFields::Opaque) | None => Vec::new(),
+            Some(RecordFields::Unit | RecordFields::Opaque) | None => Vec::new(),
         };
         let mut pending: Vec<_> = field_tys
             .into_iter()
@@ -3175,7 +3284,13 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                 target: self.lower_ref(target, subst),
                 args: self.lower_slice(args, subst),
             },
-            ExprKind::Closure(c) => M::Closure(self.lower_closure(c, subst)),
+            ExprKind::Closure(c) => {
+                let closure = self.lower_closure(c, subst);
+                if result_ty.closure().is_some_and(|(.., atomic)| atomic) {
+                    self.check_arc_closure_captures(closure.captures, span);
+                }
+                M::Closure(closure)
+            }
             ExprKind::Async(c) => {
                 if !self.inside_kernel {
                     self.error(
@@ -3216,32 +3331,25 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                         _ => None,
                     }),
                     // Everything else operates on an array base.
-                    _ => arg0.and_then(|t| match t.kind() {
-                        TyKind::Array { elem, .. } => Some(*elem),
-                        _ => None,
-                    }),
+                    _ => arg0.and_then(|t| t.array().map(|(elem, ..)| elem)),
                 };
-                if let Some(elem) = elem {
-                    if let Some(why) = array_element_rejection(
+                // Type-level `array_element_rejection` is enforced by
+                // `check_arc_inners` for every grounded `TyKind::Array`.
+                // Enforce the stricter scalar-only rule for `tabulate` and
+                // `fold` when the element type itself is valid.
+                if let Some(elem) = elem
+                    && matches!(op, ArrayFn::Tabulate | ArrayFn::Fold)
+                    && array_element_rejection(
                         |def| self.record_defs.get(&def).map(|r| r.default_cap),
                         elem,
-                    ) {
-                        self.error(
-                            span,
-                            format!(
-                                "this instantiation grounds an array element type that is \
-                                 not supported ({why}); elements must be plain scalars or \
-                                 `[shared]` records"
-                            ),
-                        );
-                    } else if matches!(op, ArrayFn::Tabulate | ArrayFn::Fold)
-                        && !is_plain_scalar_or_deferred(elem)
-                    {
-                        self.error(
-                            span,
-                            format!("`{}` does not support rc element types yet", op.as_str()),
-                        );
-                    }
+                    )
+                    .is_none()
+                    && !is_plain_scalar_or_deferred(elem)
+                {
+                    self.error(
+                        span,
+                        format!("`{}` does not support rc element types yet", op.as_str()),
+                    );
                 }
                 M::ArrayOp {
                     op: *op,
@@ -3308,7 +3416,9 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                         RecordFields::Unnamed(fields) => fields.get(*index as usize)?.0,
                         // Enum payload positions require a preceding variant
                         // refinement; they are not fields of the whole enum.
-                        RecordFields::Variants(_) | RecordFields::Opaque => return None,
+                        RecordFields::Variants(_) | RecordFields::Unit | RecordFields::Opaque => {
+                            return None;
+                        }
                     };
                     let subst: Subst<'tcx> = record
                         .ty_params
@@ -3513,6 +3623,35 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             captures,
             params,
             body,
+        }
+    }
+
+    /// The ground half of the creation-site check of an `Arc` closure: the
+    /// elaborator defers a capture type that a generic blocks
+    /// (*agentic-note*: design-thread-safety-s3-2).
+    fn check_arc_closure_captures(
+        &mut self,
+        captures: &[(hir::VarId, Ty<'tcx>)],
+        span: Option<Span>,
+    ) {
+        for &(_, ty) in captures {
+            let env = MonoSyncEnv {
+                ground: &self.ground,
+                record_defs: self.record_defs,
+                resolver: self.resolver,
+            };
+            let SyncVerdict::NotSync(witness) = crate::semi::traits::sync::sync_verdict(&env, ty)
+            else {
+                continue;
+            };
+            self.error(
+                span,
+                format!(
+                    "this instantiation grounds an `Arc` closure whose capture is not \
+                     `Sync`: {}",
+                    witness.describe()
+                ),
+            );
         }
     }
 
@@ -4590,7 +4729,7 @@ mod tests {
 
             regional fn loop_back(seed: i32) -> i32 {
                 let c = TestCell { v: seed, next: Nullable::Null };
-                c->next := Nullable::NonNull{c};
+                c->next := Nullable::NonNull(c);
                 c.v
             }
 
@@ -4599,7 +4738,7 @@ mod tests {
             pub fn run(n: i32) -> i32 {
                 let p = mk(n, n);
                 let q = shift(Point { x: n, y: n }, 1);
-                let s = head_or(List::Cons{n, List::Nil}, 0);
+                let s = head_or(List::Cons(n, List::Nil), 0);
                 regional { loop_back(sum(p) + q.x + s) }
             }"#;
 
@@ -5126,6 +5265,172 @@ mod tests {
     }
 
     #[test]
+    fn ground_sync_bounds_are_rechecked() {
+        // Semi solves a `Sync` goal that a generic blocks. Each kind of
+        // binder must reject the instance that is not `Sync` and accept the
+        // one that is. `(source, binder named in the report, report count)`.
+        let prelude = r#"
+            struct Plain { value: i64 }
+            struct [value] Wrap<U> { u: U }
+            fn need_sync<T: Sync>(x: T) -> T { x }
+        "#;
+        let cases = [
+            // A function generic, behind a value record.
+            (
+                r#"
+                fn relay<U>(x: Wrap<U>) -> Wrap<U> { need_sync(x) }
+                fn bad(p: Plain) -> Plain { relay(Wrap<Plain>{u: p}).u }
+                fn good(n: i64) -> i64 { relay(Wrap<i64>{u: n}).u }
+                "#,
+                "`need_sync` binds `T`",
+                1,
+            ),
+            // A function generic, behind an associated type.
+            (
+                r#"
+                trait Fam { type Out; fn make(self: Self) -> Self::Out; }
+                impl Fam for i64 { type Out = Plain; fn make(self: Self) -> Plain { Plain { value: self } } }
+                impl Fam for i32 { type Out = i32; fn make(self: Self) -> i32 { self } }
+                fn relay<F: Fam>(f: F) -> F::Out { need_sync(f.make()) }
+                fn bad(x: i64) -> Plain { relay(x) }
+                fn good(x: i32) -> i32 { relay(x) }
+                "#,
+                "`need_sync` binds `T`",
+                1,
+            ),
+            // A record parameter.
+            (
+                r#"
+                struct [value] Guard<T: Sync> { v: T }
+                fn mk<U>(u: U) -> Guard<Wrap<U>> { Guard<Wrap<U>> { v: Wrap<U>{ u: u } } }
+                fn bad(p: Plain) -> Plain { mk(p).v.u }
+                fn good(n: i64) -> i64 { mk(n).v.u }
+                "#,
+                "`Guard` binds `T`",
+                1,
+            ),
+            // An impl generic.
+            (
+                r#"
+                struct [value] Holder<T> { v: T }
+                impl<T: Sync> Holder<T> { fn get(self: Self) -> T { self.v } }
+                fn relay<U>(u: U) -> U { Holder<Wrap<U>>{ v: Wrap<U>{ u: u } }.get().u }
+                fn bad(p: Plain) -> Plain { relay(p) }
+                fn good(n: i64) -> i64 { relay(n) }
+                "#,
+                "get` binds `T`",
+                1,
+            ),
+            // A generic of a trait method.
+            (
+                r#"
+                trait Tr { fn m<T: Sync>(self: Self, x: T) -> T; }
+                impl Tr for i64 { fn m<T: Sync>(self: Self, x: T) -> T { x } }
+                fn relay<U>(u: U) -> U { let k: i64 = 1; k.m(Wrap<U>{ u: u }).u }
+                fn bad(p: Plain) -> Plain { relay(p) }
+                fn good(n: i64) -> i64 { relay(n) }
+                "#,
+                "m` binds `T`",
+                1,
+            ),
+            // A bound that has `Sync` as a supertrait. The instance of `g`
+            // and the instance of `need_sync` in its body both report.
+            (
+                r#"
+                trait Shareable: Sync { }
+                impl<U> Shareable for Wrap<U> { }
+                fn g<T: Shareable>(x: T) -> T { need_sync(x) }
+                fn bad(p: Plain) -> Plain { g(Wrap<Plain>{ u: p }).u }
+                fn good(n: i64) -> i64 { g(Wrap<i64>{ u: n }).u }
+                "#,
+                "`g` binds `T`",
+                2,
+            ),
+        ];
+        for (body, binder, count) in cases {
+            let reports = mono_reports(&format!("{prelude}{body}"));
+            assert!(
+                reports.iter().any(|m| m.contains(binder)),
+                "{body}: {reports:#?}"
+            );
+            assert!(
+                reports
+                    .iter()
+                    .all(|m| m.contains("to a type that is not `Sync`")),
+                "{body}: {reports:#?}"
+            );
+            assert_eq!(reports.len(), count, "{body}: {reports:#?}");
+        }
+    }
+
+    #[test]
+    fn ground_arc_closure_captures_are_rechecked() {
+        // Semi defers a capture type that a generic blocks. The instance
+        // that grounds it to a plain box reports; the `Sync` one does not.
+        let src = r#"
+            struct Plain { value: i64 }
+            fn hold<T>(t: T) -> Arc<() -> T> { || t }
+            fn bad(p: Plain) -> i64 { hold(p); 0 }
+            fn good(n: i64) -> i64 { hold(n); 0 }
+        "#;
+        let reports = mono_reports(src);
+        assert!(
+            reports
+                .iter()
+                .any(|m| m.contains("grounds an `Arc` closure whose capture is not `Sync`")),
+            "{reports:#?}"
+        );
+        assert_eq!(reports.len(), 1, "{reports:#?}");
+    }
+
+    #[test]
+    fn generic_arc_array_element_defers_to_mono() {
+        // `Arc<T>` as an array element defers in semi and checks on each
+        // ground instance, including types with no array intrinsic call.
+        let src = r#"
+            import core::intrinsic::array;
+            pub struct Leaf { v: i64 }
+            pub struct Wrap<T> { arr: [T; 2] }
+            fn mk<T>(x: Arc<T>) -> Arc<[Arc<T>; 2]> {
+                array::splat<Arc<[Arc<T>; 2]>>(x)
+            }
+            pub fn good() -> i64 {
+                let a = mk(Arc<Leaf> { v: 7 });
+                array::get(a, 0).v
+            }
+            pub fn bad(w: Wrap<Arc<[i64; 2]>>) -> i64 { 0 }
+        "#;
+        let reports = mono_reports(src);
+        assert!(
+            reports
+                .iter()
+                .any(|m| m.contains("grounds an array element type that is not supported")),
+            "{reports:#?}"
+        );
+        assert_eq!(reports.len(), 1, "{reports:#?}");
+    }
+
+    #[test]
+    fn inferred_arc_closure_call_and_match_arms_elaborate() {
+        let src = r#"
+            fn id<T>(x: T) -> T { x }
+            pub fn call_through_hole() -> i64 {
+                let f: Arc<(i64) -> i64> = |x| x + 1;
+                let g = id(f);
+                g(41)
+            }
+            pub fn match_arms(b: bool) -> Arc<(i64) -> i64> {
+                match b {
+                    true => |x| x + 1,
+                    false => |x| x + 2
+                }
+            }
+        "#;
+        let reports = mono_reports(src);
+        assert!(reports.is_empty(), "{reports:#?}");
+    }
+
+    #[test]
     fn arc_generic_accepts_shared_box_instantiations() {
         // A `[shared]` record, an array, and a closure are all shared rc
         // boxes, so grounding `Arc<T>` at them is fine.
@@ -5458,7 +5763,7 @@ mod tests {
                     .iter()
                     .find(|r| full.symbol(r.symbol) == "_RNvC3dep6Hidden")
                     .expect("imported record instance collected");
-                let mir::RecordLayout::Compound(members) = hidden.layout else {
+                let mir::RecordLayout::Compound(_, members) = hidden.layout else {
                     panic!("compound layout expected, got {:?}", hidden.layout);
                 };
                 assert_eq!(members.len(), 1, "fields resolved, not defaulted");

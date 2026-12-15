@@ -9,9 +9,7 @@
 // RUN: %cc %t.o %S/example_kernel_mandelbrot.c -o %t.exe %pjrt_runtime %extra_sys_libs
 // RUN: env XDG_CACHE_HOME="%t.cache" LD_LIBRARY_PATH="%pjrt_runtime_dir:$LD_LIBRARY_PATH" %t.exe
 // RUN: rm -rf %t.cache
-import core::intrinsic::array;
-import core::intrinsic::pjrt;
-import core::intrinsic::tensor;
+import core::intrinsic::{array, pjrt, tensor};
 
 #[placement(devices = "0", layout = "default")]
 #[launch(backend_optimization_level = "2", donation = "none")]

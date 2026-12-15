@@ -4,7 +4,7 @@
 #[lang("nat")]
 pub enum Nat { Zero, Succ(Nat) }
 
-pub fn two() -> Nat { Nat::Succ{Nat::Succ{Nat::Zero}} }
+pub fn two() -> Nat { Nat::Succ(Nat::Succ(Nat::Zero)) }
 
 pub fn hidden(x: u64) -> u64 { let n = Nat::Zero; x }
 

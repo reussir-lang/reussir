@@ -97,8 +97,7 @@ import core::intrinsic::array;
 import std::collections::pure::list::List;
 import std::option::Option;
 import regex::alphabet::byte_classes::ByteClasses;
-import regex::automaton::Match;
-import regex::automaton::TooManyStates;
+import regex::automaton::{Match, TooManyStates};
 import regex::groups::fill::absent;
 import regex::node::refine;
 import regex::tree::Regex;
@@ -168,12 +167,12 @@ impl Groups {
     /// together, gives up when it has found more than `limit` of them.
     pub fn build(rules: List<Regex>, limit: u64) -> Result<Groups, Refused> {
         match program::misplaced(rules, 0) {
-            Some(rule) => Result::Err { Refused::Misplaced { rule } },
+            Some(rule) => Result::Err(Refused::Misplaced(rule)),
             None => {
                 let asked = program::ask(rules);
                 let sets = rules.fold_left(ByteClasses::whole(), |sets: ByteClasses, rule: Regex| refine(sets, rule.to_bytes()));
                 match table::build(asked.parts.reverse(), sets, limit) {
-                    Err(error) => Result::Err { Refused::TooManyStates { error } },
+                    Err(error) => Result::Err(Refused::TooManyStates(error)),
                     Ok(table) => {
                         let code = asked.code;
                         let rules = asked.rules;
@@ -190,7 +189,7 @@ impl Groups {
                             states: table.states,
                             registers: asked.most
                         };
-                        Result::Ok { Groups { work: array::splat<[u64; ?]>(program.room(), 0), program, rule: 0, count: 0, spans: 0 } }
+                        Result::Ok(Groups { work: array::splat<[u64; ?]>(program.room(), 0), program, rule: 0, count: 0, spans: 0 })
                     }
                 }
             }
@@ -230,7 +229,7 @@ impl Groups {
             let at = (self.spans + 2 * group) as i64;
             let start = array::get(self.work, array::get(self.program.spans, at) as i64);
             let end = array::get(self.work, array::get(self.program.spans, at + 1) as i64);
-            if start == absent() || end == absent() { Taken::Absent } else { Taken::Span { start, end } }
+            if start == absent() || end == absent() { Taken::Absent } else { Taken::Span(start, end) }
         } else { Taken::Absent }
     }
 

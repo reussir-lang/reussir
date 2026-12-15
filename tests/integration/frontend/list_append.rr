@@ -10,7 +10,7 @@ enum List<T> {
 fn append(a : List<i32>, b : List<i32>) -> List<i32> {
     match a {
         List::Nil => b,
-        List::Cons(x, xs) => List::Cons{x, append(xs, b)}
+        List::Cons(x, xs) => List::Cons(x, append(xs, b))
     }
 }
 

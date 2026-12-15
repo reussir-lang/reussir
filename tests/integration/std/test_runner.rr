@@ -35,16 +35,11 @@
 // CHECK: 1 example, 1 failure
 
 import std::console::ColorChoice;
-import std::format::Format;
-import std::format::Options;
+import std::format::{Format, Options};
 import std::text::Text;
 import test::domain::in_range;
-import test::expect::expect;
-import test::expect::pass;
-import test::expect::should_be;
-import test::expect::should_not_be;
-import test::runner::Config;
-import test::runner::run_with;
+import test::expect::{expect, pass, should_be, should_not_be};
+import test::runner::{Config, run_with};
 import test::tree::TestTree;
 
 fn int(n: i64) -> i64 { n }
@@ -79,7 +74,7 @@ pub fn main() {
     if summary.examples != 7 || summary.failures != 3 || summary.is_success() {
         core::intrinsic::panic::panic()
     };
-    let _ = Format::Text { Text::from_str("summary ok") }
+    let _ = Format::Text(Text::from_str("summary ok"))
         .append(Format::Hardline)
         .dump_stdout(Options::default());
     let zero = Config { color: ColorChoice::Never, width: 80, iterations: 0, seed: 12345 };

@@ -10,9 +10,7 @@
 // RUN: %rrc %s --package-name ptrs --extern core=%t.core.rri --emit llvm-ir -O aggressive -o %t.ll
 // RUN: %FileCheck %s --check-prefix=LLVM < %t.ll
 
-import core::ptr;
-import core::ptr::Generic;
-import core::ptr::PtrArithFlag;
+import core::ptr::{self, Generic, PtrArithFlag};
 
 // The address space and the accessed type may both be generic.
 fn generic<A: AddrSpace, T>(p: Ptr<A>, v: T) -> T {

@@ -3,7 +3,7 @@ fn pred(n: Nat) -> Nat {
 }
 
 fn negate(n: Nat) -> Int {
-    match n { Nat::Zero => Int::OfNat{Nat::Zero}, Nat::Succ(m) => Int::NegSucc{m} }
+    match n { Nat::Zero => Int::OfNat(Nat::Zero), Nat::Succ(m) => Int::NegSucc(m) }
 }
 
 fn is_negative(i: Int) -> bool {

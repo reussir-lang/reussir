@@ -26,31 +26,31 @@ fn is_red(t: Tree) -> bool {
 fn balance_left(l: Tree, k: i32, v: bool, r: Tree) -> Tree {
     match l {
         Tree::Branch(_, Tree::Branch(Color::Red, lx, kx, vx, rx), ky, vy, ry) =>
-            Tree::Branch{
+            Tree::Branch(
                 Color::Red,
-                Tree::Branch{Color::Black, lx, kx, vx, rx},
+                Tree::Branch(Color::Black, lx, kx, vx, rx),
                 ky,
                 vy,
-                Tree::Branch{Color::Black, ry, k, v, r}
-            },
+                Tree::Branch(Color::Black, ry, k, v, r)
+            ),
 
         Tree::Branch(_, ly, ky, vy, Tree::Branch(Color::Red, lx, kx, vx, rx)) =>
-            Tree::Branch{
+            Tree::Branch(
                 Color::Red,
-                Tree::Branch{Color::Black, ly, ky, vy, lx},
+                Tree::Branch(Color::Black, ly, ky, vy, lx),
                 kx,
                 vx,
-                Tree::Branch{Color::Black, rx, k, v, r}
-            },
+                Tree::Branch(Color::Black, rx, k, v, r)
+            ),
 
         Tree::Branch(_, lx, kx, vx, rx) =>
-            Tree::Branch{
+            Tree::Branch(
                 Color::Black,
-                Tree::Branch{Color::Red, lx, kx, vx, rx},
+                Tree::Branch(Color::Red, lx, kx, vx, rx),
                 k,
                 v,
                 r
-            },
+            ),
 
         Tree::Leaf => Tree::Leaf
     }
@@ -59,31 +59,31 @@ fn balance_left(l: Tree, k: i32, v: bool, r: Tree) -> Tree {
 fn balance_right(l: Tree, k: i32, v: bool, r: Tree) -> Tree {
     match r {
         Tree::Branch(_, Tree::Branch(Color::Red, lx, kx, vx, rx), ky, vy, ry) =>
-            Tree::Branch{
+            Tree::Branch(
                 Color::Red,
-                Tree::Branch{Color::Black, l, k, v, lx},
+                Tree::Branch(Color::Black, l, k, v, lx),
                 kx,
                 vx,
-                Tree::Branch{Color::Black, rx, ky, vy, ry}
-            },
+                Tree::Branch(Color::Black, rx, ky, vy, ry)
+            ),
 
         Tree::Branch(_, lx, kx, vx, Tree::Branch(Color::Red, ly, ky, vy, ry)) =>
-            Tree::Branch{
+            Tree::Branch(
                 Color::Red,
-                Tree::Branch{Color::Black, l, k, v, lx},
+                Tree::Branch(Color::Black, l, k, v, lx),
                 kx,
                 vx,
-                Tree::Branch{Color::Black, ly, ky, vy, ry}
-            },
+                Tree::Branch(Color::Black, ly, ky, vy, ry)
+            ),
 
         Tree::Branch(_, lx, kx, vx, rx) =>
-            Tree::Branch{
+            Tree::Branch(
                 Color::Black,
                 l,
                 k,
                 v,
-                Tree::Branch{Color::Red, lx, kx, vx, rx}
-            },
+                Tree::Branch(Color::Red, lx, kx, vx, rx)
+            ),
 
         Tree::Leaf => Tree::Leaf
     }
@@ -93,12 +93,12 @@ fn ins(t: Tree, k: i32, v: bool) -> Tree {
     match t {
         Tree::Branch(Color::Red, l, kx, vx, r) =>
             if k < kx {
-                Tree::Branch{Color::Red, ins(l, k, v), kx, vx, r}
+                Tree::Branch(Color::Red, ins(l, k, v), kx, vx, r)
             } else {
                 if k > kx {
-                    Tree::Branch{Color::Red, l, kx, vx, ins(r, k, v)}
+                    Tree::Branch(Color::Red, l, kx, vx, ins(r, k, v))
                 } else {
-                    Tree::Branch{Color::Red, l, k, v, r}
+                    Tree::Branch(Color::Red, l, k, v, r)
                 }
             },
 
@@ -107,27 +107,27 @@ fn ins(t: Tree, k: i32, v: bool) -> Tree {
                 if is_red(l) {
                     balance_left(ins(l, k, v), kx, vx, r)
                 } else {
-                    Tree::Branch{Color::Black, ins(l, k, v), kx, vx, r}
+                    Tree::Branch(Color::Black, ins(l, k, v), kx, vx, r)
                 }
             } else {
                 if k > kx {
                     if is_red(r) {
                         balance_right(l, kx, vx, ins(r, k, v))
                     } else {
-                        Tree::Branch{Color::Black, l, kx, vx, ins(r, k, v)}
+                        Tree::Branch(Color::Black, l, kx, vx, ins(r, k, v))
                     }
                 } else {
-                    Tree::Branch{Color::Black, l, k, v, r}
+                    Tree::Branch(Color::Black, l, k, v, r)
                 }
             },
 
-        Tree::Leaf => Tree::Branch{Color::Red, Tree::Leaf, k, v, Tree::Leaf}
+        Tree::Leaf => Tree::Branch(Color::Red, Tree::Leaf, k, v, Tree::Leaf)
     }
 }
 
 fn set_black(t: Tree) -> Tree {
     match t {
-        Tree::Branch(_, l, k, v, r) => Tree::Branch{Color::Black, l, k, v, r},
+        Tree::Branch(_, l, k, v, r) => Tree::Branch(Color::Black, l, k, v, r),
         Tree::Leaf => Tree::Leaf
     }
 }

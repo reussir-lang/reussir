@@ -251,7 +251,7 @@ pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
             Some(RecordFields::Variants(vs)) => {
                 vs.iter().flat_map(|v| v.fields.iter().copied()).collect()
             }
-            Some(RecordFields::Opaque) | None => Vec::new(),
+            Some(RecordFields::Unit | RecordFields::Opaque) | None => Vec::new(),
         };
         for t in member_tys {
             note_records(t, &mut closure.records, &mut record_queue);

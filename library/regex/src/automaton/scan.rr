@@ -7,15 +7,9 @@
 //! the state alone.
 
 import core::intrinsic::array;
-import core::ptr;
-import core::ptr::Generic;
-import core::ptr::PtrArithFlag;
+import core::ptr::{self, Generic, PtrArithFlag};
 import std::option::Option;
-import regex::automaton::Automaton;
-import regex::automaton::Found;
-import regex::automaton::Match;
-import regex::automaton::encoding;
-import regex::automaton::native;
+import regex::automaton::{Automaton, Found, Match, encoding, native};
 import std::text::TextView;
 
 impl Automaton {
@@ -25,7 +19,7 @@ impl Automaton {
     /// match count from the beginning of `input`.
     pub fn longest(self: Self, input: TextView) -> (TextView, Option<Match>) {
         match self.unsafe_longest(input.unsafe_data_ptr(), input.len(), 0) {
-            Matched(found) => (input.drop_byte(found.end), Option::Some { found }),
+            Matched(found) => (input.drop_byte(found.end), Option::Some(found)),
             Nothing => (input, Option::None)
         }
     }
@@ -37,7 +31,7 @@ impl Automaton {
     pub fn unsafe_longest(self: Self, bytes: ConstPtr<Generic>, length: u64, from: u64) -> Found {
         let (last, end) = scan(self, bytes, length, from);
         if last == 0 { Found::Nothing } else {
-            Found::Matched { Match { rule: array::get(self.winners, encoding::place(last, self.shift) as i64), start: from, end } }
+            Found::Matched(Match { rule: array::get(self.winners, encoding::place(last, self.shift) as i64), start: from, end })
         }
     }
 

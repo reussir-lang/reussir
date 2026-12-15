@@ -1368,7 +1368,10 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             }
             Variant { variant, args, .. } => self.variant(block, env, e, *variant, args).map(Some),
             NullableCall(inner) => self.nullable_call(block, env, e, *inner).map(Some),
-            Closure(c) => self.closure(block, env, c).map(Some),
+            Closure(c) => {
+                let atomic = e.ty.closure().is_some_and(|(.., atomic)| atomic);
+                self.closure(block, env, c, atomic).map(Some)
+            }
             ClosureCall { target, args } => self.closure_call(block, env, target, args),
             ArrayOp { op, args } => self.lower_array_op(block, env, e, *op, args),
             // Frontend-complete, backend-pending (*agentic-note*: design-tensor-kernels):
@@ -1504,7 +1507,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     .record_of(record_ty)
                     .ok_or_else(|| LoweringError("constant record has no layout".into()))?;
                 let field_tys: Vec<Ty<'tcx>> = match (rec.layout, variant) {
-                    (mir::RecordLayout::Compound(members), None) => {
+                    (mir::RecordLayout::Compound(_, members), None) => {
                         members.iter().map(|m| m.ty).collect()
                     }
                     (mir::RecordLayout::Variant(variants), Some(v)) => variants[*v].fields.to_vec(),
@@ -1803,7 +1806,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         Ok(())
     }
 
-    /// Lower a nullable constructor (`Nullable::NonNull{e}` or `Nullable::Null`)
+    /// Lower a nullable constructor (`Nullable::NonNull(e)` or `Nullable::Null`)
     /// to `reussir.nullable.create`, wrapping the pointer value (or building the
     /// null pointer when there is no inner expression).
     fn nullable_call<'b>(
@@ -1842,11 +1845,15 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     /// ownership analysis placed for the captures (a `dup` before this node for
     /// each still-live captured `rc`) and inside the body ride on the surrounding
     /// [`expr`](Self::expr) walk as usual.
+    ///
+    /// `atomic` is the `Arc` coloring of the closure: the created box and
+    /// each residual after a capture are then counted atomically.
     fn closure<'b>(
         &self,
         block: &'b Block<'c>,
         env: &mut Env<'c, 'b, 'tcx>,
         c: &mir::ClosureExpr<'tcx>,
+        atomic: bool,
     ) -> Result<Value<'c, 'b>> {
         let loc = self.loc();
         let ret = c.body.ty;
@@ -1860,7 +1867,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             .copied()
             .collect();
         let input_tys: Vec<Ty<'tcx>> = inputs.iter().map(|&(_, t)| t).collect();
-        let created_ty = self.tys.closure_type(&input_tys, ret)?;
+        let created_ty = self.tys.closure_type_in(&input_tys, ret, atomic)?;
 
         // The body block takes one argument per closure input, in order.
         let arg_mlir = input_tys
@@ -1908,7 +1915,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             let cap_val = env.vars.get(&var).copied().ok_or_else(|| {
                 LoweringError(format!("unbound captured variable {var:?}").into())
             })?;
-            let applied_ty = self.tys.closure_type(&input_tys[i + 1..], ret)?;
+            let applied_ty = self.tys.closure_type_in(&input_tys[i + 1..], ret, atomic)?;
             closure = self.append(
                 block,
                 builders::closure_apply(cap_val, closure, applied_ty, loc),
@@ -1942,9 +1949,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         args: &'tcx [Expr<'tcx>],
     ) -> Result<Option<Value<'c, 'b>>> {
         let loc = self.loc();
-        let (params, ret) = match target.ty.kind() {
-            TyKind::Closure { params, ret } => (*params, *ret),
-            _ => return err("closure call target is not a closure"),
+        let Some((params, ret, atomic)) = target.ty.closure() else {
+            return err("closure call target is not a closure");
         };
         let closure_val = self
             .expr(block, env, target)?
@@ -1974,7 +1980,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             // Apply consumes the leading input, so after argument `i` the residual
             // closure keeps `params[i + 1..]` — a slice of the original parameters,
             // no per-step shift or copy.
-            let applied_ty = self.tys.closure_type(&params[i + 1..], ret)?;
+            let applied_ty = self.tys.closure_type_in(&params[i + 1..], ret, atomic)?;
             closure = self.append(
                 block,
                 builders::closure_apply(arg_val, closure, applied_ty, loc),
@@ -3393,7 +3399,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             .record_of(record_ty)
             .ok_or_else(|| LoweringError("projection base is not a record".into()))?;
         let members = match rec.layout {
-            mir::RecordLayout::Compound(ms) => ms,
+            mir::RecordLayout::Compound(_, ms) => ms,
             mir::RecordLayout::Variant(_) => return err("projection of an enum value"),
             mir::RecordLayout::Opaque { .. } => {
                 return err("projection of an opaque `#[ffi]` value");
@@ -5035,9 +5041,10 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         if args.len() != 2 {
             return err("array dim expects an array and an axis");
         }
-        let rank = match args[0].ty.kind() {
-            TyKind::Array { dims, .. } | TyKind::DevArray { dims, .. } => dims.len(),
-            _ => return err("array dim expects an array"),
+        let rank = match (args[0].ty.array(), args[0].ty.kind()) {
+            (Some((_, dims, _)), _) => dims.len(),
+            (None, TyKind::DevArray { dims, .. }) => dims.len(),
+            (None, _) => return err("array dim expects an array"),
         };
         let array = self
             .expr(block, env, &args[0])?
@@ -5206,15 +5213,15 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
 
     /// The extents of an array-typed MIR type.
     fn array_dims(ty: Ty<'tcx>) -> Result<&'tcx [u64]> {
-        match *ty.kind() {
-            TyKind::Array { dims, .. } => Ok(dims),
-            _ => err("array operation on a non-array type"),
+        match ty.array() {
+            Some((_, dims, _)) => Ok(dims),
+            None => err("array operation on a non-array type"),
         }
     }
 
     /// The `memref<dims x elem>` view type of an array-typed `ty`.
     fn memref_of(&self, ty: Ty<'tcx>) -> Result<Type<'c>> {
-        let TyKind::Array { elem, dims } = *ty.kind() else {
+        let Some((elem, dims, _)) = ty.array() else {
             return err("array view requested for a non-array type");
         };
         let elem = self.tys.mlir_ty(elem)?;
@@ -5261,7 +5268,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     ) -> Result<Value<'c, 'b>> {
         let loc = self.loc();
         let inner = self.tys.array_inner_of(arr_ty)?;
-        let ref_ty = self.tys.unspecified_ref_type(inner);
+        let atomic = arr_ty.array().is_some_and(|(.., atomic)| atomic);
+        let ref_ty = self.tys.unspecified_ref_type_in(inner, atomic);
         let borrowed = self.append(
             block,
             dialect::rc_borrow(self.context, ref_ty, rc_val, loc).into(),
@@ -5472,14 +5480,13 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         args: &[Value<'c, 'b>],
     ) -> Result<Option<Value<'c, 'b>>> {
         let loc = self.loc();
-        let (params, ret) = match kernel_ty.kind() {
-            TyKind::Closure { params, ret } => (*params, *ret),
-            _ => return err("array kernel is not a closure"),
+        let Some((params, ret, atomic)) = kernel_ty.closure() else {
+            return err("array kernel is not a closure");
         };
         let target_ty = self.tys.mlir_ty(kernel_ty)?;
         let mut chain = self.append(block, builders::closure_uniqify(closure, target_ty, loc));
         for (i, &arg) in args.iter().enumerate() {
-            let applied_ty = self.tys.closure_type(&params[i + 1..], ret)?;
+            let applied_ty = self.tys.closure_type_in(&params[i + 1..], ret, atomic)?;
             chain = self.append(block, builders::closure_apply(arg, chain, applied_ty, loc));
         }
         let result_ty = if is_unit(ret) {

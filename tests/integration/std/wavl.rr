@@ -39,24 +39,13 @@
 
 import std::collections::cow::vec::Vec;
 import std::collections::pure::list::List;
-import std::collections::pure::wavlmap::Entry;
-import std::collections::pure::wavlmap::InsertResult;
-import std::collections::pure::wavlmap::Iter;
-import std::collections::pure::wavlmap::PopResult as MapPop;
-import std::collections::pure::wavlmap::RemoveResult;
-import std::collections::pure::wavlmap::Step;
-import std::collections::pure::wavlmap::Walker;
-import std::collections::pure::wavlmap::WavlMap;
-import std::collections::pure::wavlset::PopResult as SetPop;
-import std::collections::pure::wavlset::TakeResult;
-import std::collections::pure::wavlset::WavlSet;
+import std::collections::pure::wavlmap::{
+    Entry, InsertResult, Iter, PopResult as MapPop, RemoveResult, Step, Walker, WavlMap,
+};
+import std::collections::pure::wavlset::{PopResult as SetPop, TakeResult, WavlSet};
 import std::option::Option;
-import test::domain::i64_domain;
-import test::domain::tuple2;
-import test::domain::tuple3;
-import test::expect::Outcome;
-import test::expect::expect;
-import test::expect::should_be;
+import test::domain::{i64_domain, tuple2, tuple3};
+import test::expect::{Outcome, expect, should_be};
 import test::fuzz::fuzz_init;
 import test::tree::TestTree;
 
@@ -83,7 +72,7 @@ fn sorted_strict(l : List<i64>) -> bool {
         List::Nil => true,
         List::Cons(_, List::Nil) => true,
         List::Cons(a, List::Cons(b, rest)) =>
-            a < b && sorted_strict(List::Cons { b, rest })
+            a < b && sorted_strict(List::Cons(b, rest))
     }
 }
 
@@ -92,7 +81,7 @@ fn sorted_desc_strict(l : List<i64>) -> bool {
         List::Nil => true,
         List::Cons(_, List::Nil) => true,
         List::Cons(a, List::Cons(b, rest)) =>
-            a > b && sorted_desc_strict(List::Cons { b, rest })
+            a > b && sorted_desc_strict(List::Cons(b, rest))
     }
 }
 
@@ -101,7 +90,7 @@ fn keys_sorted(l : List<Entry<i64, i64>>) -> bool {
         List::Nil => true,
         List::Cons(_, List::Nil) => true,
         List::Cons(a, List::Cons(b, rest)) =>
-            a.key < b.key && keys_sorted(List::Cons { b, rest })
+            a.key < b.key && keys_sorted(List::Cons(b, rest))
     }
 }
 
@@ -110,7 +99,7 @@ fn keys_sorted_desc(l : List<Entry<i64, i64>>) -> bool {
         List::Nil => true,
         List::Cons(_, List::Nil) => true,
         List::Cons(a, List::Cons(b, rest)) =>
-            a.key > b.key && keys_sorted_desc(List::Cons { b, rest })
+            a.key > b.key && keys_sorted_desc(List::Cons(b, rest))
     }
 }
 
@@ -123,15 +112,15 @@ fn model_contains(l : List<i64>, x : i64) -> bool {
 
 fn model_insert(l : List<i64>, x : i64) -> List<i64> {
     match l {
-        List::Nil => List::Cons { x, List::Nil },
+        List::Nil => List::Cons(x, List::Nil),
         List::Cons(h, t) => {
             if x < h {
-                List::Cons { x, List::Cons { h, t } }
+                List::Cons(x, List::Cons(h, t))
             } else {
                 if x == h {
-                    List::Cons { h, t }
+                    List::Cons(h, t)
                 } else {
-                    List::Cons { h, model_insert(t, x) }
+                    List::Cons(h, model_insert(t, x))
                 }
             }
         }
@@ -142,21 +131,21 @@ fn model_remove(l : List<i64>, x : i64) -> List<i64> {
     match l {
         List::Nil => List::Nil,
         List::Cons(h, t) =>
-            if x == h { t } else { List::Cons { h, model_remove(t, x) } }
+            if x == h { t } else { List::Cons(h, model_remove(t, x)) }
     }
 }
 
 fn model_min(l : List<i64>) -> Option<i64> {
     match l {
         List::Nil => Option::None,
-        List::Cons(h, _) => Option::Some { h }
+        List::Cons(h, _) => Option::Some(h)
     }
 }
 
 fn model_max(l : List<i64>) -> Option<i64> {
     match l {
         List::Nil => Option::None,
-        List::Cons(h, List::Nil) => Option::Some { h },
+        List::Cons(h, List::Nil) => Option::Some(h),
         List::Cons(_, t) => model_max(t)
     }
 }
@@ -172,7 +161,7 @@ fn model_pop_max(l : List<i64>) -> List<i64> {
     match l {
         List::Nil => List::Nil,
         List::Cons(_, List::Nil) => List::Nil,
-        List::Cons(h, t) => List::Cons { h, model_pop_max(t) }
+        List::Cons(h, t) => List::Cons(h, model_pop_max(t))
     }
 }
 
@@ -206,7 +195,7 @@ fn entry_model_get(l : List<Entry<i64, i64>>, k : i64) -> Option<i64> {
         List::Nil => Option::None,
         List::Cons(e, t) => {
             if e.key == k {
-                Option::Some { e.value }
+                Option::Some(e.value)
             } else {
                 if e.key < k {
                     entry_model_get(t, k)
@@ -224,15 +213,15 @@ fn entry_model_insert(
     v : i64
 ) -> List<Entry<i64, i64>> {
     match l {
-        List::Nil => List::Cons { Entry { key: k, value: v }, List::Nil },
+        List::Nil => List::Cons(Entry { key: k, value: v }, List::Nil),
         List::Cons(e, t) => {
             if k < e.key {
-                List::Cons { Entry { key: k, value: v }, List::Cons { e, t } }
+                List::Cons(Entry { key: k, value: v }, List::Cons(e, t))
             } else {
                 if k == e.key {
-                    List::Cons { Entry { key: k, value: v }, t }
+                    List::Cons(Entry { key: k, value: v }, t)
                 } else {
-                    List::Cons { e, entry_model_insert(t, k, v) }
+                    List::Cons(e, entry_model_insert(t, k, v))
                 }
             }
         }
@@ -246,21 +235,21 @@ fn entry_model_remove(
     match l {
         List::Nil => List::Nil,
         List::Cons(e, t) =>
-            if e.key == k { t } else { List::Cons { e, entry_model_remove(t, k) } }
+            if e.key == k { t } else { List::Cons(e, entry_model_remove(t, k)) }
     }
 }
 
 fn entry_model_min(l : List<Entry<i64, i64>>) -> Option<Entry<i64, i64>> {
     match l {
         List::Nil => Option::None,
-        List::Cons(e, _) => Option::Some { e }
+        List::Cons(e, _) => Option::Some(e)
     }
 }
 
 fn entry_model_max(l : List<Entry<i64, i64>>) -> Option<Entry<i64, i64>> {
     match l {
         List::Nil => Option::None,
-        List::Cons(e, List::Nil) => Option::Some { e },
+        List::Cons(e, List::Nil) => Option::Some(e),
         List::Cons(_, t) => entry_model_max(t)
     }
 }
@@ -276,7 +265,7 @@ fn entry_model_pop_max(l : List<Entry<i64, i64>>) -> List<Entry<i64, i64>> {
     match l {
         List::Nil => List::Nil,
         List::Cons(_, List::Nil) => List::Nil,
-        List::Cons(e, t) => List::Cons { e, entry_model_pop_max(t) }
+        List::Cons(e, t) => List::Cons(e, entry_model_pop_max(t))
     }
 }
 
@@ -297,14 +286,14 @@ fn entry_list_equal(
 fn entry_model_keys(l : List<Entry<i64, i64>>) -> List<i64> {
     match l {
         List::Nil => List::Nil,
-        List::Cons(e, t) => List::Cons { e.key, entry_model_keys(t) }
+        List::Cons(e, t) => List::Cons(e.key, entry_model_keys(t))
     }
 }
 
 fn entry_model_values(l : List<Entry<i64, i64>>) -> List<i64> {
     match l {
         List::Nil => List::Nil,
-        List::Cons(e, t) => List::Cons { e.value, entry_model_values(t) }
+        List::Cons(e, t) => List::Cons(e.value, entry_model_values(t))
     }
 }
 
@@ -600,8 +589,8 @@ fn apply_map_ops(
                 };
                 let next_map = map.alter(k, |slot| match slot {
                     Option::Some(cur) =>
-                        if cur >= 0 { Option::None } else { Option::Some { 0 - cur } },
-                    Option::None => Option::Some { val }
+                        if cur >= 0 { Option::None } else { Option::Some(0 - cur) },
+                    Option::None => Option::Some(val)
                 });
                 apply_map_ops(ops, vals, idx + 1, next_map, next_model)
             } else {
@@ -731,7 +720,7 @@ fn apply_map_ops(
                                             idx + 1,
                                             map.update(k, |v| {
                                                 if v % 2 == 0 {
-                                                    Option::Some { v / 2 }
+                                                    Option::Some(v / 2)
                                                 } else {
                                                     Option::None
                                                 }
@@ -789,21 +778,21 @@ fn walker_reads(
 
 fn walk_forward(walker : Walker<i64, i64>, acc : List<Entry<i64, i64>>) -> List<Entry<i64, i64>> {
     match walker.entry() {
-        Option::Some(e) => walk_forward(walker.next(), List::Cons { e, acc }),
+        Option::Some(e) => walk_forward(walker.next(), List::Cons(e, acc)),
         Option::None => acc
     }
 }
 
 fn walk_backward(walker : Walker<i64, i64>, acc : List<Entry<i64, i64>>) -> List<Entry<i64, i64>> {
     match walker.entry() {
-        Option::Some(e) => walk_backward(walker.prev(), List::Cons { e, acc }),
+        Option::Some(e) => walk_backward(walker.prev(), List::Cons(e, acc)),
         Option::None => acc
     }
 }
 
 fn iter_entries(iter : Iter<i64, i64>, acc : List<Entry<i64, i64>>) -> List<Entry<i64, i64>> {
     match iter.next() {
-        Step::More(e, rest) => iter_entries(rest, List::Cons { e, acc }),
+        Step::More(e, rest) => iter_entries(rest, List::Cons(e, acc)),
         Step::Done => acc
     }
 }
@@ -1197,12 +1186,12 @@ fn suite() -> TestTree {
                     && pop_min_ok && pop_max_ok && pop_empty_ok
                     && m.adjust(3, |v| v + 1).get(3 as i64).unwrap_or(0) == 31
                     && m.adjust(4, |v| v + 1).len() == 5
-                    && m.update(3, |v| Option::Some { v + 2 }).get(3 as i64).unwrap_or(0) == 32
+                    && m.update(3, |v| Option::Some(v + 2)).get(3 as i64).unwrap_or(0) == 32
                     && m.update(3, |ignored| Option::None).len() == 4
-                    && m.update(4, |v| Option::Some { v }).len() == 5
+                    && m.update(4, |v| Option::Some(v)).len() == 5
                     && m.alter(4, |slot| match slot {
-                        Option::Some(v) => Option::Some { v },
-                        Option::None => Option::Some { 44 }
+                        Option::Some(v) => Option::Some(v),
+                        Option::None => Option::Some(44)
                     }).get(4 as i64).unwrap_or(0) == 44
                     && m.alter(3, |ignored| Option::None).len() == 4
                     && entry_is(m.floor_entry(4 as i64), 3, 30)
@@ -1265,7 +1254,7 @@ fn suite() -> TestTree {
             let swapped = m.map_entries(|k, v| Entry { key: v, value: k });
             let evens = m.filter(|k, ignored| k % 2 == 0);
             let picked = m.filter_map(|k, v| {
-                if k >= 3 { Option::Some { v + 1 } } else { Option::None }
+                if k >= 3 { Option::Some(v + 1) } else { Option::None }
             });
             expect(
                 m.fold_left(0, |acc, k, ignored| acc * 10 + k) == 1234
@@ -1488,7 +1477,7 @@ fn suite() -> TestTree {
                 let entries_mapped = m1.map_entries(|k, v| Entry { key: k + 1, value: v });
                 let filtered = m1.filter(|k, ignored| k >= lo && k < hi);
                 let fmap = m1.filter_map(|k, v| {
-                    if k % 2 == 0 { Option::Some { v + 1 } } else { Option::None }
+                    if k % 2 == 0 { Option::Some(v + 1) } else { Option::None }
                 });
                 let fl_ok = match m1.floor_entry(lo) {
                     Option::Some(e) =>

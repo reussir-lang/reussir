@@ -36,21 +36,11 @@
 // CHECK-NEXT: fingertree/traversal, search & higher-order ops (fuzz):
 
 import std::collections::cow::vec::Vec;
-import std::collections::pure::fingertree::FingerTree;
-import std::collections::pure::fingertree::RemoveResult;
-import std::collections::pure::fingertree::ViewLeft;
-import std::collections::pure::fingertree::ViewRight;
+import std::collections::pure::fingertree::{FingerTree, RemoveResult, ViewLeft, ViewRight};
 import std::collections::pure::list::List;
 import std::option::Option;
-import test::domain::i32_domain;
-import test::domain::tuple2;
-import test::domain::tuple3;
-import test::domain::u64_domain;
-import test::expect::Outcome;
-import test::expect::expect;
-import test::expect::fail;
-import test::expect::pass;
-import test::expect::should_be;
+import test::domain::{i32_domain, tuple2, tuple3, u64_domain};
+import test::expect::{Outcome, expect, fail, pass, should_be};
 import test::fuzz::fuzz_init;
 import test::tree::TestTree;
 
@@ -362,13 +352,13 @@ fn list_decimal(values : List<i32>, acc : i32) -> i32 {
 }
 
 fn test_transforms() -> Outcome {
-    let values = List::Cons {
+    let values = List::Cons(
         1,
-        List::Cons {
+        List::Cons(
             2,
-            List::Cons { 3, List::Cons { 4, List::Nil } }
-        }
-    };
+            List::Cons(3, List::Cons(4, List::Nil))
+        )
+    );
     let tree = FingerTree::from_list(values);
     should_be(tree.len(), 4)
         .and_then(|| should_be(list_decimal(tree.to_list(), 0), 1234))
@@ -499,7 +489,7 @@ fn test_api_extras() -> Outcome {
                 4,
                 tree.filter_map(|value| {
                     if value % 3 == 0 {
-                        Option::Some { value / 3 }
+                        Option::Some(value / 3)
                     } else {
                         Option::None
                     }
@@ -548,8 +538,8 @@ fn test_invariants() -> Outcome {
 
 fn list_snoc(list : List<i32>, value : i32) -> List<i32> {
     match list {
-        List::Nil => List::Cons { value, List::Nil },
-        List::Cons(h, t) => List::Cons { h, list_snoc(t, value) }
+        List::Nil => List::Cons(value, List::Nil),
+        List::Cons(h, t) => List::Cons(h, list_snoc(t, value))
     }
 }
 
@@ -557,17 +547,17 @@ fn list_pop_right(list : List<i32>) -> List<i32> {
     match list {
         List::Nil => List::Nil,
         List::Cons(_, List::Nil) => List::Nil,
-        List::Cons(h, t) => List::Cons { h, list_pop_right(t) }
+        List::Cons(h, t) => List::Cons(h, list_pop_right(t))
     }
 }
 
 fn list_insert_at(list : List<i32>, idx : u64, value : i32) -> List<i32> {
     if idx == 0 {
-        List::Cons { value, list }
+        List::Cons(value, list)
     } else {
         match list {
-            List::Nil => List::Cons { value, List::Nil },
-            List::Cons(h, t) => List::Cons { h, list_insert_at(t, idx - 1, value) }
+            List::Nil => List::Cons(value, List::Nil),
+            List::Cons(h, t) => List::Cons(h, list_insert_at(t, idx - 1, value))
         }
     }
 }
@@ -575,7 +565,7 @@ fn list_insert_at(list : List<i32>, idx : u64, value : i32) -> List<i32> {
 fn list_delete_at(list : List<i32>, idx : u64) -> List<i32> {
     match list {
         List::Nil => List::Nil,
-        List::Cons(h, t) => if idx == 0 { t } else { List::Cons { h, list_delete_at(t, idx - 1) } }
+        List::Cons(h, t) => if idx == 0 { t } else { List::Cons(h, list_delete_at(t, idx - 1)) }
     }
 }
 
@@ -583,9 +573,9 @@ fn list_set_at(list : List<i32>, idx : u64, value : i32) -> List<i32> {
     match list {
         List::Nil => List::Nil,
         List::Cons(h, t) => if idx == 0 {
-            List::Cons { value, t }
+            List::Cons(value, t)
         } else {
-            List::Cons { h, list_set_at(t, idx - 1, value) }
+            List::Cons(h, list_set_at(t, idx - 1, value))
         }
     }
 }
@@ -594,7 +584,7 @@ fn list_get(list : List<i32>, idx : u64) -> Option<i32> {
     match list {
         List::Nil => Option::None,
         List::Cons(h, t) => if idx == 0 {
-            Option::Some { h }
+            Option::Some(h)
         } else {
             list_get(t, idx - 1)
         }
@@ -605,9 +595,9 @@ fn list_adjust_at(list : List<i32>, idx : u64, delta : i32) -> List<i32> {
     match list {
         List::Nil => List::Nil,
         List::Cons(h, t) => if idx == 0 {
-            List::Cons { h + delta, t }
+            List::Cons(h + delta, t)
         } else {
-            List::Cons { h, list_adjust_at(t, idx - 1, delta) }
+            List::Cons(h, list_adjust_at(t, idx - 1, delta))
         }
     }
 }
@@ -636,8 +626,8 @@ fn apply_seq_ops(
                 && tree.is_empty() == model.is_nil()
                 && tree.front().unwrap_or(-999999) == model.head().unwrap_or(-999999)
                 && list_equal(tree.to_list(), model)
-                && list_equal(tree.fold_right(List::Nil, |x, acc| List::Cons { x, acc }), model)
-                && list_equal(tree.fold_left(List::Nil, |acc, x| List::Cons { x, acc }), model.reverse())
+                && list_equal(tree.fold_right(List::Nil, |x, acc| List::Cons(x, acc)), model)
+                && list_equal(tree.fold_left(List::Nil, |acc, x| List::Cons(x, acc)), model.reverse())
                 && FingerTree::from_list(model) == tree
         } else {
             let op = ops.get(idx).unwrap_or(0);
@@ -645,7 +635,7 @@ fn apply_seq_ops(
             let val = op >> 4;
             let n = tree.len();
             if kind == 0 {
-                apply_seq_ops(ops, idx + 1, tree.cons(val), List::Cons { val, model })
+                apply_seq_ops(ops, idx + 1, tree.cons(val), List::Cons(val, model))
             } else {
                 if kind == 1 {
                     apply_seq_ops(ops, idx + 1, tree.snoc(val), list_snoc(model, val))
@@ -801,7 +791,7 @@ fn fuzz_traversal_search(input : (Vec<i32>, i32)) -> Outcome {
     let filtered = tree.filter(|x| x >= needle);
     let fmapped = tree.filter_map(|x| {
         if (x & 1) == 0 {
-            Option::Some { x / 2 }
+            Option::Some(x / 2)
         } else {
             Option::None
         }

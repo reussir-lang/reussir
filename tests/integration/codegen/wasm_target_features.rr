@@ -39,7 +39,7 @@ extern "C" trampoline "sum_twice_ffi" = sum_twice;
 // has to be a real one for the contended path (the runtime's futex) to mean
 // anything.
 pub fn commit(cell: Mutex<Arc<List>>, x: i64) -> i64 {
-    cell::rmw(cell, |xs| Arc<List>::Cons{x, xs});
+    cell::rmw(cell, |xs| Arc<List>::Cons(x, xs));
     0
 }
 extern "C" trampoline "commit_ffi" = commit;

@@ -493,12 +493,16 @@ impl<'a> Printer<'a> {
             + text(format!("{vis}{cap}{kind}{}", self.path(r.def)))
             + self.generics_binder(&r.ty_params, &r.regional_generics)
             + self.item_loc(r.file, r.span);
-        head + text(" { ") + self.record_body(r) + text(" };")
+        let form = match r.fields.as_ref() {
+            Some(RecordFields::Unit) => crate::surface::CtorForm::Unit,
+            Some(RecordFields::Unnamed(_)) => crate::surface::CtorForm::Tuple,
+            _ => crate::surface::CtorForm::Named(()),
+        };
+        let (open, close) = form.delimiters();
+        head + text(open) + self.record_body(r) + text(close) + text(";")
     }
 
-    /// The field layout of a record: `name:`-prefixed (for a struct) `field?`-
-    /// marked member types, or `Name(types)` variants for an enum. Field names
-    /// are emitted so the round-trip preserves them (a tuple field has none).
+    /// Keep the constructor form and field names in the package interface.
     fn record_body(&self, r: &Record<'_>) -> Doc<'static> {
         match r.fields.as_ref() {
             Some(RecordFields::Named(fields)) => {
@@ -519,18 +523,30 @@ impl<'a> Printer<'a> {
                 let parts = variants
                     .iter()
                     .map(|v| {
-                        let fields = v.fields.iter().map(|&t| self.ty(t)).collect();
-                        text(format!("{}(", spell_name(self.resolver.resolve(v.name))))
-                            + comma_sep(fields)
-                            + text(")")
+                        let (open, close) = v.form.delimiters();
+                        let fields = v
+                            .fields
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &t)| {
+                                let label = v.field_name(i).map_or(Doc::Null, |n| {
+                                    text(format!("{:?}: ", self.resolver.resolve(n)))
+                                });
+                                label + self.ty(t)
+                            })
+                            .collect();
+                        text(format!(
+                            "{}{open}",
+                            spell_name(self.resolver.resolve(v.name))
+                        )) + comma_sep(fields)
+                            + text(close)
                     })
                     .collect();
                 comma_sep(parts)
             }
             // An opaque `#[ffi]` record: the Rust path it aliases.
             Some(RecordFields::Opaque) => text(format!("ffi {:?}", r.ffi.as_deref().unwrap_or(""))),
-            // A record that failed field population elaborates with no fields.
-            None => Doc::Null,
+            Some(RecordFields::Unit) | None => Doc::Null,
         }
     }
 

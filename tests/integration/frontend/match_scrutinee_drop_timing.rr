@@ -20,13 +20,13 @@ enum Env {
 
 fn eval(env: Env, x: Term) -> Value {
     match x {
-        Term::Var(id) => Value::VVar{id},
-        Term::Lam(a, body) => Value::VLam{a, body, env},
+        Term::Var(id) => Value::VVar(id),
+        Term::Lam(a, body) => Value::VLam(a, body, env),
         Term::App(t, u) => {
             let v1 = eval(env, t);
             match v1 {
-                Value::VLam(a, body, env2) => eval(Env::EnvCons{a, eval(env, u), env2}, body),
-                _ => Value::VApp{v1, eval(env, u)}
+                Value::VLam(a, body, env2) => eval(Env::EnvCons(a, eval(env, u), env2), body),
+                _ => Value::VApp(v1, eval(env, u))
             }
         }
     }
@@ -34,12 +34,12 @@ fn eval(env: Env, x: Term) -> Value {
 
 fn eval2(env: Env, x: Term) -> Value {
     match x {
-        Term::Var(id) => Value::VVar{id},
-        Term::Lam(a, body) => Value::VLam{a, body, env},
+        Term::Var(id) => Value::VVar(id),
+        Term::Lam(a, body) => Value::VLam(a, body, env),
         Term::App(t, u) => {
             match eval2(env, t) {
-                Value::VLam(a, body, env2) => eval2(Env::EnvCons{a, eval2(env, u), env2}, body),
-                v1 => Value::VApp{v1, eval2(env, u)}
+                Value::VLam(a, body, env2) => eval2(Env::EnvCons(a, eval2(env, u), env2), body),
+                v1 => Value::VApp(v1, eval2(env, u))
             }
         }
     }

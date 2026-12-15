@@ -1,10 +1,7 @@
 //! A set of characters.
 
 import std::collections::pure::list::List;
-import std::collections::pure::wavlmap::Entry;
-import std::collections::pure::wavlmap::Iter;
-import std::collections::pure::wavlmap::Step;
-import std::collections::pure::wavlmap::WavlMap;
+import std::collections::pure::wavlmap::{Entry, Iter, Step, WavlMap};
 import std::option::Option;
 
 /// A stretch of code points: `start` up to `end`, `end` not included.
@@ -195,7 +192,7 @@ impl CharSet {
 
     /// The stretches of members in order.
     pub fn spans(self: Self) -> List<Span> {
-        self.stretches.fold_right(List::Nil, |start, end, rest| List::Cons { Span { start: start, end: end }, rest })
+        self.stretches.fold_right(List::Nil, |start, end, rest| List::Cons(Span { start: start, end: end }, rest))
     }
 
     /// The stretches of members in order, one at a time: the key of an

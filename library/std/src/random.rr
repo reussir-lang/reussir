@@ -2,9 +2,7 @@
 
 import core::intrinsic::cell;
 import std::collections::pure::list::List;
-import std::format::Display;
-import std::format::Format;
-import std::format::call;
+import std::format::{Display, Format, call};
 import std::result::Result;
 import std::text::Text;
 
@@ -58,13 +56,13 @@ impl Eq for RandomError {}
 impl Display for RandomError {
     fn fmt(self: Self) -> Format {
         match self {
-            Unsupported => Format::Text { Text::Literal { "Unsupported" } },
+            Unsupported => Format::Text(Text::Literal("Unsupported")),
             OsError(code) => call(
-                Format::Text { Text::Literal { "OsError" } },
-                List::Cons { code.fmt(), List::Nil },
+                Format::Text(Text::Literal("OsError")),
+                List::Cons(code.fmt(), List::Nil),
                 4
             ),
-            Other => Format::Text { Text::Literal { "Other" } }
+            Other => Format::Text(Text::Literal("Other"))
         }
     }
 }
@@ -75,7 +73,7 @@ fn decode_error(status: i64) -> RandomError {
         RandomError::Unsupported
     } else {
         if (status & 3) == 3 {
-            RandomError::OsError { (status >> 2) as i32 }
+            RandomError::OsError((status >> 2) as i32)
         } else {
             RandomError::Other
         }
@@ -87,9 +85,9 @@ pub fn entropy64() -> Result<u64, RandomError> {
     let res = raw_entropy64();
     let status = raw_status(res);
     if status == 0 {
-        Result::Ok { raw_value(res) }
+        Result::Ok(raw_value(res))
     } else {
-        Result::Err { decode_error(status) }
+        Result::Err(decode_error(status))
     }
 }
 
@@ -100,12 +98,12 @@ pub trait RandomState {
 }
 
 /// Interior-mutable pseudorandom number generator wrapping a [`RandomState`].
-pub struct Rng<R: RandomState>(RefCell<R>)
+pub struct Rng<R: RandomState>(RefCell<R>);
 
 impl<R: RandomState> Rng<R> {
     /// Creates a generator initialized from `seed`.
     pub fn new_from_seed(seed: u64) -> Self {
-        Rng { cell::alloc<RefCell<R>>(R::from_seed(seed)) }
+        Rng(cell::alloc<RefCell<R>>(R::from_seed(seed)))
     }
 
     /// Creates a generator seeded from operating-system entropy.

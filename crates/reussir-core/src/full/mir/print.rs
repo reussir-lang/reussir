@@ -206,7 +206,8 @@ impl Render<'_> {
         };
         let head = text(format!("record @{} : {cap} ", self.sym(rec.symbol)));
         let body = match rec.layout {
-            mir::RecordLayout::Compound(members) => {
+            mir::RecordLayout::Compound(form, members) => {
+                let (open, close) = form.delimiters();
                 let parts: Vec<Doc<'static>> = members
                     .iter()
                     .map(|m| {
@@ -222,20 +223,30 @@ impl Render<'_> {
                         name + marker + self.ty(m.ty)
                     })
                     .collect();
-                text("struct ") + self.ty(rec.ty) + text(" { ") + comma_sep(parts) + text(" }")
+                text("struct ") + self.ty(rec.ty) + text(open) + comma_sep(parts) + text(close)
             }
             mir::RecordLayout::Variant(variants) => {
                 let parts: Vec<Doc<'static>> = variants
                     .iter()
                     .map(|v| {
-                        let fields: Vec<Doc<'static>> =
-                            v.fields.iter().map(|&t| self.ty(t)).collect();
+                        let (open, close) = v.form.delimiters();
+                        let fields = v
+                            .fields
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &t)| {
+                                let label = v
+                                    .field_name(i)
+                                    .map_or(Doc::Null, |n| text(format!("{:?}: ", self.sym(n))));
+                                label + self.ty(t)
+                            })
+                            .collect();
                         text(format!(
-                            "@{} {}(",
+                            "@{} {}{open}",
                             self.sym(v.symbol),
                             spell_name(self.sym(v.name))
                         )) + comma_sep(fields)
-                            + text(")")
+                            + text(close)
                     })
                     .collect();
                 // `#[repr(fixed)]` prints as a `fixed` marker after `enum`; the

@@ -18,6 +18,7 @@
 //! conversion to character or line/column positions is a diagnostics-rendering
 //! concern handled elsewhere.
 
+use reussir_syntax::import::import_bindings;
 use reussir_syntax::kind::{ResolvedNode, ResolvedToken, SyntaxKind, TokenKey};
 use reussir_syntax::literal::{unescape_char, unescape_string};
 use smallvec::{SmallVec, smallvec};
@@ -88,6 +89,36 @@ pub enum Capability {
 pub enum RecordKind {
     StructKind,
     EnumKind,
+}
+
+/// Declaration or use of a constructor. Declarations keep the field names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CtorForm<N = ()> {
+    Unit,
+    Tuple,
+    Named(N),
+}
+
+impl<N> CtorForm<N> {
+    pub fn map_names<T>(&self, f: impl FnOnce(&N) -> T) -> CtorForm<T> {
+        match self {
+            Self::Unit => CtorForm::Unit,
+            Self::Tuple => CtorForm::Tuple,
+            Self::Named(names) => CtorForm::Named(f(names)),
+        }
+    }
+
+    pub fn form(&self) -> CtorForm {
+        self.map_names(|_| ())
+    }
+
+    pub fn delimiters(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Unit => ("", ""),
+            Self::Tuple => ("(", ")"),
+            Self::Named(_) => (" { ", " }"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,7 +290,7 @@ fn path_of(node: &ResolvedNode) -> Path {
 }
 
 /// Merge every direct `Path` child of a call node into one path: committed
-/// mid-path type arguments (`Arc<List<i32>>::Cons{…}`) split the spelling
+/// mid-path type arguments (`Arc<List<i32>>::Cons(…)`) split the spelling
 /// into two path nodes around the argument list.
 fn call_path_of(node: &ResolvedNode) -> Path {
     let mut segments: SmallVec<[TokenKey; 2]> = SmallVec::new();
@@ -544,7 +575,7 @@ impl Type {
 #[derive(Clone, Debug)]
 pub enum PatternKind {
     Wildcard,
-    Tuple(Vec<PatternKind>),
+    Tuple(Vec<PatternKind>, Option<usize>),
     Const(Const),
     Bind(TokenKey),
     Ctor(CtorPat),
@@ -554,11 +585,13 @@ pub enum PatternKind {
 #[derive(Clone, Debug)]
 pub struct CtorPat {
     pub path: Path,
+    pub ty_args: Vec<Option<Type>>,
     // `Vec`, not `SmallVec`: `PatArg` is recursive (`PatArg -> PatternKind ->
     // CtorPat`), so the heap indirection is needed to give it a finite size.
     pub args: Vec<PatArg>,
-    pub has_ellipsis: bool,
-    pub is_named: bool,
+    /// The number of explicit arguments before `..`.
+    pub rest: Option<usize>,
+    pub form: CtorForm,
 }
 
 #[derive(Clone, Debug)]
@@ -579,7 +612,7 @@ impl Pattern {
         fn collect(pattern: &PatternKind, names: &mut Vec<TokenKey>) {
             match pattern {
                 PatternKind::Bind(name) => names.push(*name),
-                PatternKind::Tuple(fields) => fields.iter().for_each(|p| collect(p, names)),
+                PatternKind::Tuple(fields, _) => fields.iter().for_each(|p| collect(p, names)),
                 PatternKind::Ctor(ctor) => ctor.args.iter().for_each(|a| collect(&a.kind, names)),
                 _ => {}
             }
@@ -620,14 +653,10 @@ fn pattern_kind_of(node: &ResolvedNode) -> PatternKind {
         WildcardPat => PatternKind::Wildcard,
         TuplePat => PatternKind::Tuple(
             nodes(node)
-                .filter(|n| {
-                    matches!(
-                        n.kind(),
-                        WildcardPat | BindPat | CtorPat | ConstPat | TuplePat | ParenPat
-                    )
-                })
+                .filter(|n| n.kind() != PatRest)
                 .map(pattern_kind_of)
                 .collect(),
+            nodes(node).position(|n| n.kind() == PatRest),
         ),
         ParenPat => pattern_kind_of(nodes(node).next().expect("grouped pattern")),
         ConstPat => {
@@ -647,24 +676,28 @@ fn pattern_kind_of(node: &ResolvedNode) -> PatternKind {
             PatternKind::Bind(key(tokens(path).next().expect("binding name")))
         }
         SyntaxKind::CtorPat => {
-            let path = child_node(node, PathKind).expect("constructor path");
-            let (args, has_ellipsis, is_named) = match child_node(node, PatArgList) {
-                None => (Vec::new(), false, false),
+            let (args, rest, form) = match child_node(node, PatArgList) {
+                None => (Vec::new(), None, CtorForm::Unit),
                 Some(list) => {
-                    let named = tokens(list).next().is_some_and(|t| t.kind() == LBrace);
-                    let ellipsis = child_node(list, PatRest).is_some();
+                    let form = if tokens(list).next().is_some_and(|t| t.kind() == LBrace) {
+                        CtorForm::Named(())
+                    } else {
+                        CtorForm::Tuple
+                    };
+                    let rest = nodes(list).position(|n| n.kind() == PatRest);
                     let args = nodes(list)
                         .filter(|n| n.kind() == SyntaxKind::PatArg)
                         .map(pat_arg_of)
                         .collect();
-                    (args, ellipsis, named)
+                    (args, rest, form)
                 }
             };
             PatternKind::Ctor(CtorPat {
-                path: path_of(path),
+                path: call_path_of(node),
+                ty_args: type_args_of(node).into_vec(),
                 args,
-                has_ellipsis,
-                is_named,
+                rest,
+                form,
             })
         }
         k => unreachable!("unexpected pattern node {k:?}"),
@@ -672,7 +705,9 @@ fn pattern_kind_of(node: &ResolvedNode) -> PatternKind {
 }
 
 fn pat_arg_of(node: &ResolvedNode) -> PatArg {
-    let field = tokens(node).find(|t| t.kind().is_ident_like()).map(key);
+    let field = tokens(node)
+        .find(|t| t.kind().is_ident_like() || t.kind() == IntLit)
+        .map(key);
     let kind = nodes(node).find(|n| {
         matches!(
             n.kind(),
@@ -711,8 +746,8 @@ pub struct FuncCall {
 pub struct CtorCall {
     pub name: Path,
     pub ty_args: SmallVec<[Option<Type>; 2]>,
-    /// Each argument carries an optional field name (for named ctor syntax).
-    pub args: SmallVec<[(Option<TokenKey>, Expr); 4]>,
+    /// `None` for a bare generic path, `Some` for a brace expression.
+    pub args: Option<SmallVec<[(TokenKey, Expr); 4]>>,
 }
 
 #[derive(Clone, Debug)]
@@ -980,24 +1015,16 @@ impl Expr {
             }
             CtorCallExpr => {
                 child_node(node, PathKind).expect("constructor path");
-                let args = child_node(node, CtorArgList)
-                    .map(|l| {
-                        nodes(l)
-                            .filter(|n| n.kind() == CtorArg)
-                            .map(|arg| {
-                                let named = tokens(arg).any(|t| t.kind() == Colon);
-                                let field = if named {
-                                    tokens(arg).find(|t| t.kind().is_ident_like()).map(key)
-                                } else {
-                                    None
-                                };
-                                let value =
-                                    Expr::new(expr_children(arg).next().expect("arg value"));
-                                (field, value)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let args = child_node(node, CtorArgList).map(|list| {
+                    nodes(list)
+                        .filter(|n| n.kind() == CtorArg)
+                        .map(|arg| {
+                            let field = reussir_syntax::ast::ctor_field(arg);
+                            let value = Expr::new(expr_children(arg).next().expect("arg value"));
+                            (key(field), value)
+                        })
+                        .collect()
+                });
                 ExprKind::CtorCallExpr(Box::new(CtorCall {
                     name: call_path_of(node),
                     ty_args: type_args_of(node),
@@ -1069,9 +1096,16 @@ pub enum RecordFields {
     Named(Vec<Spanned<(TokenKey, Type, bool, Visibility)>>),
     /// Each unnamed field is `(type, is_mutable, visibility)`.
     Unnamed(Vec<Spanned<(Type, bool, Visibility)>>),
-    Variants(Vec<Spanned<(TokenKey, SmallVec<[Type; 2]>)>>),
-    /// A field-less declaration (`struct V<T>;`): an opaque (FFI) record.
-    Opaque,
+    Variants(Vec<Spanned<VariantDecl>>),
+    /// `struct Marker;` or an opaque foreign type with `#[ffi(...)]`.
+    Unit,
+}
+
+#[derive(Clone, Debug)]
+pub struct VariantDecl {
+    pub name: TokenKey,
+    pub form: CtorForm<Vec<TokenKey>>,
+    pub fields: SmallVec<[Type; 2]>,
 }
 
 #[derive(Clone, Debug)]
@@ -1114,13 +1148,12 @@ pub struct ExternSource {
     pub block: SourceBlock,
 }
 
-/// A file-scoped path abbreviation, `import p (as n)?;`: `name` is the
+/// One file-scoped path abbreviation of an `import` statement: `name` is the
 /// identifier the binding introduces (the path's last segment when no rename
-/// is given) and `path` its target. Imports are always private; `visibility`
-/// is kept so the elaborator can reject `pub import` with a real diagnostic.
+/// is given) and `path` its target. An import group gives one `ImportDecl`
+/// for each binding, with the full target path.
 #[derive(Clone, Debug)]
 pub struct ImportDecl {
-    pub visibility: Visibility,
     pub name: Spanned<TokenKey>,
     pub path: Path,
 }
@@ -1134,7 +1167,9 @@ pub enum StmtKind {
     ExternTrampoline(ExternTrampoline),
     ExternSource(ExternSource),
     Transform(TransformScript),
-    Import(ImportDecl),
+    /// `import` declaration: `(visibility, bindings)`. Imports are always
+    /// private; the visibility lets the elaborator reject `pub import`.
+    Import(Visibility, Vec<ImportDecl>),
     Impl(ImplBlock),
     Trait(TraitDecl),
 }
@@ -1246,7 +1281,7 @@ impl Stmt {
             ExternTrampolineStmt => StmtKind::ExternTrampoline(extern_of(node)),
             ExternSourceStmt => StmtKind::ExternSource(extern_source_of(node)),
             TransformStmt => StmtKind::Transform(transform_of(node)),
-            ImportStmt => StmtKind::Import(import_of(node)),
+            ImportStmt => StmtKind::Import(visibility_of(node), imports_of(node)),
             ImplStmt => StmtKind::Impl(impl_of(node)),
             TraitStmt => StmtKind::Trait(trait_of(node)),
             k => unreachable!("unexpected statement node {k:?}"),
@@ -1555,7 +1590,7 @@ fn record_of(node: &ResolvedNode, kind: RecordKind) -> Record {
                 .collect(),
         )
     } else if child_node(node, VariantList).is_none() {
-        RecordFields::Opaque
+        RecordFields::Unit
     } else {
         let list = child_node(node, VariantList).expect("variant list");
         RecordFields::Variants(
@@ -1565,11 +1600,31 @@ fn record_of(node: &ResolvedNode, kind: RecordKind) -> Record {
                     let name = tokens(v)
                         .find(|t| t.kind().is_ident_like())
                         .expect("variant name");
-                    let tys = nodes(v)
-                        .filter(|n| is_type_kind(n.kind()))
-                        .map(Type::new)
-                        .collect();
-                    spanned(v, (key(name), tys))
+                    let mut fields = SmallVec::new();
+                    let form = if let Some(named) = child_node(v, NamedFields) {
+                        let mut names = Vec::new();
+                        for field in nodes(named).filter(|n| n.kind() == NamedField) {
+                            names.push(key(tokens(field).next().expect("field name")));
+                            let ty = nodes(field)
+                                .find(|n| is_type_kind(n.kind()))
+                                .expect("field type");
+                            fields.push(Type::new(ty));
+                        }
+                        CtorForm::Named(names)
+                    } else if tokens(v).any(|t| t.kind() == LParen) {
+                        fields.extend(nodes(v).filter(|n| is_type_kind(n.kind())).map(Type::new));
+                        CtorForm::Tuple
+                    } else {
+                        CtorForm::Unit
+                    };
+                    spanned(
+                        v,
+                        VariantDecl {
+                            name: key(name),
+                            form,
+                            fields,
+                        },
+                    )
                 })
                 .collect(),
         )
@@ -1633,31 +1688,24 @@ fn extern_source_of(node: &ResolvedNode) -> ExternSource {
     }
 }
 
-fn import_of(node: &ResolvedNode) -> ImportDecl {
-    let path_node = child_node(node, PathKind).expect("import target path");
-    let path = path_of(path_node);
-    // The bound name: the renaming identifier after `as` when present,
-    // otherwise the target path's last segment.
-    let name_token = tokens(node)
-        .skip_while(|t| t.kind() != AsKw)
-        .skip(1) // the `as` token itself is identifier-like
-        .find(|t| t.kind().is_ident_like())
-        .unwrap_or_else(|| {
-            tokens(path_node)
-                .filter(|t| t.kind().is_ident_like())
-                .last()
-                .expect("non-empty path")
-        });
-    let ns = token_span(name_token);
-    ImportDecl {
-        visibility: visibility_of(node),
-        name: Spanned {
-            value: key(name_token),
-            start: ns.start,
-            end: ns.end,
-        },
-        path,
-    }
+fn imports_of(node: &ResolvedNode) -> Vec<ImportDecl> {
+    import_bindings(node)
+        .into_iter()
+        .map(|binding| {
+            let mut segments: SmallVec<[TokenKey; 2]> =
+                binding.path.iter().copied().map(key).collect();
+            let basename = segments.pop().expect("non-empty path");
+            let site = token_span(binding.site);
+            ImportDecl {
+                name: Spanned {
+                    value: key(binding.name),
+                    start: site.start,
+                    end: site.end,
+                },
+                path: Path { basename, segments },
+            }
+        })
+        .collect()
 }
 
 fn transform_of(node: &ResolvedNode) -> TransformScript {
@@ -1949,7 +1997,7 @@ mod tests {
     #[test]
     fn views_regional_and_struct() {
         let parse = parse(
-            "struct [regional] L<T> { v: T, next: [field] L<T> }\nregional fn push<T>(c : [flex] L<T>, e : T) { c->next := Nullable::NonNull{c} }",
+            "struct [regional] L<T> { v: T, next: [field] L<T> }\nregional fn push<T>(c : [flex] L<T>, e : T) { c->next := Nullable::NonNull(c) }",
         );
         let prog = program(&parse.root);
         assert_eq!(prog.len(), 2);
@@ -1974,13 +2022,45 @@ mod tests {
         assert_eq!(prog.len(), 3);
         let cases = [("math", "math"), ("arr", "array"), ("rt", "sqrt")];
         for (stmt, (name, basename)) in prog.iter().zip(cases) {
-            let StmtKind::Import(decl) = stmt.kind() else {
+            let StmtKind::Import(visibility, decls) = stmt.kind() else {
                 panic!("expected an import");
+            };
+            let [decl] = decls.as_slice() else {
+                panic!("expected one binding");
             };
             assert_eq!(parse.resolver().resolve(decl.name.value), name);
             assert_eq!(parse.resolver().resolve(decl.path.basename), basename);
-            assert_eq!(decl.visibility, Visibility::Private);
+            assert_eq!(visibility, Visibility::Private);
         }
+    }
+
+    #[test]
+    fn views_import_groups() {
+        let source = "import a::{b, c::{d as e, self}, self as f};";
+        let parse = parse(source);
+        let prog = program(&parse.root);
+        let StmtKind::Import(_, decls) = prog[0].kind() else {
+            panic!("expected an import");
+        };
+        let resolve = |key| parse.resolver().resolve(key);
+        let shown: Vec<(&str, String, &str)> = decls
+            .iter()
+            .map(|decl| {
+                let path = decl.path.segments.iter().chain([&decl.path.basename]);
+                let path: Vec<&str> = path.map(|key| resolve(*key)).collect();
+                let site = &source[decl.name.start as usize..decl.name.end as usize];
+                (resolve(decl.name.value), path.join("::"), site)
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("b", "a::b".to_owned(), "b"),
+                ("e", "a::c::d".to_owned(), "e"),
+                ("c", "a::c".to_owned(), "self"),
+                ("f", "a".to_owned(), "f"),
+            ]
+        );
     }
 
     #[test]

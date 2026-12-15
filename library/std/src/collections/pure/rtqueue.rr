@@ -35,35 +35,35 @@ fn exec<T>(rotation : Rotation<T>) -> Rotation<T> {
             front_reversed,
             List::Cons(y, rear),
             rear_reversed
-        ) => Rotation::Reversing {
+        ) => Rotation::Reversing(
             ok + 1,
             front,
-            List::Cons { x, front_reversed },
+            List::Cons(x, front_reversed),
             rear,
-            List::Cons { y, rear_reversed }
-        },
+            List::Cons(y, rear_reversed)
+        ),
         Rotation::Reversing(
             ok,
             List::Nil,
             front_reversed,
             List::Cons(y, List::Nil),
             rear_reversed
-        ) => Rotation::Appending {
+        ) => Rotation::Appending(
             ok,
             front_reversed,
-            List::Cons { y, rear_reversed }
-        },
+            List::Cons(y, rear_reversed)
+        ),
         Rotation::Appending(0, _, rear_reversed) =>
-            Rotation::Done { rear_reversed },
+            Rotation::Done(rear_reversed),
         Rotation::Appending(
             ok,
             List::Cons(x, front_reversed),
             rear_reversed
-        ) => Rotation::Appending {
+        ) => Rotation::Appending(
             ok - 1,
             front_reversed,
-            List::Cons { x, rear_reversed }
-        },
+            List::Cons(x, rear_reversed)
+        ),
         other => other
     }
 }
@@ -71,17 +71,17 @@ fn exec<T>(rotation : Rotation<T>) -> Rotation<T> {
 fn invalidate<T>(rotation : Rotation<T>) -> Rotation<T> {
     match rotation {
         Rotation::Reversing(ok, front, front_reversed, rear, rear_reversed) =>
-            Rotation::Reversing {
+            Rotation::Reversing(
                 ok - 1,
                 front,
                 front_reversed,
                 rear,
                 rear_reversed
-            },
+            ),
         Rotation::Appending(0, _, List::Cons(_, rear_reversed)) =>
-            Rotation::Done { rear_reversed },
+            Rotation::Done(rear_reversed),
         Rotation::Appending(ok, front_reversed, rear_reversed) =>
-            Rotation::Appending { ok - 1, front_reversed, rear_reversed },
+            Rotation::Appending(ok - 1, front_reversed, rear_reversed),
         other => other
     }
 }
@@ -112,13 +112,13 @@ fn check<T>(queue : Queue<T>) -> Queue<T> {
         exec_twice(Queue {
             len_front: queue.len_front + queue.len_rear,
             front: queue.front,
-            rotation: Rotation::Reversing {
+            rotation: Rotation::Reversing(
                 0,
                 queue.front,
                 List::Nil,
                 queue.rear,
                 List::Nil
-            },
+            ),
             len_rear: 0,
             rear: List::Nil
         })
@@ -159,14 +159,14 @@ impl<T> Queue<T> {
             front: self.front,
             rotation: self.rotation,
             len_rear: self.len_rear + 1,
-            rear: List::Cons { value, self.rear }
+            rear: List::Cons(value, self.rear)
         })
     }
 
     /// Removes the first element, preserving the previous queue value.
     pub fn uncons(self : Self) -> Pop<T> {
         match self.front {
-            List::Cons(value, front) => Pop::Pop {
+            List::Cons(value, front) => Pop::Pop(
                 value,
                 check(Queue {
                     len_front: self.len_front - 1,
@@ -175,7 +175,7 @@ impl<T> Queue<T> {
                     len_rear: self.len_rear,
                     rear: self.rear
                 })
-            },
+            ),
             List::Nil => Pop::Empty
         }
     }

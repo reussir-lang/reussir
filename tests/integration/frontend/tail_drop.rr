@@ -15,22 +15,22 @@ pub struct Node { value: u64, next: Nullable<Node> }
 pub enum A { End, Next(u64, B) }
 pub enum B { End, Next(u64, A) }
 
-pub fn nil() -> List { List::Nil{} }
+pub fn nil() -> List { List::Nil }
 pub fn cons(n: u64, next: List) -> List {
-    if n % 2 == 0 { List::Cons{Box{value: n}, next} } else { List::Wide{n, n, next} }
+    if n % 2 == 0 { List::Cons(Box{value: n}, next) } else { List::Wide(n, n, next) }
 }
 fn head(x: List) -> u64 {
     match x { List::Nil => 0, List::Cons(n, _) => n.value, List::Wide(n, _, _) => n }
 }
 pub fn shared(x: List) -> u64 { head(x) + head(x) }
 pub fn node(n: u64, next: Nullable<Node>) -> Nullable<Node> {
-    Nullable::NonNull{Node{value: n, next: next}}
+    Nullable::NonNull(Node{value: n, next: next})
 }
 pub fn node_head(x: Nullable<Node>) -> u64 {
     match x { Nullable::Null => 0, Nullable::NonNull(n) => n.value }
 }
-pub fn a_nil() -> A { A::End{} }
-pub fn a_cons(n: u64, next: A) -> A { A::Next{n, B::Next{n, next}} }
+pub fn a_nil() -> A { A::End }
+pub fn a_cons(n: u64, next: A) -> A { A::Next(n, B::Next(n, next)) }
 pub fn a_head(x: A) -> u64 { match x { A::End => 0, A::Next(n, _) => n } }
 
 extern "C" trampoline "tail_nil" = nil;

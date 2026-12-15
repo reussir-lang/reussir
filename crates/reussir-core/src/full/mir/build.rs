@@ -74,7 +74,7 @@ pub fn parse_program<'tcx>(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Parsed<'tcx
         }
         if r.placement.is_some()
             && (!matches!(r.default_cap, raw::DefCap::Value)
-                || !matches!(&r.body, raw::RecordBody::Compound(fields) if fields.is_empty()))
+                || !matches!(&r.body, raw::RecordBody::Compound(_, fields) if fields.is_empty()))
         {
             return Err("a placement marker must be a non-generic, zero-field value struct".into());
         }
@@ -180,7 +180,7 @@ impl<'tcx> Builder<'_, 'tcx> {
     /// ground layout) from its parsed declaration.
     fn record(&mut self, r: &raw::RecordDecl) -> mir::RecordInstance<'tcx> {
         let layout = match &r.body {
-            raw::RecordBody::Compound(members) => {
+            raw::RecordBody::Compound(form, members) => {
                 let ms: Vec<mir::Member<'tcx>> = members
                     .iter()
                     .map(|m| mir::Member {
@@ -189,7 +189,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                         name: m.name.as_deref().map(|s| self.sym(s)),
                     })
                     .collect();
-                mir::RecordLayout::Compound(self.tcx.alloc_slice(&ms))
+                mir::RecordLayout::Compound(*form, self.tcx.alloc_slice(&ms))
             }
             raw::RecordBody::Variant(variants) => {
                 let vs: Vec<mir::VariantDef<'tcx>> = variants
@@ -199,6 +199,10 @@ impl<'tcx> Builder<'_, 'tcx> {
                         mir::VariantDef {
                             name: self.sym(&v.name),
                             symbol: self.sym(&v.symbol),
+                            form: v.form.map_names(|names| {
+                                let names = names.iter().map(|n| self.sym(n)).collect::<Vec<_>>();
+                                self.tcx.alloc_slice(&names)
+                            }),
                             fields: self.tcx.intern_tys(&fields),
                         }
                     })
@@ -1064,6 +1068,28 @@ mod tests {
     }
 
     #[test]
+    fn roundtrips_constructor_forms_and_named_variants() {
+        let source = r#"
+            pub struct [value] Unit;
+            pub struct [value] Empty();
+            pub struct [value] Named {}
+            pub enum [value] Item<T> { Missing, Empty(), Blank {}, Pair(T, T), Entry { key: T, value: T } }
+            pub fn make(k: i32) -> (Unit, Empty, Named, Item<i32>) {
+                (Unit, Empty(), Named {}, Item::Entry { value: 1, key: k })
+            }
+            pub fn read(item: Item<i32>) -> i32 {
+                match item {
+                    Item::Entry { value, .. } => value,
+                    Item::Pair(.., last) => last,
+                    _ => 0,
+                }
+            }
+        "#;
+        roundtrip(source);
+        roundtrip_with_locations(source);
+    }
+
+    #[test]
     fn roundtrips_structural_tuples_and_destructuring() {
         roundtrip(
             r#"
@@ -1311,7 +1337,7 @@ mod tests {
             #[ffi(import)]
             pub fn push<T>(v: Vec<T>, x: T) -> Vec<T> [{ RVec::push(v, x) }];
 
-            pub fn use_it() -> Vec<Item> { push(new<Item>(), Item{1}) }
+            pub fn use_it() -> Vec<Item> { push(new<Item>(), Item { value: 1 }) }
             "#,
         );
     }
@@ -1415,7 +1441,7 @@ mod tests {
                 Arc<Data> { value: v }
             }
             pub fn make_some() -> Arc<Opt<i64>> {
-                Arc<Opt<i64>>::Some{1}
+                Arc<Opt<i64>>::Some(1)
             }
             pub fn read(a: Arc<Data>) -> i64 {
                 a.value
@@ -1503,7 +1529,7 @@ mod tests {
         // `_RNvI…lE…`), and the `@sym Name(..)` form must survive print → parse.
         roundtrip(
             "pub enum Opt<T> { None, Some(T) } \
-             pub fn wrap(x: i32) -> Opt<i32> { Opt::Some{x} }",
+             pub fn wrap(x: i32) -> Opt<i32> { Opt::Some(x) }",
         );
     }
 

@@ -40,7 +40,7 @@ fn lookup(env: Env, key: i64) -> Value {
 }
 
 fn build(n: i64, tail: Env) -> Env {
-    if n == 0 { tail } else { build(n - 1, Env::Bind{n, Value::Found{n * 3}, tail}) }
+    if n == 0 { tail } else { build(n - 1, Env::Bind(n, Value::Found(n * 3), tail)) }
 }
 
 fn value(v: Value) -> i64 {
@@ -58,7 +58,7 @@ extern "C" trampoline "last_use" = last_use;
 fn rebuild(env: Env) -> Env {
     match env {
         Env::Nil => Env::Nil,
-        Env::Bind(k, value, tail) => Env::Bind{k, value, rebuild(tail)}
+        Env::Bind(k, value, tail) => Env::Bind(k, value, rebuild(tail))
     }
 }
 

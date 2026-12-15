@@ -1230,7 +1230,7 @@ transform [{
             pub enum List { Nil, Cons(i64, List) }
             fn use_tag(t: Tag) -> i64 { 0 }
             fn use_list(l: List) -> i64 { 0 }
-            pub fn entry(n: i64) -> i64 { use_tag(Tag::B{n}) + use_list(List::Nil) }
+            pub fn entry(n: i64) -> i64 { use_tag(Tag::B(n)) + use_list(List::Nil) }
             extern "C" trampoline "entry" = entry;
         "#;
         let context = crate::testing::context();
@@ -1723,7 +1723,7 @@ transform [{
         let src = r#"
             pub enum [value] Shape { Dot, Segment(i64, i64) }
             pub fn dot() -> Shape { Shape::Dot }
-            pub fn segment(x: i64, y: i64) -> Shape { Shape::Segment{x, y} }
+            pub fn segment(x: i64, y: i64) -> Shape { Shape::Segment(x, y) }
         "#;
         let mlir = lower_source(src);
         assert!(mlir.contains("!reussir.record<variant"), "{mlir}");
@@ -1743,7 +1743,7 @@ transform [{
         // in-progress handle).
         let src = r#"
             pub enum IntList { Nil, Cons(i64, IntList) }
-            pub fn one(x: i64) -> IntList { IntList::Cons{x, IntList::Nil} }
+            pub fn one(x: i64) -> IntList { IntList::Cons(x, IntList::Nil) }
         "#;
         let mlir = lower_source(src);
         assert!(mlir.contains("!reussir.record<variant"), "{mlir}");
@@ -1841,12 +1841,12 @@ transform [{
         // Assigning through a mutable `[field]` link on a `flex` regional record:
         // the record's `[field]` member lowers to a `nullable<rc<…>>` slot; the
         // assignment borrows the record at `flex`, projects the slot to a writable
-        // `field`-capability reference, builds the `Nullable::NonNull{..}` value
+        // `field`-capability reference, builds the `Nullable::NonNull(..)` value
         // (`reussir.nullable.create`), and stores it (`reussir.ref.store`).
         let src = r#"
             pub struct [regional] TestCell { v: i64, next: [field] TestCell }
             regional fn set(c: [flex] TestCell, x: [flex] TestCell) -> i64 {
-                c->next := Nullable::NonNull{x};
+                c->next := Nullable::NonNull(x);
                 c.v
             }
         "#;
@@ -1891,7 +1891,7 @@ transform [{
         let src = r#"
             pub enum List<T> { Nil, Cons(T, List<T>) }
             pub fn make() -> Arc<List<i64>> {
-                Arc<List<i64>>::Cons{1, Arc<List<i64>>::Nil}
+                Arc<List<i64>>::Cons(1, Arc<List<i64>>::Nil)
             }
         "#;
         let mlir = lower_source(src);
@@ -1952,34 +1952,6 @@ transform [{
     }
 
     #[test]
-    fn arc_of_array_reports_unimplemented_lowering() {
-        // An array (or closure) is a valid `Arc` inner at the type level, but
-        // only the `[shared]` record lowering has landed — keep the gap an
-        // explicit error rather than a malformed box.
-        let src = r#"
-            pub fn f(x: Arc<[f64; 8]>) -> Arc<[f64; 8]> { x }
-        "#;
-        let context = crate::testing::context();
-        in_arena(|tcx| {
-            let interner = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
-            let parse = reussir_syntax::parse_with_interner(src, interner.clone());
-            assert!(parse.ok(), "parse errors: {:#?}", parse.errors);
-            let prog = surface::program(&parse.root);
-            let elab = elaborate(tcx, &prog, &interner);
-            assert!(!elab.has_errors(), "{:#?}", elab.reports);
-            let (full, reports) = monomorphize(&elab.mono_input());
-            assert!(reports.is_empty(), "{reports:#?}");
-            let err = lower_program(&context, tcx, &full, None, None, LinkagePolicy::Jit, &[])
-                .expect_err("an arc'd array must not lower yet");
-            assert!(
-                err.to_string()
-                    .contains("arc'd arrays and closures do not lower yet"),
-                "unexpected error: {err}"
-            );
-        });
-    }
-
-    #[test]
     fn rejects_nullable_over_a_non_pointer_element() {
         // The frontend's pointer-like check for a `Nullable` inner is
         // conservative and passes a `[value]` record; that record lowers to an
@@ -1987,7 +1959,7 @@ transform [{
         // it to an explicit error rather than a malformed `nullable<record<…>>`.
         let src = r#"
             pub struct [value] Pair { a: i64 }
-            fn wrap(p: Pair) -> Nullable<Pair> { Nullable::NonNull{ p } }
+            fn wrap(p: Pair) -> Nullable<Pair> { Nullable::NonNull(p) }
         "#;
         let context = crate::testing::context();
         in_arena(|tcx| {
@@ -2013,14 +1985,14 @@ transform [{
         // The canonical loop-back shape, now that a `[field]` slot's null is
         // colored `flex`: construct a `flex` `TestCell` whose `[field]` `next` is
         // `Nullable::Null` (a null nullable), then link it to itself
-        // (`c->next := Nullable::NonNull{c}`) and read a scalar back. Exercises
+        // (`c->next := Nullable::NonNull(c)`) and read a scalar back. Exercises
         // `[field]` construction (null + record-with-nullable-member layout) and
         // assignment together, all the way through the lowering pipeline.
         let src = r#"
             pub struct [regional] TestCell { v: i64, next: [field] TestCell }
             regional fn loop_back(seed: i64) -> i64 {
                 let c = TestCell { v: seed, next: Nullable::Null };
-                c->next := Nullable::NonNull{c};
+                c->next := Nullable::NonNull(c);
                 c.v
             }
             pub fn run(n: i64) -> i64 { regional { loop_back(n) } }

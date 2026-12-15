@@ -27,6 +27,7 @@ pub mod ty;
 // The elaboration passes.
 pub mod check;
 pub mod const_eval;
+mod constructor;
 pub mod ctxt;
 pub mod externs;
 pub mod feature_use;
@@ -1741,7 +1742,7 @@ mod tests {
         use crate::surface::Visibility::{Private, Public};
 
         check(
-            "pub struct S { pub a: i64, b: i64 }\nstruct P(pub i64, bool)",
+            "pub struct S { pub a: i64, b: i64 }\nstruct P(pub i64, bool);",
             |elab, _| {
                 let fields_of = |name: &str| {
                     elab.records
@@ -2941,7 +2942,7 @@ mod tests {
                  match n { Nat::Zero => Nat::Zero, Nat::Succ(m) => m }\n\
              }\n\
              fn negate(n: Nat) -> Int {\n\
-                 match n { Nat::Zero => Int::OfNat{Nat::Zero}, Nat::Succ(m) => Int::NegSucc{m} }\n\
+                 match n { Nat::Zero => Int::OfNat(Nat::Zero), Nat::Succ(m) => Int::NegSucc(m) }\n\
              }\n\
              pub fn is_negative(i: Int) -> bool {\n\
                  match i { Int::OfNat(_) => false, Int::NegSucc(_) => true }\n\
@@ -2961,8 +2962,8 @@ mod tests {
             "pub fn f(a: Arc<Nat>, b: Arc<Nat>) -> Arc<Nat> { a * b + 1 }\n\
              pub fn g(a: Arc<Int>) -> bool { a < -3 }\n\
              pub fn h(n: Arc<Nat>) -> Arc<Nat> { match n { Nat::Zero => 0, Nat::Succ(m) => m } }\n\
-             pub fn s(n: Arc<Nat>) -> Arc<Nat> { Arc<Nat>::Succ{n} }\n\
-             pub fn i(n: Arc<Nat>) -> Arc<Int> { Arc<Int>::OfNat{n} }\n\
+             pub fn s(n: Arc<Nat>) -> Arc<Nat> { Arc<Nat>::Succ(n) }\n\
+             pub fn i(n: Arc<Nat>) -> Arc<Int> { Arc<Int>::OfNat(n) }\n\
              pub fn c(x: u64) -> Arc<Nat> { x as Arc<Nat> }",
             |elab, _| {
                 assert!(!elab.has_errors(), "{:#?}", elab.reports);
@@ -3094,10 +3095,10 @@ mod tests {
     #[test]
     fn arc_bigint_constructors_build_within_the_atomic_group() {
         check_with_bigint(
-            "pub fn zero() -> Arc<Nat> { Arc<Nat>::Zero{} }\n\
-             pub fn two() -> Arc<Nat> { Arc<Nat>::Succ{Arc<Nat>::Succ{Arc<Nat>::Zero{}}} }\n\
-             pub fn of(k: Arc<Nat>) -> Arc<Int> { Arc<Int>::OfNat{k} }\n\
-             pub fn neg(k: Arc<Nat>) -> Arc<Int> { Arc<Int>::NegSucc{k} }",
+            "pub fn zero() -> Arc<Nat> { Arc<Nat>::Zero }\n\
+             pub fn two() -> Arc<Nat> { Arc<Nat>::Succ(Arc<Nat>::Succ(Arc<Nat>::Zero)) }\n\
+             pub fn of(k: Arc<Nat>) -> Arc<Int> { Arc<Int>::OfNat(k) }\n\
+             pub fn neg(k: Arc<Nat>) -> Arc<Int> { Arc<Int>::NegSucc(k) }",
             |elab, _| {
                 assert!(!elab.has_errors(), "{:#?}", elab.reports);
                 let (_, reports) = crate::full::mono::monomorphize(&elab.mono_input());
@@ -3106,9 +3107,9 @@ mod tests {
         );
         // A plain payload is never re-colored.
         check_with_bigint(
-            "pub fn succ(m: Nat) -> Arc<Nat> { Arc<Nat>::Succ{m} }\n\
-             pub fn of(k: Nat) -> Arc<Int> { Arc<Int>::OfNat{k} }\n\
-             pub fn neg(k: Nat) -> Arc<Int> { Arc<Int>::NegSucc{k} }",
+            "pub fn succ(m: Nat) -> Arc<Nat> { Arc<Nat>::Succ(m) }\n\
+             pub fn of(k: Nat) -> Arc<Int> { Arc<Int>::OfNat(k) }\n\
+             pub fn neg(k: Nat) -> Arc<Int> { Arc<Int>::NegSucc(k) }",
             |elab, _| {
                 let errors: Vec<&str> = elab.reports.iter().map(|r| r.message.as_str()).collect();
                 assert_eq!(errors.len(), 3, "{errors:#?}");
@@ -3498,7 +3499,7 @@ mod tests {
                 (&["cmp"], include_str!("../../../library/core/src/cmp.rr")),
                 (&["num"], include_str!("../../../library/core/src/num.rr")),
                 (&["ops"], include_str!("../../../library/core/src/ops.rr")),
-                (&["t"], "pub fn one(n: Nat) -> Nat { Nat::Succ{n} }"),
+                (&["t"], "pub fn one(n: Nat) -> Nat { Nat::Succ(n) }"),
             ],
             FeatureSet::from_fn(|f| f != Feature::Rcgmp),
             |elab, _| {
@@ -4346,7 +4347,7 @@ pub struct Rect { pub w: i64 }",
     fn vis_package(consumer: &str, f: impl Fn(&[crate::semi::ctxt::Report])) {
         let defs = r#"
             pub struct S { pub a: i64, b: i64 }
-            pub struct P(pub i64, i64)
+            pub struct P(pub i64, i64);
             pub struct [regional] R { hidden: [field] R }
         "#;
         check_package(
@@ -4419,7 +4420,7 @@ pub struct Rect { pub w: i64 }",
             },
         );
         vis_package(
-            "pub fn make() -> super::a::P { super::a::P { 1, 2 } }",
+            "pub fn make() -> super::a::P { super::a::P(1, 2) }",
             |reports| {
                 assert!(
                     reports.iter().any(|r| r.message
@@ -4449,6 +4450,157 @@ pub struct Rect { pub w: i64 }",
             .iter()
             .find(|f| elab.sym(f.name) == name)
             .expect("function not found")
+    }
+
+    #[test]
+    fn resolves_positional_constructors_in_the_value_namespace() {
+        check(
+            r#"
+            struct Pair<T>(T, T);
+            enum Maybe<T> { Some(T), None }
+            import Maybe::Some as wrap;
+            fn make(x: i32) -> Maybe<Pair<i32>> { wrap(Pair(x, 2)) }
+            fn explicit(x: i32) -> Maybe<i32> { Maybe<i32>::Some(x) }
+            fn shadow(Pair: i32 -> i32) -> i32 { Pair(1) }
+            fn Upper(x: i32) -> i32 { x }
+            fn call() -> i32 { Upper(1) }
+            "#,
+            |_, _| {},
+        );
+    }
+
+    #[test]
+    fn constructor_patterns_use_the_declared_fields_and_arguments() {
+        check(
+            r#"
+            struct Marker;
+            struct Wrap<T>(T);
+            struct Pair<T> { first: T, second: bool }
+            enum Item<T> { Empty, Named { id: i32, data: T }, Tuple(T, bool, i32) }
+            import Item::Named as Entry;
+            import Item::Empty as Nothing;
+            fn make(id: i32) -> Item<Wrap<Marker>> {
+                Entry { data: Wrap::<Marker>(Marker), id }
+            }
+            fn read(x: Item<Wrap<Marker>>) -> i32 {
+                match x {
+                    Entry { data: Wrap(Marker), id } => id,
+                    Item::Tuple(.., n) => n,
+                    Nothing => 0,
+                }
+            }
+            fn destructure(x: Pair<(i32, bool, i32)>) -> i32 {
+                let Pair { first: (a, .., b), .. } = x;
+                let Wrap { 0: result } = Wrap { 0: a + b };
+                result
+            }
+            fn split(x: Pair<i32>) -> i32 {
+                match x {
+                    Pair { second: true, first } => first,
+                    Pair { second: false, .. } => 0,
+                }
+            }
+            "#,
+            |_, _| {},
+        );
+    }
+
+    #[test]
+    fn unqualified_patterns_prefer_the_scrutinees_variants() {
+        check(
+            r#"
+            struct Case { number: i32 }
+            enum Entry { Case(i32), Other }
+            fn read(e: Entry) -> i32 {
+                match e { Case(n) => n, Other => 0 }
+            }
+            "#,
+            |_, _| {},
+        );
+    }
+
+    #[test]
+    fn invalid_constructor_shapes_and_patterns_are_diagnostics() {
+        for (source, error) in [
+            (
+                "struct S { x: i32 } fn f() -> S { S(1) }",
+                "requires braces",
+            ),
+            (
+                "struct S(i32); fn f(x: i32) -> S { S { x } }",
+                "has no field `x`",
+            ),
+            ("struct S(); fn f() -> S { S }", "requires parentheses"),
+            ("struct S; fn f() -> S { S() }", "unit constructor"),
+            ("struct S {} fn f() -> S { S }", "requires braces"),
+            ("enum E { V { x: i32, x: i32 } }", "duplicate field"),
+            (
+                "enum E { V(i32) } fn f(x: E) { match x { E::V { a } => {} } }",
+                "has no field `a`",
+            ),
+            (
+                "enum E { A, B } fn f(x: E) { let E::A = x; }",
+                "irrefutable pattern",
+            ),
+            (
+                "struct A(i32); struct B(i32); fn f(x: A) { let B(_) = x; }",
+                "does not match",
+            ),
+            (
+                "enum A { X } enum B { Y, X } fn f(x: A) { match x { B::X => {} } }",
+                "does not match",
+            ),
+            (
+                "struct P { x: i32, y: bool } fn f(p: P) { let P { x } = p; }",
+                "missing field `y`",
+            ),
+            (
+                "struct P { x: i32 } fn f(p: P) { let P { x, x: y } = p; }",
+                "given more than once",
+            ),
+            (
+                "struct P { b: bool } fn f(p: P) { match p { P { b: true } => {} } }",
+                "non-exhaustive",
+            ),
+            (
+                "fn f(x: Nullable<str>) { match x { Nullable::Null() => {}, _ => {} } }",
+                "unit constructor",
+            ),
+        ] {
+            assert!(
+                has_error(source, error),
+                "{source}: {:?}",
+                reports_of(source)
+            );
+        }
+    }
+
+    #[test]
+    fn patterns_may_omit_private_fields() {
+        vis_package(
+            "pub fn read(s: super::a::S, t: super::a::P) -> i64 {
+                let super::a::S { a, .. } = s;
+                match t { super::a::P(b, ..) => a + b }
+            }",
+            |reports| assert!(reports.is_empty(), "{reports:#?}"),
+        );
+        vis_package(
+            "pub fn read(s: super::a::S, t: super::a::P) -> i64 {
+                let super::a::S { b, .. } = s;
+                match t { super::a::P(.., c) => b + c }
+            }",
+            |reports| {
+                for expected in [
+                    "field `b` of record `p::a::S` is private",
+                    "field `1` of record `p::a::P` is private",
+                ] {
+                    assert!(
+                        reports.iter().any(|r| r.message == expected),
+                        "{reports:#?}"
+                    );
+                }
+            },
+        );
     }
 
     #[test]
@@ -4527,7 +4679,7 @@ pub struct Rect { pub w: i64 }",
             "struct [regional] TestCell<T> { v: T, next: [field] TestCell<T> }\n\
              regional fn build(seed: i32) -> i32 {\n\
                  let c = TestCell { v: seed, next: Nullable::Null };\n\
-                 c->next := Nullable::NonNull{c};\n\
+                 c->next := Nullable::NonNull(c);\n\
                  0\n\
              }",
             |elab, _tcx| {
@@ -4922,7 +5074,7 @@ pub struct Rect { pub w: i64 }",
         let full = printed_hir(
             "enum List<T> { Nil, Cons(T, List<T>) }\n\
              fn len(l: List<i64>) -> i64 { match l { List::Nil => 0, List::Cons(x, xs) => 1 + len(xs) } }\n\
-             fn make() -> List<i64> { List::Cons{1, List::Nil} }",
+             fn make() -> List<i64> { List::Cons(1, List::Nil) }",
         );
         // A record import covers type annotations, constructors (incl.
         // nullary), and pattern qualifiers; `LL` also exercises a binding
@@ -4932,7 +5084,7 @@ pub struct Rect { pub w: i64 }",
              import List as L;\n\
              import L as LL;\n\
              fn len(l: L<i64>) -> i64 { match l { LL::Nil => 0, L::Cons(x, xs) => 1 + len(xs) } }\n\
-             fn make() -> LL<i64> { L::Cons{1, LL::Nil} }",
+             fn make() -> LL<i64> { L::Cons(1, LL::Nil) }",
         );
         assert_eq!(full, abbreviated);
     }
@@ -5257,7 +5409,7 @@ pub struct Rect { pub w: i64 }",
         let src = "struct Pair { a: i32 }\n\
                    enum Opt<T> { None, Some(T) }\n\
                    fn f(v: i32) -> Arc<Pair> { Arc<Pair> { a: v } }\n\
-                   fn g() -> Arc<Opt<i32>> { Arc<Opt<i32>>::Some{1} }\n\
+                   fn g() -> Arc<Opt<i32>> { Arc<Opt<i32>>::Some(1) }\n\
                    fn h() -> Arc<Opt<i32>> { Arc<Opt<i32>>::None }";
         assert!(reports_of(src).is_empty(), "{:#?}", reports_of(src));
     }
@@ -5305,7 +5457,7 @@ pub struct Rect { pub w: i64 }",
         // atomic world demands an arc'd one names the SCC promotion and
         // says how to fix it …
         let creation = "enum List<T> { Nil, Cons(T, List<T>) }\n\
-                        fn f(x: i32) -> i32 { Arc<List<i32>>::Cons{x, List::Nil}; 0 }";
+                        fn f(x: i32) -> i32 { Arc<List<i32>>::Cons(x, List::Nil); 0 }";
         assert!(
             has_error(
                 creation,
@@ -5374,7 +5526,7 @@ pub struct Rect { pub w: i64 }",
         let src = "struct Inner { v: i64 }\n\
                    enum Tree { Leaf, Node(Arc<Inner>, Tree, Tree) }\n\
                    fn node(h: Arc<Inner>, l: Arc<Tree>, r: Arc<Tree>) -> Arc<Tree> {\n\
-                       Arc<Tree>::Node{h, l, r}\n\
+                       Arc<Tree>::Node(h, l, r)\n\
                    }\n\
                    fn header(t: Arc<Tree>) -> Arc<Inner> {\n\
                        match t {\n\
@@ -5425,7 +5577,7 @@ pub struct Rect { pub w: i64 }",
         // and matching through the arc binds the tail at its promoted type.
         let ok = "enum List<T> { Nil, Cons(T, List<T>) }\n\
                   fn cons(x: i32, xs: Arc<List<i32>>) -> Arc<List<i32>> {\n\
-                      Arc<List<i32>>::Cons{x, xs}\n\
+                      Arc<List<i32>>::Cons(x, xs)\n\
                   }\n\
                   fn tail(l: Arc<List<i32>>) -> Arc<List<i32>> {\n\
                       match l {\n\
@@ -5436,7 +5588,7 @@ pub struct Rect { pub w: i64 }",
         assert!(reports_of(ok).is_empty(), "{:#?}", reports_of(ok));
         // A bare tail cannot enter the atomic world implicitly.
         let bad = "enum List<T> { Nil, Cons(T, List<T>) }\n\
-                   fn f(x: i32) -> i32 { Arc<List<i32>>::Cons{x, List::Nil}; 0 }";
+                   fn f(x: i32) -> i32 { Arc<List<i32>>::Cons(x, List::Nil); 0 }";
         assert!(!reports_of(bad).is_empty(), "{:#?}", reports_of(bad));
     }
 
@@ -5685,7 +5837,7 @@ pub struct Rect { pub w: i64 }",
         // its region — is a flexivity mismatch against that flex slot.
         let src = "struct [regional] TestCell { v: i32, next: [field] TestCell }\n\
                    fn frozen() -> TestCell { regional { TestCell { v: 0, next: Nullable::Null } } }\n\
-                   regional fn t(c: [flex] TestCell) -> i32 { c->next := Nullable::NonNull{ frozen() }; c.v }";
+                   regional fn t(c: [flex] TestCell) -> i32 { c->next := Nullable::NonNull(frozen()); c.v }";
         assert!(
             has_error(src, "flexivity mismatch"),
             "{:#?}",

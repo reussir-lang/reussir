@@ -39,7 +39,7 @@ fn enum_debug_info_is_a_discriminated_variant_part() {
         fn see_shape(s: Shape) -> i64 { let k = 0; k }
         fn see_list(l: List) -> i64 { let z = 0; z }
         pub fn run(n: i64) -> i64 {
-            see_shape(Shape::Rect{n, n + 1}) + see_list(List::Cons{n, List::Nil})
+            see_shape(Shape::Rect(n, n + 1)) + see_list(List::Cons(n, List::Nil))
         }
         extern "C" trampoline "run" = run;
         "#,

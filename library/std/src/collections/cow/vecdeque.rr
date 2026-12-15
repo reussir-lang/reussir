@@ -105,7 +105,7 @@ impl<T> VecDeque<T> {
     /// Returns the front element, or `None` when empty. O(1).
     pub fn front(self : Self) -> Option<T> {
         if raw_len(self.raw) > 0 {
-            Option::Some { raw_front(self.raw) }
+            Option::Some(raw_front(self.raw))
         } else {
             Option::None
         }
@@ -114,7 +114,7 @@ impl<T> VecDeque<T> {
     /// Returns the back element, or `None` when empty. O(1).
     pub fn back(self : Self) -> Option<T> {
         if raw_len(self.raw) > 0 {
-            Option::Some { raw_back(self.raw) }
+            Option::Some(raw_back(self.raw))
         } else {
             Option::None
         }
@@ -124,7 +124,7 @@ impl<T> VecDeque<T> {
     /// end. O(1).
     pub fn get(self : Self, index : u64) -> Option<T> {
         if raw_len(self.raw) > index {
-            Option::Some { raw_get(self.raw, index) }
+            Option::Some(raw_get(self.raw, index))
         } else {
             Option::None
         }

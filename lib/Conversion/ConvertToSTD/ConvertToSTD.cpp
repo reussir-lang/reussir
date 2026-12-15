@@ -15,6 +15,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Reussir/Conversion/ConvertToSTD.h"
+#include "Reussir/Analysis/BorrowAnalysis.h"
 #include "Reussir/Conversion/Blake3Symbol.h"
 #include "Reussir/Conversion/RcDecrementExpansion.h"
 #include "Reussir/IR/ReussirDialect.h"
@@ -51,6 +52,7 @@
 #include <mlir/IR/Matchers.h>
 #include <mlir/IR/SymbolTable.h>
 #include <mlir/IR/ValueRange.h>
+#include <mlir/Interfaces/ControlFlowInterfaces.h>
 #include <mlir/Interfaces/ValueBoundsOpInterface.h>
 #include <mlir/Pass/Pass.h>
 #include <mlir/Support/LLVM.h>
@@ -760,10 +762,10 @@ struct ReussirClosureEvalOpRewritePattern
   }
 };
 
-static void cloneArrayWithUniqueViewBody(ReussirArrayWithUniqueViewOp op,
-                                         mlir::Value arrayValue,
-                                         mlir::Value viewValue,
-                                         mlir::PatternRewriter &rewriter) {
+static llvm::SmallVector<mlir::Value>
+inlineArrayWithUniqueViewBody(ReussirArrayWithUniqueViewOp op,
+                              mlir::Value arrayValue, mlir::Value viewValue,
+                              mlir::PatternRewriter &rewriter) {
   mlir::IRMapping mapping;
   mapping.map(op.getBody().front().getArgument(0), viewValue);
   for (mlir::Operation &nestedOp : op.getBody().front().without_terminator())
@@ -780,7 +782,45 @@ static void cloneArrayWithUniqueViewBody(ReussirArrayWithUniqueViewOp op,
     for (mlir::Value operand : yieldOp->getOperands())
       yieldedValues.push_back(mapping.lookupOrDefault(operand));
   }
+  return yieldedValues;
+}
+
+static void cloneArrayWithUniqueViewBody(ReussirArrayWithUniqueViewOp op,
+                                         mlir::Value arrayValue,
+                                         mlir::Value viewValue,
+                                         mlir::PatternRewriter &rewriter) {
+  auto yieldedValues =
+      inlineArrayWithUniqueViewBody(op, arrayValue, viewValue, rewriter);
   mlir::scf::YieldOp::create(rewriter, op.getLoc(), yieldedValues);
+}
+
+// Whether `op`'s array operand is a fresh, unshared box whose reference count
+// is guaranteed to be 1 when `op` runs. Folding these in place avoids an
+// atomic acquire load and dead copy branch that LLVM cannot fold for `Arc`
+// arrays.
+static bool isProvablyUniqueArray(ReussirArrayWithUniqueViewOp op) {
+  mlir::Value array = op.getArray();
+  mlir::Operation *defOp = array.getDefiningOp();
+  if (!defOp)
+    return false;
+  if (auto inst = llvm::dyn_cast<ReussirArrayInstantiateOp>(defOp)) {
+    if (inst.getSkipRc())
+      return false;
+  } else if (!llvm::isa<ReussirArrayCreateOp>(defOp)) {
+    return false;
+  }
+  mlir::Region *home = array.getParentRegion();
+  if (mlir::Region *loop = mlir::getEnclosingRepetitiveRegion(op);
+      loop && !loop->isAncestor(home))
+    return false;
+  for (mlir::Operation *user : array.getUsers()) {
+    if (user == op.getOperation())
+      continue;
+    auto borrow = llvm::dyn_cast<ReussirRcBorrowOp>(user);
+    if (!borrow || !isReadOnlyBorrow(borrow))
+      return false;
+  }
+  return true;
 }
 
 static mlir::Value
@@ -918,7 +958,9 @@ struct ReussirArrayCreateOpRewritePattern
       rewriter.replaceOp(op, created.getRcPtr());
       return mlir::success();
     }
-    auto refType = RefType::get(rewriter.getContext(), arrayType);
+    auto refType =
+        RefType::get(rewriter.getContext(), arrayType, Capability::unspecified,
+                     op.getRcPtr().getType().getAtomicKind());
     auto ref =
         ReussirRcBorrowOp::create(rewriter, loc, refType, created.getRcPtr());
     auto zero = rewriter.createOrFold<mlir::arith::ConstantIndexOp>(loc, 0);
@@ -1051,9 +1093,11 @@ struct ReussirArrayWithUniqueViewOpRewritePattern
     RcType rcType = op.getArray().getType();
     ArrayType arrayType = llvm::cast<ArrayType>(rcType.getElementType());
     mlir::Type viewType = op.getBody().front().getArgument(0).getType();
+    const AtomicKind atomicKind = rcType.getAtomicKind();
+    auto borrowedType = RefType::get(rewriter.getContext(), arrayType,
+                                     Capability::unspecified, atomicKind);
 
     auto makeBorrowedView = [&](mlir::Value array) -> mlir::Value {
-      auto borrowedType = RefType::get(rewriter.getContext(), arrayType);
       auto borrowed =
           ReussirRcBorrowOp::create(rewriter, loc, borrowedType, array);
       return materializeArrayViewValue(loc, rewriter, arrayType,
@@ -1062,7 +1106,6 @@ struct ReussirArrayWithUniqueViewOpRewritePattern
     };
 
     auto makeClonedArray = [&]() -> std::pair<mlir::Value, mlir::Value> {
-      auto borrowedType = RefType::get(rewriter.getContext(), arrayType);
       auto srcRef =
           ReussirRcBorrowOp::create(rewriter, loc, borrowedType, op.getArray());
       llvm::SmallVector<mlir::Value> extents;
@@ -1116,7 +1159,8 @@ struct ReussirArrayWithUniqueViewOpRewritePattern
               rewriter, loc, elementViewType, srcView, offsets, ones, ones);
           auto elementRef = ReussirRefFromMemrefOp::create(
               rewriter, loc,
-              RefType::get(rewriter.getContext(), arrayType.getElementType()),
+              RefType::get(rewriter.getContext(), arrayType.getElementType(),
+                           Capability::unspecified, atomicKind),
               elementView);
           ReussirRefAcquireOp::create(rewriter, loc, elementRef);
         }
@@ -1128,14 +1172,32 @@ struct ReussirArrayWithUniqueViewOpRewritePattern
       auto dstRef = ReussirRcBorrowOp::create(rewriter, loc, borrowedType,
                                               cloned.getResult());
 
-      auto refCount = ReussirRcFetchOp::create(rewriter, loc, op.getArray());
-      auto decremented = mlir::arith::SubIOp::create(
-          rewriter, loc, refCount.getRefCount(),
-          mlir::arith::ConstantIndexOp::create(rewriter, loc, 1));
-      ReussirRcSetOp::create(rewriter, loc, op.getArray(),
-                             decremented.getResult());
+      if (atomicKind == AtomicKind::atomic) {
+        // Other threads can release the source after the uniqueness test.
+        // Emit `rc.dec` so AcquireDropExpansion and TokenReuse handle the
+        // atomic fetch_sub, element drop, and box reuse or deallocation.
+        auto nullableTokenType =
+            NullableType::get(rewriter.getContext(), cloned.getTokenType());
+        ReussirRcDecOp::create(rewriter, loc, nullableTokenType, op.getArray(),
+                               /*destructureTag=*/mlir::IntegerAttr{},
+                               /*boundMembers=*/mlir::DenseI64ArrayAttr{});
+      } else {
+        auto one = mlir::arith::ConstantIndexOp::create(rewriter, loc, 1);
+        auto refCount = ReussirRcFetchOp::create(rewriter, loc, op.getArray());
+        auto decremented = mlir::arith::SubIOp::create(
+            rewriter, loc, refCount.getRefCount(), one);
+        ReussirRcSetOp::create(rewriter, loc, op.getArray(),
+                               decremented.getResult());
+      }
       return {cloned.getResult(), dstRef.getResult()};
     };
+
+    if (isProvablyUniqueArray(op)) {
+      auto results = inlineArrayWithUniqueViewBody(
+          op, op.getArray(), makeBorrowedView(op.getArray()), rewriter);
+      rewriter.replaceOp(op, results);
+      return mlir::success();
+    }
 
     auto isUnique =
         reussir::ReussirRcIsUniqueOp::create(rewriter, loc, op.getArray());

@@ -34,8 +34,7 @@
 import std::collections::cow::vec::Vec;
 import std::collections::pure::list::List;
 import std::option::Option;
-import regex::tree::ByteRegex;
-import regex::tree::Regex;
+import regex::tree::{ByteRegex, Regex};
 
 /// Where the first of two parts ends: the automaton `first` matches up
 /// to there and the automaton `second` from there on.
@@ -128,7 +127,7 @@ fn misplaces(regex: Regex) -> bool {
 pub fn misplaced(rules: List<Regex>, rule: u32) -> Option<u32> {
     match rules {
         Nil => Option::None,
-        Cons(regex, _) if misplaces(regex) => Option::Some { rule },
+        Cons(regex, _) if misplaces(regex) => Option::Some(rule),
         Cons(_, rest) => misplaced(rest, rule + 1)
     }
 }
@@ -139,7 +138,7 @@ fn flat(regex: Regex, after: List<Regex>) -> List<Regex> {
     match regex {
         Concat(first, second) => flat(first, flat(second, after)),
         // Anything else is one part.
-        _ => List::Cons { regex, after }
+        _ => List::Cons(regex, after)
     }
 }
 
@@ -148,7 +147,7 @@ fn branches(regex: Regex, after: List<Regex>) -> List<Regex> {
     match regex {
         Union(first, second) => branches(first, branches(second, after)),
         // Anything else is one branch.
-        _ => List::Cons { regex, after }
+        _ => List::Cons(regex, after)
     }
 }
 
@@ -165,11 +164,11 @@ fn pieces(parts: List<Regex>) -> List<Piece> {
                 Cons(next, _) => Piece {
                     regex,
                     alone,
-                    onward: ByteRegex::Concat { alone, next.onward },
+                    onward: ByteRegex::Concat(alone, next.onward),
                     groups: groups_of(regex) + next.groups
                 }
             };
-            List::Cons { piece, after }
+            List::Cons(piece, after)
         }
     }
 }
@@ -185,7 +184,7 @@ impl Asked {
             code: self.code,
             rules: self.rules,
             spans: self.spans,
-            parts: List::Cons { regexes, self.parts },
+            parts: List::Cons(regexes, self.parts),
             count: self.count + 1,
             registers: self.registers,
             most: self.most
@@ -273,7 +272,7 @@ impl Asked {
     // The questions of a repetition of `inner`: where its last time
     // begins, and the questions of that time.
     fn times(self: Self, what: u64, inner: Regex, from: u64, to: u64) -> Asked {
-        let (asked, body) = self.reads(List::Cons { inner.to_bytes(), List::Nil });
+        let (asked, body) = self.reads(List::Cons(inner.to_bytes(), List::Nil));
         let (asked, last) = asked.ask(what, from, to, body, 0);
         asked.part(inner, last, to)
     }
@@ -296,8 +295,8 @@ impl Asked {
             Cons(first, rest) if first.groups > 0 => match rest {
                 Nil => self.part(first.regex, from, to),
                 Cons(next, _) => {
-                    let (asked, head) = self.reads(List::Cons { first.alone, List::Nil });
-                    let (asked, tail) = asked.reads(List::Cons { next.onward, List::Nil });
+                    let (asked, head) = self.reads(List::Cons(first.alone, List::Nil));
+                    let (asked, tail) = asked.reads(List::Cons(next.onward, List::Nil));
                     let (asked, between) = asked.ask(splits(), from, to, head, tail);
                     asked.part(first.regex, from, between).parts(rest, between, to)
                 }

@@ -42,7 +42,7 @@ fn touch(w : Wrapped) -> u64 {
 }
 
 pub fn main() -> i64 {
-    let h = Holder::Payload { 7, push(new<i64>(), 42) };
+    let h = Holder::Payload(7, push(new<i64>(), 42));
     let w = Wrapped { tag: 1, inner: h };
     touch(w) as i64
 }

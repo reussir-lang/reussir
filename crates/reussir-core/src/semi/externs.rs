@@ -788,10 +788,14 @@ impl<'tcx> Remapper<'_, '_, 'tcx> {
                 vs.iter()
                     .map(|v| Variant {
                         name: self.key(v.name),
+                        form: v
+                            .form
+                            .map_names(|names| names.iter().map(|&n| self.key(n)).collect()),
                         fields: self.tys(&v.fields),
                     })
                     .collect(),
             ),
+            RecordFields::Unit => RecordFields::Unit,
             RecordFields::Opaque => RecordFields::Opaque,
         }
     }
@@ -1634,7 +1638,7 @@ mod tests {
                      p.x + p.y\n\
                  }\n\
                  fn pick(x: i64) -> i64 {\n\
-                     let o = dep::Opt::Some{x};\n\
+                     let o = dep::Opt::Some(x);\n\
                      match o {\n\
                          dep::Opt::Some(v) => v,\n\
                          dep::Opt::None => 0\n\

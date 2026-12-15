@@ -18,13 +18,11 @@
 import std::collections::cow::vec::Vec;
 import std::collections::pure::hashmap::HashMap;
 import std::collections::pure::list::List;
-import std::hash::Hash;
-import std::hash::Hasher;
+import std::hash::{Hash, Hasher};
 import std::option::Option;
 import regex::alphabet::byte_classes::ByteClasses;
 import regex::automaton::TooManyStates;
-import regex::node::Node;
-import regex::node::Nodes;
+import regex::node::{Node, Nodes};
 import regex::tree::ByteRegex;
 import std::result::Result;
 
@@ -82,7 +80,7 @@ fn keep(rule: u32, node: Node, others: List<Live>) -> List<Live> {
     if node == Node::nothing() {
         others
     } else {
-        List::Cons { Live { rule, node }, others }
+        List::Cons(Live { rule, node }, others)
     }
 }
 
@@ -115,7 +113,7 @@ fn derive_all(nodes: Nodes, state: List<Live>, class: u64) -> (Nodes, List<Live>
 fn earliest(nodes: Nodes, state: List<Live>) -> Option<u32> {
     match state {
         Nil => Option::None,
-        Cons(first, _) if nodes.accepts_empty(first.node) => Option::Some { first.rule },
+        Cons(first, _) if nodes.accepts_empty(first.node) => Option::Some(first.rule),
         Cons(_, rest) => earliest(nodes, rest)
     }
 }
@@ -192,8 +190,8 @@ fn follow(start: StateTable, classes: u64, limit: u64) -> Result<Explored, TooMa
         let state = table.states.get(at).unwrap_or(List::Nil);
         (at + 1, table.expand(state, classes))
     };
-    if table.states.len() > limit { Result::Err { TooManyStates { limit } } } else {
-        Result::Ok { Explored { classes, next: table.next, winners: table.winners() } }
+    if table.states.len() > limit { Result::Err(TooManyStates { limit }) } else {
+        Result::Ok(Explored { classes, next: table.next, winners: table.winners() })
     }
 }
 
@@ -223,7 +221,7 @@ pub fn explore_each(lists: List<List<ByteRegex>>, sets: ByteClasses, limit: u64)
         (table, begins.push(number))
     });
     match follow(start, sets.len(), limit) {
-        Ok(found) => Result::Ok { (found, begins) },
-        Err(error) => Result::Err { error }
+        Ok(found) => Result::Ok((found, begins)),
+        Err(error) => Result::Err(error)
     }
 }

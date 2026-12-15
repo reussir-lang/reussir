@@ -16,30 +16,30 @@ enum Value {
 
 fn eval(x: Term) -> Value {
     match x {
-        Term::Var(_) => Value::VVar{0},
-        Term::Lam(a, body) => Value::VLam{a, body},
+        Term::Var(_) => Value::VVar(0),
+        Term::Lam(a, body) => Value::VLam(a, body),
         Term::App(t, u) => {
             let v1 = eval(t);
             match v1 {
                 Value::VLam(_, body) => eval(body),
-                _ => Value::VApp{v1, eval(u)}
+                _ => Value::VApp(v1, eval(u))
             }
         },
-        Term::Let(_, _, _) => Value::VVar{0}
+        Term::Let(_, _, _) => Value::VVar(0)
     }
 }
 
 fn eval2(x: Term) -> Value {
     match x {
-        Term::Var(_) => Value::VVar{0},
-        Term::Lam(a, body) => Value::VLam{a, body},
+        Term::Var(_) => Value::VVar(0),
+        Term::Lam(a, body) => Value::VLam(a, body),
         Term::App(t, u) => {
             match eval(t) {
                 Value::VLam(_, body) => eval(body),
-                v1 => Value::VApp{v1, eval(u)}
+                v1 => Value::VApp(v1, eval(u))
             }
         },
-        Term::Let(_, _, _) => Value::VVar{0}
+        Term::Let(_, _, _) => Value::VVar(0)
     }
 }
 

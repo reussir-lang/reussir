@@ -66,7 +66,7 @@ extern "C" trampoline "test_value_ffi" = test_value;
 
 // --- Test 3: enum variant carrying an array, matched back out ---
 pub fn test_enum_blob() -> f64 {
-    let p = Payload::Blob{array::splat<[f64; 4]>(7.0)};
+    let p = Payload::Blob(array::splat<[f64; 4]>(7.0));
     match p {
         Payload::Blob(data) => array::fold(data, 0.0, |acc, x| acc + x),
         Payload::Empty => -1.0
@@ -75,7 +75,7 @@ pub fn test_enum_blob() -> f64 {
 extern "C" trampoline "test_enum_blob_ffi" = test_enum_blob;
 
 pub fn test_enum_empty() -> f64 {
-    let p = Payload::Empty{};
+    let p = Payload::Empty;
     match p {
         Payload::Blob(data) => array::fold(data, 0.0, |acc, x| acc + x),
         Payload::Empty => -1.0

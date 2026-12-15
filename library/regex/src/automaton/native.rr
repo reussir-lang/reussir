@@ -6,9 +6,7 @@
 //! reads.
 
 import core::intrinsic::array;
-import core::ptr;
-import core::ptr::Generic;
-import core::ptr::PtrArithFlag;
+import core::ptr::{self, Generic, PtrArithFlag};
 import core::simd;
 
 pub fn byte_at(bytes: ConstPtr<Generic>, at: u64) -> u8 {

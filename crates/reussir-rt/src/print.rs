@@ -2,7 +2,7 @@
 
 use std::io::{self, Write};
 
-// Status codes decoded by `print_result` in `library/std/src/format.rr`.
+// Status codes decoded by `std::format::print_result`.
 const BROKEN_PIPE: i32 = 1;
 const PERMISSION_DENIED: i32 = 2;
 const WRITE_ZERO: i32 = 3;

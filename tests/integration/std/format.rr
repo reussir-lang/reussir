@@ -2,19 +2,10 @@
 // RUN: %std_rene_build/release/format%exe_ext | %FileCheck %s
 // CHECK: format tests passed
 
-import std::format::Format;
-import std::console::Ansi;
-import std::console::Color;
-import std::format::Display;
-import std::format::Options;
-import std::format::BreakSpec;
-import std::format::Chunk;
-import std::format::Field;
-import std::format::Fields;
-import std::format::PrintSuccess;
+import std::format::{Format, Display, Options, OptimalOptions, CostPolicy, BreakSpec, Chunk, Field, Fields, PrintSuccess};
+import std::console::{Ansi, Color};
 import std::collections::pure::list::List;
-import std::string::String;
-import std::string::RawString;
+import std::string::{String, RawString};
 import std::option::Option;
 import std::result::Result;
 import std::text::Text;
@@ -33,28 +24,28 @@ fn check(value: bool) {
 fn escapes(style: Ansi, expected: str) {
     check(String::from_str(style.escape()).eq_str(expected))
 }
-fn two(a: Format, b: Format) -> List<Format> { List::Cons { a, List::Cons { b, List::Nil } } }
+fn two(a: Format, b: Format) -> List<Format> { List::Cons(a, List::Cons(b, List::Nil)) }
 fn three(a: Format, b: Format, c: Format) -> List<Format> {
-    List::Cons { a, two(b, c) }
+    List::Cons(a, two(b, c))
 }
 
 pub struct Point { pub x: i64, pub y: i64 }
 impl Display for Point {
     fn fmt(self: Self) -> Format {
-        Format::Struct { Text::from_str("Point"), Fields::Named {
-            List::Cons { Field { name: Text::from_str("x"), value: self.x.fmt() },
-                List::Cons { Field { name: Text::from_str("y"), value: self.y.fmt() }, List::Nil } }
-        } }
+        Format::Struct(Text::from_str("Point"), Fields::Named(
+            List::Cons(Field { name: Text::from_str("x"), value: self.x.fmt() },
+                List::Cons(Field { name: Text::from_str("y"), value: self.y.fmt() }, List::Nil))
+        ))
     }
 }
 fn generic<T: Display>(value: T) -> Format { value.fmt() }
 
 fn basic() {
     expect(Format::Empty, 0, "");
-    expect(Format::Tuple { List::Nil }, 0, "()");
-    expect(Format::Tuple { List::Cons { "x".fmt(), List::Nil } }, 4, "(x,)");
-    expect(Format::Tuple { List::Cons { "x".fmt(), List::Nil } }, 3, "(\n    x,\n)");
-    let pair = Format::Tuple { two("one".fmt(), "two".fmt()) };
+    expect(Format::Tuple(List::Nil), 0, "()");
+    expect(Format::Tuple(List::Cons("x".fmt(), List::Nil)), 4, "(x,)");
+    expect(Format::Tuple(List::Cons("x".fmt(), List::Nil)), 3, "(\n    x,\n)");
+    let pair = Format::Tuple(two("one".fmt(), "two".fmt()));
     expect(pair, 10, "(one, two)");
     expect(pair, 9, "(\n    one,\n    two,\n)");
     expect(pair, 8, "(\n    one,\n    two,\n)");
@@ -65,7 +56,7 @@ fn basic() {
     expect("a  ".fmt(), 80, "a  ");
     expect("a".fmt().append(Format::Hardline).nest(4), 80, "a\n");
     expect("a\nb".fmt().nest(2).group(), 80, "a\n  b");
-    expect(Format::Character { '\n' }, 80, "\n");
+    expect(Format::Character('\n'), 80, "\n");
     let zero_indent = pair.render(Options { width: 1, indent: 0 }).to_string();
     check(zero_indent.eq_str("(\none,\ntwo,\n)"));
 }
@@ -82,9 +73,9 @@ fn groups() {
     expect("aaaa".fmt().append(Format::Line).append(inner).group(), 4, "aaaa\nb c");
     expect("a".fmt().append(Format::Line).append("b".fmt())
         .append(Format::Hardline).append("c".fmt()).group(), 80, "a\nb\nc");
-    let punctuation = "left".fmt().append(Format::Break { BreakSpec {
+    let punctuation = "left".fmt().append(Format::Break(BreakSpec {
         flat: " => ", before: " {", after: "> ", offset: -2
-    } }).append("right".fmt()).nest(4).group();
+    })).append("right".fmt()).nest(4).group();
     expect(punctuation, 13, "left => right");
     expect(punctuation, 12, "left {\n  > right");
     expect(std::format::call("f".fmt(), two("a".fmt(), "b".fmt()), 2), 7,
@@ -95,12 +86,12 @@ fn records() {
     let point = generic(Point { x: 10, y: 20 });
     expect(point, 22, "Point { x: 10, y: 20 }");
     expect(point, 20, "Point {\n    x: 10,\n    y: 20,\n}");
-    expect(Format::Struct { Text::from_str("Unit"), Fields::Named { List::Nil } }, 0, "Unit {}");
-    expect(Format::Struct { Text::from_str("Pair"), Fields::Positional {
-        two("a".fmt(), "b".fmt()) } }, 13, "Pair { a, b }");
-    expect(Format::Struct { Text::from_str("Pair"), Fields::Positional {
-        two("a".fmt(), "b".fmt()) } }, 11, "Pair {\n    a,\n    b,\n}");
-    expect(Format::Tuple { two(point, "ok".fmt()) }, 25,
+    expect(Format::Struct(Text::from_str("Unit"), Fields::Named(List::Nil)), 0, "Unit {}");
+    expect(Format::Struct(Text::from_str("Pair"), Fields::Positional(
+        two("a".fmt(), "b".fmt()))), 13, "Pair { a, b }");
+    expect(Format::Struct(Text::from_str("Pair"), Fields::Positional(
+        two("a".fmt(), "b".fmt()))), 11, "Pair {\n    a,\n    b,\n}");
+    expect(Format::Tuple(two(point, "ok".fmt())), 25,
         "(\n    Point {\n        x: 10,\n        y: 20,\n    },\n    ok,\n)");
 }
 
@@ -127,8 +118,8 @@ fn strings_and_traits() {
     expect(bounded.slice_byte(2, 2).unwrap_or_panic().fmt(), 80, "");
     let bounded_owned = Text::from_string(String::from_str("aλ猫🦀z")).view();
     expect(bounded_owned.slice_byte(2, 8).unwrap_or_panic().fmt(), 80, "�猫�");
-    expect(Format::Tuple { two(dynamic.fmt(), "x".fmt()) }, 7, "(λ猫, x)");
-    expect(Format::Tuple { two(dynamic.fmt(), "x".fmt()) }, 6, "(\n    λ猫,\n    x,\n)");
+    expect(Format::Tuple(two(dynamic.fmt(), "x".fmt())), 7, "(λ猫, x)");
+    expect(Format::Tuple(two(dynamic.fmt(), "x".fmt())), 6, "(\n    λ猫,\n    x,\n)");
     expect(String::from_str("λ\n猫").fmt().nest(2), 80, "λ\n  猫");
     let earlier = String::from_str("keep");
     let changed = earlier.push_string(earlier);
@@ -138,24 +129,24 @@ fn strings_and_traits() {
     expect(true.fmt(), 80, "true");
     expect(false.fmt(), 80, "false");
     expect('λ'.fmt(), 80, "λ");
-    expect((18446744073709551615 as u64).fmt(), 80, "18446744073709551615");
-    expect(((0 as i64) - 9223372036854775807 - 1).fmt(), 80, "-9223372036854775808");
-    expect(((0 as i8) - 127 - 1).fmt(), 80, "-128");
+    expect((0xffff_ffff_ffff_ffff as u64).fmt(), 80, "18446744073709551615");
+    expect(((-0x8000_0000_0000_0000) as i64).fmt(), 80, "-9223372036854775808");
+    expect(((-0x80) as i8).fmt(), 80, "-128");
     expect((0 as u32).fmt(), 80, "0");
-    expect(Option::Some { (12 as i16) }.fmt(), 80, "Some(12)");
-    let values: List<i32> = List::Cons { 1, List::Cons { 2, List::Nil } };
+    expect(Option::Some((12 as i16)).fmt(), 80, "Some(12)");
+    let values: List<i32> = List::Cons(1, List::Cons(2, List::Nil));
     expect(values.fmt(), 80, "[1, 2]");
     expect(values.fmt(), 6, "[1, 2]");
     expect(values.fmt(), 5, "[1,\n2]");
-    let result: Result<i32, str> = Result::Ok { 3 };
+    let result: Result<i32, str> = Result::Ok(3);
     check(result.is_ok());
     check(result.map(|n: i32| n + 2).unwrap_or(0) == 5);
     expect(result.fmt(), 80, "Ok(3)");
-    let error: Result<i32, str> = Result::Err { "bad" };
+    let error: Result<i32, str> = Result::Err("bad");
     check(error.is_err());
     check(error.map(|n: i32| n + 1).unwrap_or(9) == 9);
     expect(error.map_err(|s: str| s.fmt()).fmt(), 80, "Err(bad)");
-    check(result.and_then(|n: i32| Result::Ok { n * 2 }).unwrap_or(0) == 6);
+    check(result.and_then(|n: i32| Result::Ok(n * 2)).unwrap_or(0) == 6);
 }
 
 fn combinators() {
@@ -172,19 +163,19 @@ fn combinators() {
     expect(std::format::comma_list(items), 3, "a,\nb,\nc");
     expect(std::format::block(List::Nil, 4), 80, "{}");
     expect(std::format::block(two("x;".fmt(), "y;".fmt()), 2), 80, "{\n  x;\n  y;\n}");
-    let indented = "a".fmt().append(Format::Break { BreakSpec {
-        flat: " ", before: "", after: "", offset: 2 } }).append("b".fmt()).group();
+    let indented = "a".fmt().append(Format::Break(BreakSpec {
+        flat: " ", before: "", after: "", offset: 2 })).append("b".fmt()).group();
     expect(indented, 1, "a\n  b");
-    let outdented = "a".fmt().append(Format::Break { BreakSpec {
-        flat: " ", before: "", after: "", offset: -3 } }).append("b".fmt()).nest(2).group();
+    let outdented = "a".fmt().append(Format::Break(BreakSpec {
+        flat: " ", before: "", after: "", offset: -3 })).append("b".fmt()).nest(2).group();
     expect(outdented, 1, "a\nb");
     expect(generic("x".fmt().group()), 80, "x");
     let none: Option<i32> = Option::None;
     expect(none.fmt(), 80, "None");
-    expect((255 as u8).fmt(), 80, "255");
-    expect((65535 as u16).fmt(), 80, "65535");
-    expect(((0 as i16) - 32767 - 1).fmt(), 80, "-32768");
-    expect(((0 as i32) - 2147483647 - 1).fmt(), 80, "-2147483648");
+    expect((0xff as u8).fmt(), 80, "255");
+    expect((0xffff as u16).fmt(), 80, "65535");
+    expect(((-0x8000) as i16).fmt(), 80, "-32768");
+    expect(((-0x8000_0000) as i32).fmt(), 80, "-2147483648");
     let chunks = "ab".fmt().append(Format::Hardline).render(Options::default()).chunks();
     check(chunks.len() == 2);
     match chunks.head().unwrap_or_panic() {
@@ -193,25 +184,30 @@ fn combinators() {
     };
 }
 
+fn stress_depth() -> u64 { 10_000 }
+
 fn deep() {
-    let (_, doc) = while [i = (0 as i32), doc = "x".fmt()] (i < 10000) {
+    let (_, doc) = while [i = (0 as u64), doc = "x".fmt()] (i < stress_depth()) {
         (i + 1, doc.group().nest(0))
     };
     expect(doc, 1, "x");
-    let (_, left, right) = while [i = (0 as i32), left = Format::Empty, right = Format::Empty] (i < 10000) {
+    check(doc.render_optimal(Options::default()).to_string().eq_str("x"));
+    let (_, left, right) = while [i = (0 as u64), left = Format::Empty, right = Format::Empty]
+        (i < stress_depth()) {
         (i + 1, left.append("x".fmt()), "x".fmt().append(right))
     };
     let a = left.render(Options::default()).to_string();
     let b = right.render(Options::default()).to_string();
-    check(a.len() == 10000);
+    check(a.len() == stress_depth());
+    check(left.render_optimal(Options::default()).to_string() == a);
     check(a == b);
 }
 
 fn ansi() {
-    let red = Ansi::Foreground { Color::Red };
-    let blue = Ansi::Foreground { Color::Blue };
+    let red = Ansi::Foreground(Color::Red);
+    let blue = Ansi::Foreground(Color::Blue);
     expect("λ猫".fmt().ansi(red), 2, "\u{1b}[31mλ猫\u{1b}[0m");
-    expect(Format::Ansi { red, Format::Empty }, 0, "\u{1b}[31m\u{1b}[0m");
+    expect(Format::Ansi(red, Format::Empty), 0, "\u{1b}[31m\u{1b}[0m");
     let words = "aa".fmt().ansi(red).append(Format::Line).append("bb".fmt());
     expect(words.group(), 5, "\u{1b}[31maa\u{1b}[0m bb");
     expect(words.group(), 4, "\u{1b}[31maa\u{1b}[0m\nbb");
@@ -224,7 +220,7 @@ fn ansi() {
         "\u{1b}[31m\u{1b}[1mx\u{1b}[0m\u{1b}[31m\u{1b}[0m");
     expect("a".fmt().append("b".fmt().ansi(Ansi::Reset)).append("c".fmt()).ansi(red), 3,
         "\u{1b}[31ma\u{1b}[0mb\u{1b}[0m\u{1b}[31mc\u{1b}[0m");
-    expect("x".fmt().ansi(Ansi::Background { Color::BrightBlue }).ansi(red), 1,
+    expect("x".fmt().ansi(Ansi::Background(Color::BrightBlue)).ansi(red), 1,
         "\u{1b}[31m\u{1b}[104mx\u{1b}[0m\u{1b}[31m\u{1b}[0m");
     expect("a".fmt().append(Format::Line.ansi(red)), 80, "a\u{1b}[31m\u{1b}[0m");
     expect(Format::Hardline.append("x".fmt().ansi(red)).nest(2), 80,
@@ -235,46 +231,51 @@ fn ansi() {
         "\u{1b}[31ma\u{1b}[0m\n");
     expect("a".fmt().append(Format::Line.ansi(blue)).append("b".fmt()).ansi(red), 80,
         "\u{1b}[31ma\u{1b}[34m \u{1b}[0m\u{1b}[31mb\u{1b}[0m");
-    let (_, deep) = while [i = (0 as i32), doc = "x".fmt()] (i < 10000) {
+    let (_, deep) = while [i = (0 as u64), doc = "x".fmt()] (i < stress_depth()) {
         (i + 1, doc.ansi(red))
     };
     let rendered = deep.render(Options::default());
-    check(rendered.to_plain_string().eq_str("x"));
-    check(rendered.to_string().len() == 10000 * 5 + 9999 * 9 + 4 + 1);
-    escapes(Ansi::Foreground { Color::Black }, "\u{1b}[30m");
-    escapes(Ansi::Foreground { Color::Red }, "\u{1b}[31m");
-    escapes(Ansi::Foreground { Color::Green }, "\u{1b}[32m");
-    escapes(Ansi::Foreground { Color::Yellow }, "\u{1b}[33m");
-    escapes(Ansi::Foreground { Color::Blue }, "\u{1b}[34m");
-    escapes(Ansi::Foreground { Color::Magenta }, "\u{1b}[35m");
-    escapes(Ansi::Foreground { Color::Cyan }, "\u{1b}[36m");
-    escapes(Ansi::Foreground { Color::White }, "\u{1b}[37m");
-    escapes(Ansi::Foreground { Color::BrightBlack }, "\u{1b}[90m");
-    escapes(Ansi::Foreground { Color::BrightRed }, "\u{1b}[91m");
-    escapes(Ansi::Foreground { Color::BrightGreen }, "\u{1b}[92m");
-    escapes(Ansi::Foreground { Color::BrightYellow }, "\u{1b}[93m");
-    escapes(Ansi::Foreground { Color::BrightBlue }, "\u{1b}[94m");
-    escapes(Ansi::Foreground { Color::BrightMagenta }, "\u{1b}[95m");
-    escapes(Ansi::Foreground { Color::BrightCyan }, "\u{1b}[96m");
-    escapes(Ansi::Foreground { Color::BrightWhite }, "\u{1b}[97m");
-    escapes(Ansi::Foreground { Color::Default }, "\u{1b}[39m");
-    escapes(Ansi::Background { Color::Black }, "\u{1b}[40m");
-    escapes(Ansi::Background { Color::Red }, "\u{1b}[41m");
-    escapes(Ansi::Background { Color::Green }, "\u{1b}[42m");
-    escapes(Ansi::Background { Color::Yellow }, "\u{1b}[43m");
-    escapes(Ansi::Background { Color::Blue }, "\u{1b}[44m");
-    escapes(Ansi::Background { Color::Magenta }, "\u{1b}[45m");
-    escapes(Ansi::Background { Color::Cyan }, "\u{1b}[46m");
-    escapes(Ansi::Background { Color::White }, "\u{1b}[47m");
-    escapes(Ansi::Background { Color::BrightBlack }, "\u{1b}[100m");
-    escapes(Ansi::Background { Color::BrightRed }, "\u{1b}[101m");
-    escapes(Ansi::Background { Color::BrightGreen }, "\u{1b}[102m");
-    escapes(Ansi::Background { Color::BrightYellow }, "\u{1b}[103m");
-    escapes(Ansi::Background { Color::BrightBlue }, "\u{1b}[104m");
-    escapes(Ansi::Background { Color::BrightMagenta }, "\u{1b}[105m");
-    escapes(Ansi::Background { Color::BrightCyan }, "\u{1b}[106m");
-    escapes(Ansi::Background { Color::BrightWhite }, "\u{1b}[107m");
-    escapes(Ansi::Background { Color::Default }, "\u{1b}[49m");
+    let plain = rendered.to_plain_string();
+    check(plain.eq_str("x"));
+    let set_red = core::intrinsic::str::len(red.escape());
+    let reset = core::intrinsic::str::len(Ansi::Reset.escape());
+    let restores = stress_depth() - 1;
+    check(rendered.to_string().len() == (stress_depth() + restores) * set_red
+        + stress_depth() * reset + plain.len());
+    escapes(Ansi::Foreground(Color::Black), "\u{1b}[30m");
+    escapes(Ansi::Foreground(Color::Red), "\u{1b}[31m");
+    escapes(Ansi::Foreground(Color::Green), "\u{1b}[32m");
+    escapes(Ansi::Foreground(Color::Yellow), "\u{1b}[33m");
+    escapes(Ansi::Foreground(Color::Blue), "\u{1b}[34m");
+    escapes(Ansi::Foreground(Color::Magenta), "\u{1b}[35m");
+    escapes(Ansi::Foreground(Color::Cyan), "\u{1b}[36m");
+    escapes(Ansi::Foreground(Color::White), "\u{1b}[37m");
+    escapes(Ansi::Foreground(Color::BrightBlack), "\u{1b}[90m");
+    escapes(Ansi::Foreground(Color::BrightRed), "\u{1b}[91m");
+    escapes(Ansi::Foreground(Color::BrightGreen), "\u{1b}[92m");
+    escapes(Ansi::Foreground(Color::BrightYellow), "\u{1b}[93m");
+    escapes(Ansi::Foreground(Color::BrightBlue), "\u{1b}[94m");
+    escapes(Ansi::Foreground(Color::BrightMagenta), "\u{1b}[95m");
+    escapes(Ansi::Foreground(Color::BrightCyan), "\u{1b}[96m");
+    escapes(Ansi::Foreground(Color::BrightWhite), "\u{1b}[97m");
+    escapes(Ansi::Foreground(Color::Default), "\u{1b}[39m");
+    escapes(Ansi::Background(Color::Black), "\u{1b}[40m");
+    escapes(Ansi::Background(Color::Red), "\u{1b}[41m");
+    escapes(Ansi::Background(Color::Green), "\u{1b}[42m");
+    escapes(Ansi::Background(Color::Yellow), "\u{1b}[43m");
+    escapes(Ansi::Background(Color::Blue), "\u{1b}[44m");
+    escapes(Ansi::Background(Color::Magenta), "\u{1b}[45m");
+    escapes(Ansi::Background(Color::Cyan), "\u{1b}[46m");
+    escapes(Ansi::Background(Color::White), "\u{1b}[47m");
+    escapes(Ansi::Background(Color::BrightBlack), "\u{1b}[100m");
+    escapes(Ansi::Background(Color::BrightRed), "\u{1b}[101m");
+    escapes(Ansi::Background(Color::BrightGreen), "\u{1b}[102m");
+    escapes(Ansi::Background(Color::BrightYellow), "\u{1b}[103m");
+    escapes(Ansi::Background(Color::BrightBlue), "\u{1b}[104m");
+    escapes(Ansi::Background(Color::BrightMagenta), "\u{1b}[105m");
+    escapes(Ansi::Background(Color::BrightCyan), "\u{1b}[106m");
+    escapes(Ansi::Background(Color::BrightWhite), "\u{1b}[107m");
+    escapes(Ansi::Background(Color::Default), "\u{1b}[49m");
     escapes(Ansi::Bold, "\u{1b}[1m");
     escapes(Ansi::Dim, "\u{1b}[2m");
     escapes(Ansi::Italic, "\u{1b}[3m");
@@ -284,9 +285,103 @@ fn ansi() {
     escapes(Ansi::Reset, "\u{1b}[0m");
 }
 
+fn optimal() {
+    let layout = Options { width: 20, indent: 4 };
+    let options = OptimalOptions::from_options(layout);
+    let call = "call(alpha,".fmt().append(Format::Line.append("beta)".fmt()).nest(4))
+        .group().append(".finish()".fmt());
+    expect(call, 20, "call(alpha, beta).finish()");
+    let result = call.render_optimal_with(options);
+    check(result.text.to_plain_string().eq_str("call(alpha,\n    beta).finish()"));
+    check(result.cost.overflow == 0 && result.cost.breaks == 1 && result.cost.raggedness == 81);
+    check(match result.status { Optimal => true, _ => false });
+
+    let body = "a".fmt().append(Format::Hardline).append("b".fmt());
+    let aligned = "λ: ".fmt().append(body.hang(2)).append(Format::Hardline).append("c".fmt());
+    expect(aligned, 1, "λ: a\n     b\nc");
+    check(aligned.render_optimal(layout).to_string().eq_str("λ: a\n     b\nc"));
+    let alternative = "a b".fmt().penalty(2).choice(body);
+    expect(alternative, 1, "a b");
+    check(alternative.render_optimal(layout).to_string().eq_str("a\nb"));
+    let compact = alternative.render_optimal_with(OptimalOptions {
+        layout: layout, computation_width: 30, cost: CostPolicy::Compact
+    });
+    check(compact.text.to_string().eq_str("a b") && compact.cost.penalty == 2);
+    let balanced = "a\nbc".fmt().choice("ab\nc".fmt()).render_optimal_with(OptimalOptions {
+        layout: layout, computation_width: 30, cost: CostPolicy::Balanced
+    });
+    check(balanced.text.to_string().eq_str("ab\nc") && balanced.cost.raggedness == 324);
+    let limited = "123456".fmt().render_optimal_with(OptimalOptions {
+        layout: Options { width: 3, indent: 0 }, computation_width: 4, cost: CostPolicy::Default
+    });
+    check(limited.text.to_string().eq_str("123456") && limited.cost.overflow == 9);
+    check(match limited.status { BestEffort => true, _ => false });
+
+    let narrow = Options { width: 4, indent: 2 };
+    let tuple = Format::Tuple(two("x".fmt(), "y".fmt()));
+    check(tuple.render_optimal(narrow).to_string().eq_str("(\n  x,\n  y,\n)"));
+    let words = "a".fmt().append(Format::Line).append("b".fmt())
+        .append(Format::Line).append("cc".fmt());
+    check(words.fill().render_optimal(narrow).to_string().eq_str("a b\ncc"));
+    check(words.group().render_optimal(narrow).to_string().eq_str("a\nb\ncc"));
+    let styled = "猫".fmt().ansi(Ansi::Bold).append(Format::Line).group();
+    let output = styled.render_optimal_with(OptimalOptions::default());
+    check(output.text.to_string().eq_str("\u{1b}[1m猫\u{1b}[0m"));
+    check(output.cost.breaks == 0 && output.cost.overflow == 0);
+    check(output.text.to_plain_string().eq_str("猫"));
+    let point = generic(Point { x: 10, y: 20 });
+    check(point.render_optimal(layout).to_string().eq_str("Point {\n    x: 10,\n    y: 20,\n}"));
+    let punctuation = Format::Character('λ').append(Format::Break(BreakSpec {
+        flat: " => ", before: " {", after: "> ", offset: -2
+    })).append("right".fmt()).nest(4).group();
+    check(punctuation.render_optimal(Options { width: 9, indent: 4 })
+        .to_string().eq_str("λ {\n  > right"));
+    let empty = Format::Empty.render_optimal(Options { width: 0, indent: 0 });
+    check(empty.to_plain_string().eq_str(""));
+}
+
+fn search_limits() {
+    let options = OptimalOptions {
+        layout: Options { width: 2, indent: 0 }, computation_width: 3, cost: CostPolicy::Default
+    };
+    let fallback = "xxxxx".fmt().choice("xxxx".fmt()).render_optimal_with(options);
+    check(fallback.text.to_string().eq_str("xxxx") && fallback.cost.overflow == 4);
+    check(match fallback.status { BestEffort => true, _ => false });
+    let exact = "xxxx".fmt().choice("ok".fmt()).render_optimal_with(options);
+    check(exact.text.to_string().eq_str("ok"));
+    check(match exact.status { Optimal => true, _ => false });
+    let (_, spaces) = while [i = (0 as u64), doc = Format::Empty] (i < stress_depth()) {
+        (i + 1, doc.append(Format::Line))
+    };
+    let trimmed = spaces.render_optimal_with(OptimalOptions {
+        layout: options.layout, computation_width: 3, cost: CostPolicy::Balanced
+    });
+    check(trimmed.text.to_string().eq_str("") && trimmed.cost.breaks == 0);
+    let max: u64 = 0xffff_ffff_ffff_ffff;
+    let saturated = "x".fmt().penalty(max).penalty(1).render_optimal_with(options);
+    check(saturated.cost.penalty == max);
+    check(match saturated.status { BestEffort => true, _ => false });
+    let largest_root: u64 = 0xffff_ffff;
+    let square = Format::Hardline.render_optimal_with(OptimalOptions {
+        layout: Options { width: largest_root, indent: 0 },
+        computation_width: largest_root, cost: CostPolicy::Balanced
+    });
+    check(square.cost.raggedness == largest_root * largest_root);
+    check(match square.status { Optimal => true, _ => false });
+    let first_overflowing_root = largest_root + 1;
+    let wide = Format::Hardline.render_optimal_with(OptimalOptions {
+        layout: Options { width: first_overflowing_root, indent: 0 },
+        computation_width: first_overflowing_root, cost: CostPolicy::Balanced
+    });
+    check(wide.cost.raggedness == max && wide.cost.breaks == 1);
+    check(match wide.status { BestEffort => true, _ => false });
+}
+
 #[main]
 pub fn main() {
     basic();
+    optimal();
+    search_limits();
     groups();
     records();
     strings_and_traits();

@@ -88,7 +88,7 @@ impl<'tcx> Program<'tcx> {
     /// rcgmp runtime when it is linked.
     pub fn uses_bigint(&self) -> bool {
         let in_records = self.records.iter().any(|record| match record.layout {
-            RecordLayout::Compound(members) => members.iter().any(|m| contains_bigint(m.ty)),
+            RecordLayout::Compound(_, members) => members.iter().any(|m| contains_bigint(m.ty)),
             RecordLayout::Variant(variants) => variants
                 .iter()
                 .any(|v| v.fields.iter().any(|&ty| contains_bigint(ty))),
@@ -210,7 +210,7 @@ pub struct RecordInstance<'tcx> {
 /// an opaque `#[ffi]` instance (a foreign rc box).
 #[derive(Clone, Copy, Debug)]
 pub enum RecordLayout<'tcx> {
-    Compound(&'tcx [Member<'tcx>]),
+    Compound(crate::surface::CtorForm, &'tcx [Member<'tcx>]),
     Variant(&'tcx [VariantDef<'tcx>]),
     /// An opaque `#[ffi]` record instance: the rendered Rust type name (the
     /// `ffi_object` identity string) and its drop-hook symbol.
@@ -226,9 +226,7 @@ pub enum RecordLayout<'tcx> {
 pub struct Member<'tcx> {
     pub ty: Ty<'tcx>,
     pub is_field: bool,
-    /// The source field name (interned), for debug info. `None` for a tuple
-    /// (unnamed) field, or when the layout was rebuilt from textual MIR (which
-    /// does not carry field names). Not part of the textual round-trip.
+    /// The source field name for debug info. Tuple fields have no name.
     pub name: Option<Symbol>,
 }
 
@@ -239,9 +237,19 @@ pub struct Member<'tcx> {
 /// per-case record identically without re-running the mangler.
 #[derive(Clone, Copy, Debug)]
 pub struct VariantDef<'tcx> {
+    pub form: crate::surface::CtorForm<&'tcx [Symbol]>,
     pub name: Symbol,
     pub symbol: Symbol,
     pub fields: &'tcx [Ty<'tcx>],
+}
+
+impl VariantDef<'_> {
+    pub fn field_name(&self, index: usize) -> Option<Symbol> {
+        match self.form {
+            crate::surface::CtorForm::Named(names) => names.get(index).copied(),
+            _ => None,
+        }
+    }
 }
 
 /// A C-ABI trampoline. Export: `export` is the created boundary symbol and
@@ -413,7 +421,7 @@ pub enum ExprKind<'tcx> {
         variant: usize,
         args: &'tcx [Expr<'tcx>],
     },
-    /// `Nullable::NonNull{e}` (Some) or `Nullable::Null` (None).
+    /// `Nullable::NonNull(e)` (Some) or `Nullable::Null` (None).
     NullableCall(Option<&'tcx Expr<'tcx>>),
     /// A `core::intrinsic::<family>::<fn>` call (see [`crate::intrinsic`]).
     Intrinsic {

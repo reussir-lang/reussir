@@ -9,7 +9,7 @@ import core::object;
 struct [shared] Box { value: i64 }
 
 fn exercise(n: i64) -> i64 {
-    let b = Box{n};
+    let b = Box{value: n};
     let before = object::is_unique(b);
     object::unsafe_inc(b);
     let shared = object::is_unique(b);
@@ -40,12 +40,12 @@ fn walk(n: i64, b: Box, seen: Cell<i64>) -> List {
         object::unsafe_inc(b);
         let rest = walk(n - 1, b, seen);
         object::unsafe_dec(b);
-        List::Cons { n, rest }
+        List::Cons(n, rest)
     }
 }
 fn recursion() -> bool {
     let seen: Cell<i64> = core::intrinsic::cell::alloc(1);
-    let list = walk(3, Box{0}, seen);
+    let list = walk(3, Box{value: 0}, seen);
     core::intrinsic::cell::get(seen) == 0
 }
 extern "C" trampoline "object_recursion_counts" = recursion;

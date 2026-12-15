@@ -10,8 +10,7 @@
 //! ```
 
 import std::collections::pure::list::List;
-import std::collections::pure::wavlmap::Iter;
-import std::collections::pure::wavlmap::Step;
+import std::collections::pure::wavlmap::{Iter, Step};
 import regex::alphabet::char_set::CharSet;
 
 /// The bytes from `start` to `end`, both included.
@@ -57,7 +56,7 @@ fn width(point: u32) -> u64 {
 // is one byte longer.
 fn across(lo: u32, hi: u32, most: u32) -> Cut {
     if lo <= most && most < hi {
-        Cut::After { most }
+        Cut::After(most)
     } else {
         Cut::Nowhere
     }
@@ -70,12 +69,12 @@ fn ragged(lo: u32, hi: u32, bits: u32) -> Cut {
     let mask = (1 << bits) - 1;
     if (lo >> bits) == (hi >> bits) { Cut::Nowhere } else {
         let after_lo = if (lo & mask) != 0 {
-            Cut::After { lo | mask }
+            Cut::After(lo | mask)
         } else {
             Cut::Nowhere
         };
         let before_hi = if (hi & mask) != mask {
-            Cut::After { ((hi >> bits) << bits) - 1 }
+            Cut::After(((hi >> bits) << bits) - 1)
         } else {
             Cut::Nowhere
         };
@@ -100,11 +99,11 @@ fn tail(lo: u32, hi: u32, bits: u32) -> Utf8Range {
 // The sequence of a stretch that needs no more cuts.
 fn sequence(lo: u32, hi: u32) -> Utf8Sequence {
     match width(hi) {
-        1 => Utf8Sequence::One { range(lo, hi) },
-        2 => Utf8Sequence::Two { lead(lo, hi, 6, 0xC0), tail(lo, hi, 0) },
-        3 => Utf8Sequence::Three { lead(lo, hi, 12, 0xE0), tail(lo, hi, 6), tail(lo, hi, 0) },
+        1 => Utf8Sequence::One(range(lo, hi)),
+        2 => Utf8Sequence::Two(lead(lo, hi, 6, 0xC0), tail(lo, hi, 0)),
+        3 => Utf8Sequence::Three(lead(lo, hi, 12, 0xE0), tail(lo, hi, 6), tail(lo, hi, 0)),
         // Four bytes: U+10000 and above.
-        _ => Utf8Sequence::Four { lead(lo, hi, 18, 0xF0), tail(lo, hi, 12), tail(lo, hi, 6), tail(lo, hi, 0) }
+        _ => Utf8Sequence::Four(lead(lo, hi, 18, 0xF0), tail(lo, hi, 12), tail(lo, hi, 6), tail(lo, hi, 0))
     }
 }
 
@@ -120,7 +119,7 @@ fn stretch(lo: u32, hi: u32, found: List<Utf8Sequence>) -> List<Utf8Sequence> {
     };
     match longer.or(whole) {
         After(last) => stretch(last + 1, hi, stretch(lo, last, found)),
-        Nowhere => List::Cons { sequence(lo, hi), found }
+        Nowhere => List::Cons(sequence(lo, hi), found)
     }
 }
 

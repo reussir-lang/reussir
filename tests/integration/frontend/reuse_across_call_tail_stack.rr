@@ -23,7 +23,7 @@ fn spin(n: Node, depth: i64) -> i64 {
             if a % 2 == 0 {
                 // Consumes the dead `Big` token: same-typed create right
                 // before the call.
-                spin(Node::Big{a - 1, 0, 0}, depth)
+                spin(Node::Big(a - 1, 0, 0), depth)
             } else {
                 // No acceptor on this path: the token is pending across a
                 // tail-positioned call (`Nil` is a tagged immediate).
@@ -33,7 +33,7 @@ fn spin(n: Node, depth: i64) -> i64 {
             if depth <= 0 {
                 0
             } else {
-                spin(Node::Big{depth * 2, 0, 0}, depth - 1)
+                spin(Node::Big(depth * 2, 0, 0), depth - 1)
             }
     }
 }

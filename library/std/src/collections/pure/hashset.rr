@@ -5,8 +5,7 @@
 //! direct-indexed A32 nodes at dense levels. Iteration and list conversion have
 //! no stable ordering guarantee.
 
-import std::collections::pure::hashmap::HashMap;
-import std::collections::pure::hashmap::RemoveResult;
+import std::collections::pure::hashmap::{HashMap, RemoveResult};
 import std::collections::pure::list::List;
 import std::hash::Hash;
 import std::option::Option;
@@ -88,9 +87,9 @@ impl<T : Hash + Eq> HashSet<T> {
     pub fn take(self : Self, value : T) -> TakeResult<T> {
         match self.map.remove_entry(value) {
             RemoveResult::Removed(entry, map) =>
-                TakeResult::Taken { entry.key, HashSet { map } },
+                TakeResult::Taken(entry.key, HashSet { map }),
             RemoveResult::Missing(map) =>
-                TakeResult::Missing { HashSet { map } }
+                TakeResult::Missing(HashSet { map })
         }
     }
 
@@ -171,7 +170,7 @@ impl<T : Hash + Eq> HashSet<T> {
         self.fold_left(Option::None, |found, value| match found {
             Option::Some(_) => found,
             Option::None => {
-                if predicate(value) { Option::Some { value } } else { Option::None }
+                if predicate(value) { Option::Some(value) } else { Option::None }
             }
         })
     }

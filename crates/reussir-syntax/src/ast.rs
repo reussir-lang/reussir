@@ -17,6 +17,7 @@
 
 use serde_json::{Number, Value, json};
 
+use crate::import::import_bindings;
 use crate::kind::{ResolvedNode, ResolvedToken, SyntaxKind, SyntaxKind::*};
 use crate::literal::{unescape_char, unescape_string};
 use crate::source::CharMap;
@@ -57,6 +58,15 @@ fn child_node(node: &ResolvedNode, kind: SyntaxKind) -> Option<&ResolvedNode> {
 
 fn is_ident_like(kind: SyntaxKind) -> bool {
     kind.is_ident_like()
+}
+
+/// A field label, including the implicit label in `Point { x }`.
+pub fn ctor_field(arg: &ResolvedNode) -> &ResolvedToken {
+    tokens(arg).next().unwrap_or_else(|| {
+        let var = child_node(arg, VarExpr).expect("field shorthand");
+        let path = child_node(var, Path).expect("shorthand variable");
+        tokens(path).next().expect("field name")
+    })
 }
 
 /// Field visibility as the all-nullary-sum string encoding.
@@ -256,6 +266,27 @@ impl Emitter<'_> {
         tagged("FunctionStmt", function)
     }
 
+    fn named_fields(&self, named: &ResolvedNode) -> Value {
+        let fields: Vec<Value> = nodes(named)
+            .filter(|n| n.kind() == NamedField)
+            .map(|f| {
+                // A `pub` marker is nested inside a VisFlag node, so the
+                // direct-token scan below still finds the real field name
+                // (which may itself be spelled `pub`).
+                let name = tokens(f)
+                    .find(|t| is_ident_like(t.kind()))
+                    .expect("field name");
+                let flag = child_node(f, FieldFlag).is_some();
+                let vis = visibility_str(f);
+                let ty = nodes(f)
+                    .find(|n| is_type_kind(n.kind()))
+                    .expect("field type");
+                self.with_node_span(f, json!([name.text(), self.type_(ty), flag, vis]))
+            })
+            .collect();
+        tagged("Named", Value::Array(fields))
+    }
+
     fn record_stmt(&self, node: &ResolvedNode, kind: &str) -> Value {
         let intro = if kind == "StructKind" {
             StructKw
@@ -274,24 +305,7 @@ impl Emitter<'_> {
                 other => unreachable!("unexpected capability {other}"),
             });
         let fields = if let Some(named) = child_node(node, NamedFields) {
-            let fields: Vec<Value> = nodes(named)
-                .filter(|n| n.kind() == NamedField)
-                .map(|f| {
-                    // A `pub` marker is nested inside a VisFlag node, so the
-                    // direct-token scan below still finds the real field name
-                    // (which may itself be spelled `pub`).
-                    let name = tokens(f)
-                        .find(|t| is_ident_like(t.kind()))
-                        .expect("field name");
-                    let flag = child_node(f, FieldFlag).is_some();
-                    let vis = visibility_str(f);
-                    let ty = nodes(f)
-                        .find(|n| is_type_kind(n.kind()))
-                        .expect("field type");
-                    self.with_node_span(f, json!([name.text(), self.type_(ty), flag, vis]))
-                })
-                .collect();
-            tagged("Named", Value::Array(fields))
+            self.named_fields(named)
         } else if let Some(unnamed) = child_node(node, UnnamedFields) {
             let fields: Vec<Value> = nodes(unnamed)
                 .filter(|n| n.kind() == UnnamedField)
@@ -306,8 +320,15 @@ impl Emitter<'_> {
                 .collect();
             tagged("Unnamed", Value::Array(fields))
         } else if child_node(node, VariantList).is_none() {
-            // A field-less `struct V<T>;` — an opaque (FFI) record.
-            tagged0("Opaque")
+            if nodes(node).filter(|n| n.kind() == AttrList).any(|a| {
+                tokens(a)
+                    .find(|t| is_ident_like(t.kind()))
+                    .is_some_and(|t| t.text() == "ffi")
+            }) {
+                tagged0("Opaque")
+            } else {
+                tagged0("Unit")
+            }
         } else {
             let list = child_node(node, VariantList).expect("variant list");
             let variants: Vec<Value> = nodes(list)
@@ -316,11 +337,18 @@ impl Emitter<'_> {
                     let name = tokens(v)
                         .find(|t| is_ident_like(t.kind()))
                         .expect("variant name");
-                    let tys: Vec<Value> = nodes(v)
-                        .filter(|n| is_type_kind(n.kind()))
-                        .map(|t| self.type_(t))
-                        .collect();
-                    self.with_node_span(v, json!([name.text(), tys]))
+                    let fields = if let Some(named) = child_node(v, NamedFields) {
+                        self.named_fields(named)
+                    } else if tokens(v).any(|t| t.kind() == LParen) {
+                        let tys = nodes(v)
+                            .filter(|n| is_type_kind(n.kind()))
+                            .map(|t| self.type_(t))
+                            .collect();
+                        tagged("Unnamed", Value::Array(tys))
+                    } else {
+                        tagged0("Unit")
+                    };
+                    self.with_node_span(v, json!([name.text(), fields]))
                 })
                 .collect();
             tagged("Variants", Value::Array(variants))
@@ -341,22 +369,20 @@ impl Emitter<'_> {
         tagged("ModStmt", json!([self.visibility(node), name.text()]))
     }
 
-    /// `import p (as n)?;` encodes as the bound name and the target path: the
-    /// renaming identifier when `as` is present, otherwise the path's last
-    /// segment.
+    /// An import encodes as the `[name, path]` pair of each binding.
     fn import_stmt(&self, node: &ResolvedNode) -> Value {
-        let path = child_node(node, Path).expect("import target path");
-        let name = tokens(node)
-            .skip_while(|t| t.kind() != AsKw)
-            .skip(1) // the `as` token itself is identifier-like
-            .find(|t| is_ident_like(t.kind()))
-            .unwrap_or_else(|| {
-                tokens(path)
-                    .filter(|t| is_ident_like(t.kind()))
-                    .last()
-                    .expect("non-empty path")
-            });
-        tagged("ImportStmt", json!([name.text(), self.path(path)]))
+        let bindings = import_bindings(node)
+            .iter()
+            .map(|binding| {
+                let (basename, prefix) = binding.path.split_last().expect("non-empty path");
+                let segments: Vec<&str> = prefix.iter().map(|t| t.text()).collect();
+                json!([
+                    binding.name.text(),
+                    { "pathBasename": basename.text(), "pathSegments": segments },
+                ])
+            })
+            .collect();
+        tagged("ImportStmt", Value::Array(bindings))
     }
 
     fn impl_stmt(&self, node: &ResolvedNode) -> Value {
@@ -506,7 +532,11 @@ impl Emitter<'_> {
     // ===== paths and types =====
 
     fn path(&self, node: &ResolvedNode) -> Value {
-        let segments: Vec<&str> = tokens(node)
+        // A type argument list can split a call path into two nodes.
+        let segments: Vec<&str> = std::iter::once(node)
+            .chain(nodes(node))
+            .filter(|n| n.kind() == Path)
+            .flat_map(tokens)
             .filter(|t| is_ident_like(t.kind()))
             .map(|t| t.text())
             .collect();
@@ -615,6 +645,7 @@ impl Emitter<'_> {
     fn pattern_kind(&self, node: &ResolvedNode) -> Value {
         match node.kind() {
             WildcardPat => tagged0("WildcardPat"),
+            PatRest => tagged0("RestPat"),
             TuplePat => tagged(
                 "TuplePat",
                 Value::Array(nodes(node).map(|p| self.pattern_kind(p)).collect()),
@@ -650,24 +681,26 @@ impl Emitter<'_> {
                 tagged("BindPat", Value::String(name.text().into()))
             }
             CtorPat => {
-                let path = child_node(node, Path).expect("constructor path");
-                let (args, ellipsis, named) = match child_node(node, PatArgList) {
-                    None => (Vec::new(), false, false),
+                let (args, rest, named) = match child_node(node, PatArgList) {
+                    None => (Vec::new(), None, false),
                     Some(list) => {
                         let named = tokens(list).next().is_some_and(|t| t.kind() == LBrace);
-                        let ellipsis = child_node(list, PatRest).is_some();
+                        let rest = nodes(list).position(|n| n.kind() == PatRest);
                         let args = nodes(list)
                             .filter(|n| n.kind() == PatArg)
                             .map(|arg| self.pat_arg(arg))
                             .collect();
-                        (args, ellipsis, named)
+                        (args, rest, named)
                     }
                 };
                 json!({
                     "tag": "CtorPat",
-                    "patCtorPath": self.path(path),
+                    "patCtorPath": self.path(node),
+                    "patCtorTyArgs": self.type_args(node),
                     "patCtorArgs": args,
-                    "patCtorHasEllipsis": ellipsis,
+                    "patCtorHasEllipsis": rest.is_some(),
+                    "patCtorRestIndex": rest,
+                    "patCtorHasArgs": child_node(node, PatArgList).is_some(),
                     "patCtorIsNamed": named,
                 })
             }
@@ -677,7 +710,7 @@ impl Emitter<'_> {
 
     fn pat_arg(&self, node: &ResolvedNode) -> Value {
         let field = tokens(node)
-            .find(|t| is_ident_like(t.kind()))
+            .find(|t| is_ident_like(t.kind()) || t.kind() == IntLit)
             .map(|t| t.text());
         let kind = nodes(node).find(|n| {
             matches!(
@@ -868,33 +901,23 @@ impl Emitter<'_> {
                 tagged("Var", self.path(path))
             }
             FuncCallExpr => {
-                let path = child_node(node, Path).expect("function path");
                 let args: Vec<Value> = child_node(node, ArgList)
                     .map(|l| expr_children(l).map(|e| self.expr(e)).collect())
                     .unwrap_or_default();
                 let call = json!({
-                    "funcCallName": self.path(path),
+                    "funcCallName": self.path(node),
                     "funcCallTyArgs": self.type_args(node),
                     "funcCallArgs": args,
                 });
                 tagged("FuncCallExpr", call)
             }
             CtorCallExpr => {
-                let path = child_node(node, Path).expect("constructor path");
                 let args: Vec<Value> = child_node(node, CtorArgList)
                     .map(|l| {
                         nodes(l)
                             .filter(|n| n.kind() == CtorArg)
                             .map(|arg| {
-                                let named = tokens(arg).any(|t| t.kind() == Colon);
-                                let field = if named {
-                                    tokens(arg)
-                                        .find(|t| is_ident_like(t.kind()))
-                                        .map(|t| Value::String(t.text().into()))
-                                        .unwrap_or(Value::Null)
-                                } else {
-                                    Value::Null
-                                };
+                                let field = ctor_field(arg).text();
                                 let value = expr_children(arg).next().expect("argument value");
                                 json!([field, self.expr(value)])
                             })
@@ -902,7 +925,8 @@ impl Emitter<'_> {
                     })
                     .unwrap_or_default();
                 let call = json!({
-                    "ctorName": self.path(path),
+                    "ctorName": self.path(node),
+                    "ctorHasBraces": child_node(node, CtorArgList).is_some(),
                     "ctorTyArgs": self.type_args(node),
                     "ctorArgs": args,
                 });

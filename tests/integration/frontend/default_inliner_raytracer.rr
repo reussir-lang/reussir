@@ -7,9 +7,7 @@
 // Reussir port from reussir-lang/benchmark at 2e1ec4fe82558112529c872733d3162a6e887e05.
 // Modified to run as a compiler integration test; see LICENSE at the repository root.
 
-import core::intrinsic::math;
-import core::intrinsic::array;
-import core::intrinsic::cell;
+import core::intrinsic::{math, array, cell};
 
 struct [value] Vec3 { x: f64, y: f64, z: f64 }
 struct [value] Ray { origin: Vec3, dir: Vec3 }
@@ -142,7 +140,7 @@ fn camera_ray(cam: Camera, s: f64, t: f64, rng: Rng) -> Ray {
 }
 
 fn random_scene(rng: Rng) -> World {
-    let ground = Sphere { center: vec(0.0, -1000.0, 0.0), radius: 1000.0, material: Material::Lambertian{vec(0.5, 0.5, 0.5)} };
+    let ground = Sphere { center: vec(0.0, -1000.0, 0.0), radius: 1000.0, material: Material::Lambertian(vec(0.5, 0.5, 0.5)) };
     World { spheres: array::splat<[Sphere; 488]>(ground), size: 1 }.scene_loop(0, rng)
 }
 
@@ -220,9 +218,9 @@ impl World {
 
     fn scene_loop(self: Self, i: i64, rng: Rng) -> World {
         if i == 484 {
-            let world = self.push(vec(0.0, 1.0, 0.0), 1.0, Material::Dielectric{1.5});
-            let world = world.push(vec(-4.0, 1.0, 0.0), 1.0, Material::Lambertian{vec(0.4, 0.2, 0.1)});
-            let world = world.push(vec(4.0, 1.0, 0.0), 1.0, Material::Metal{vec(0.7, 0.6, 0.5), 0.0});
+            let world = self.push(vec(0.0, 1.0, 0.0), 1.0, Material::Dielectric(1.5));
+            let world = world.push(vec(-4.0, 1.0, 0.0), 1.0, Material::Lambertian(vec(0.4, 0.2, 0.1)));
+            let world = world.push(vec(4.0, 1.0, 0.0), 1.0, Material::Metal(vec(0.7, 0.6, 0.5), 0.0));
             world
         } else {
             let a = (i / 22) as f64 - 11.0;
@@ -235,14 +233,14 @@ impl World {
                 if material < 0.9 {
                     let first = random_vec(rng, 0.0, 1.0);
                     let second = random_vec(rng, 0.0, 1.0);
-                    self.push(center, 0.2, Material::Lambertian{mul(first, second)}).scene_loop(i + 1, rng)
+                    self.push(center, 0.2, Material::Lambertian(mul(first, second))).scene_loop(i + 1, rng)
                 } else {
                     if material < 0.95 {
                         let albedo = random_vec(rng, 0.5, 1.0);
                         let fuzz = random(rng, 0.0, 0.5);
-                        self.push(center, 0.2, Material::Metal{albedo, fuzz}).scene_loop(i + 1, rng)
+                        self.push(center, 0.2, Material::Metal(albedo, fuzz)).scene_loop(i + 1, rng)
                     } else {
-                        self.push(center, 0.2, Material::Dielectric{1.5}).scene_loop(i + 1, rng)
+                        self.push(center, 0.2, Material::Dielectric(1.5)).scene_loop(i + 1, rng)
                     }
                 }
             } else { self.scene_loop(i + 1, rng) }

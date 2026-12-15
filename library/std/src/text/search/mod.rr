@@ -23,12 +23,12 @@
 //! The search for the last byte takes the same steps from the end.
 
 import core::intrinsic::math;
-import core::ptr;
-import core::ptr::Generic;
-import core::ptr::PtrArithFlag;
+import core::ptr::{self, Generic, PtrArithFlag};
 import core::simd;
 import std::option::Option;
 import std::text::TextView;
+
+pub mod two_way;
 
 fn byte_at(bytes: ConstPtr<Generic>, at: u64) -> u8 {
     ptr::load(ptr::offset(bytes, at as i64, PtrArithFlag::Inbounds))
@@ -231,7 +231,7 @@ impl TextView {
         core::object::unsafe_inc(text);
         let found = read(ptr::offset(text.unsafe_data_ptr(), self.offset as i64, PtrArithFlag::Inbounds), length);
         core::object::unsafe_dec(text);
-        if found < length { Option::Some { found } } else { Option::None }
+        if found < length { Option::Some(found) } else { Option::None }
     }
 
     /// The index of the first `byte` of the view, or `None`.

@@ -15,11 +15,11 @@ pub struct ByteClasses {
 // Puts `class` into `sorted` at its place by smallest member.
 fn place(sorted: List<Bits>, class: Bits) -> List<Bits> {
     match sorted {
-        Nil => List::Cons { class, List::Nil },
+        Nil => List::Cons(class, List::Nil),
         Cons(first, rest) => if class.least() < first.least() {
-            List::Cons { class, List::Cons { first, rest } }
+            List::Cons(class, List::Cons(first, rest))
         } else {
-            List::Cons { first, place(rest, class) }
+            List::Cons(first, place(rest, class))
         }
     }
 }
@@ -28,9 +28,9 @@ fn place(sorted: List<Bits>, class: Bits) -> List<Bits> {
 // smallest member of `class` stays in front, the other finds its place.
 fn cut(inner: Bits, outer: Bits, rest: List<Bits>) -> List<Bits> {
     if inner.least() < outer.least() {
-        List::Cons { inner, place(rest, outer) }
+        List::Cons(inner, place(rest, outer))
     } else {
-        List::Cons { outer, place(rest, inner) }
+        List::Cons(outer, place(rest, inner))
     }
 }
 
@@ -42,7 +42,7 @@ fn refine_classes(classes: List<Bits>, set: Bits) -> List<Bits> {
             let inner = class.intersect(set);
             let outer = class.subtract(set);
             if inner.is_empty() || outer.is_empty() {
-                List::Cons { class, rest }
+                List::Cons(class, rest)
             } else {
                 cut(inner, outer, rest)
             }
@@ -89,7 +89,7 @@ fn class_index_impl(classes: List<Bits>, byte: u64, number: u64) -> u64 {
 fn nth(classes: List<Bits>, number: u64) -> Option<Bits> {
     match classes {
         Nil => Option::None,
-        Cons(class, _) if number == 0 => Option::Some { class },
+        Cons(class, _) if number == 0 => Option::Some(class),
         Cons(_, rest) => nth(rest, number - 1)
     }
 }
@@ -97,7 +97,7 @@ fn nth(classes: List<Bits>, number: u64) -> Option<Bits> {
 impl ByteClasses {
     /// One class of all bytes: nothing tells two bytes apart yet.
     pub fn whole() -> Self {
-        ByteClasses { classes: List::Cons { Bits::full(), List::Nil } }
+        ByteClasses { classes: List::Cons(Bits::full(), List::Nil) }
     }
 
     /// Splits every class into its part inside `set` and its part outside.

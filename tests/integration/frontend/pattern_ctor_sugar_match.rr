@@ -24,7 +24,7 @@ fn map_to_none(x : Option<i32>) -> Option<i32> {
     }
 }
 
-// CHECK: [shared] enum #Option<$0 (T)> { Some($0), None() };
+// CHECK: [shared] enum #Option<$0 (T)> { Some($0), None };
 // CHECK-EMPTY:
 // CHECK-NEXT: fn #is_some(v0 (x): #Option::<i32>) -> bool {
 // CHECK-NEXT:     match v0 : #Option::<i32> {
@@ -56,7 +56,7 @@ fn map_to_none(x : Option<i32>) -> Option<i32> {
 // CHECK-NEXT:     } : #Option::<i32>
 // CHECK-NEXT: }
 
-// FULL: record @_RIC6OptionlE : shared enum #Option::<i32> { @_RNvIC6OptionlE4Some Some(i32), @_RNvIC6OptionlE4None None() };
+// FULL: record @_RIC6OptionlE : shared enum #Option::<i32> { @_RNvIC6OptionlE4Some Some(i32), @_RNvIC6OptionlE4None None };
 // FULL-EMPTY:
 // FULL-NEXT: fn @_RC11map_to_none(v0 (x): #Option::<i32>) -> #Option::<i32> {
 // FULL-NEXT:     match v0 : #Option::<i32> {

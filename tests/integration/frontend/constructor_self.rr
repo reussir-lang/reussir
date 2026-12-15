@@ -1,0 +1,75 @@
+// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s
+
+// In an impl, `Self` names the constructors of the receiver type.
+// Expressions and patterns accept type arguments on a constructor path.
+
+pub struct Pair<T>(T, T);
+pub struct Marker;
+pub enum Shape { Dot, Circle(i64), Rect { w: i64, h: i64 } }
+
+impl<T> Pair<T> {
+    pub fn new(a: T, b: T) -> Self { Self(a, b) }
+    pub fn swap(self: Self) -> Self {
+        let Self(a, b) = self;
+        Self { 1: a, 0: b }
+    }
+}
+
+impl Marker {
+    pub fn make() -> Self { Self }
+}
+
+impl Shape {
+    pub fn square(side: i64) -> Self { Self::Rect { w: side, h: side } }
+    pub fn area(self: Self) -> i64 {
+        match self {
+            Self::Dot => 0,
+            Self::Circle(r) => 3 * r * r,
+            Self::Rect { w, h } => w * h,
+        }
+    }
+}
+
+pub fn first(pair: Pair<i64>) -> i64 {
+    let Pair::<i64>(a, _) = pair;
+    a
+}
+
+pub fn unwrap(value: Nullable<Pair<i64>>) -> i64 {
+    match value {
+        Nullable::<Pair<i64>>::NonNull(Pair::<_>(a, b)) => a + b,
+        Nullable::Null => first(Pair::<i64>::new(1, 2)),
+    }
+}
+
+pub fn none() -> Nullable<Pair<i64>> {
+    Nullable::<Pair<i64>>::Null
+}
+
+// CHECK-LABEL: pub fn #first(
+// CHECK: let v2 (a) = proj(v1 : #Pair::<i64>, 0) : i64
+
+// CHECK-LABEL: pub fn #unwrap(
+// CHECK: NonNull => {
+// CHECK-NEXT: v1=scrut.0 v2=scrut.1 => (v1 : i64 + v2 : i64) : i64
+
+// CHECK-LABEL: pub fn #none(
+// CHECK-NEXT: Null : Nullable<#Pair::<i64>>
+
+// CHECK-LABEL: pub fn #Pair::new<$1 (T)>(
+// CHECK-NEXT: #Pair::<$1>{v0 : $1, v1 : $1} : #Pair::<$1>
+
+// CHECK-LABEL: pub fn #Pair::swap<$1 (T)>(
+// CHECK: #Pair::<$1>{v3 : $1, v2 : $1} : #Pair::<$1>
+
+// CHECK-LABEL: pub fn #Marker::make(
+// CHECK-NEXT: #Marker{} : #Marker
+
+// CHECK-LABEL: pub fn #Shape::square(
+// CHECK-NEXT: #Shape#2(v0 : i64, v0 : i64) : #Shape
+
+// CHECK-LABEL: pub fn #Shape::area(
+// CHECK: #1 => {
+// CHECK-NEXT: v1=scrut.0 => ((3 : i64 * v1 : i64) : i64 * v1 : i64) : i64
+// CHECK: #2 => {
+// CHECK-NEXT: v2=scrut.0 v3=scrut.1 => (v2 : i64 * v3 : i64) : i64

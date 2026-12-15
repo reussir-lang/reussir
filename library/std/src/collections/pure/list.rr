@@ -1,6 +1,5 @@
 import core::intrinsic::array;
-import std::hash::Hash;
-import std::hash::Hasher;
+import std::hash::{Hash, Hasher};
 import std::option::Option;
 
 pub enum List<T> {
@@ -21,7 +20,7 @@ impl<T> List<T> {
     pub fn head(self: Self) -> Option<T> {
 	match self {
             Nil => Option::None,
-            Cons(h, _) => Option::Some { h }
+            Cons(h, _) => Option::Some(h)
         }
     }
     pub fn tail(self : Self) -> List<T> {
@@ -42,7 +41,7 @@ impl<T> List<T> {
     fn reverse_impl(self : Self, acc : Self) -> Self {
         match self {
             Nil => acc,
-            Cons(h, t) => t.reverse_impl(List::Cons { h, acc })
+            Cons(h, t) => t.reverse_impl(List::Cons(h, acc))
         }
     }
     pub fn reverse(self : Self) -> Self {
@@ -51,7 +50,7 @@ impl<T> List<T> {
     pub fn map<U>(self : Self, f : T -> U) -> List<U> {
         match self {
             Nil => List::Nil,
-            Cons(h, t) => List::Cons { f(h), t.map(f) }
+            Cons(h, t) => List::Cons(f(h), t.map(f))
         }
     }
     /// Combines the elements from head to tail while threading an accumulator.
@@ -82,7 +81,7 @@ impl<T> List<T> {
     pub fn find_first(self : Self, predicate : T -> bool) -> Option<T> {
         match self {
             Nil => Option::None,
-            Cons(h, _) if predicate(h) => Option::Some { h },
+            Cons(h, _) if predicate(h) => Option::Some(h),
             Cons(_, t) => t.find_first(predicate)
         }
     }
@@ -90,7 +89,7 @@ impl<T> List<T> {
     pub fn filter(self : Self, predicate : T -> bool) -> Self {
         match self {
             Nil => List::Nil,
-            Cons(h, t) if predicate(h) => List::Cons { h, t.filter(predicate) },
+            Cons(h, t) if predicate(h) => List::Cons(h, t.filter(predicate)),
             Cons(_, t) => t.filter(predicate)
         }
     }
@@ -236,20 +235,20 @@ fn select<T : Ord>(a : [T; ?], lo : i64, hi : i64, k : i64, careful : bool) -> (
 
 impl<T : Ord> List<T> {
    fn min_impl(self : Self, candidate : Option<T>) -> Option<T> {
-       match (Helper::Pair {self, candidate}) {
+       match (Helper::Pair(self, candidate)) {
            Pair(Nil, _) => candidate,
-           Pair(Cons(h, t), Some(x)) if x < h => t.min_impl(Option::Some { x }),
-           Pair(Cons(h, t), _) => t.min_impl(Option::Some { h })
+           Pair(Cons(h, t), Some(x)) if x < h => t.min_impl(Option::Some(x)),
+           Pair(Cons(h, t), _) => t.min_impl(Option::Some(h))
        }
    }
    pub fn min(self : Self) -> Option<T> {
        self.min_impl(Option::None)
    }
    fn max_impl(self : Self, candidate : Option<T>) -> Option<T> {
-       match (Helper::Pair {self, candidate}) {
+       match (Helper::Pair(self, candidate)) {
            Pair(Nil, _) => candidate,
-           Pair(Cons(h, t), Some(x)) if x > h => t.max_impl(Option::Some { x }),
-           Pair(Cons(h, t), _) => t.max_impl(Option::Some { h })
+           Pair(Cons(h, t), Some(x)) if x > h => t.max_impl(Option::Some(x)),
+           Pair(Cons(h, t), _) => t.max_impl(Option::Some(h))
        }
    }
    /// Returns the greatest element, or `None` when the list is empty.
@@ -263,11 +262,11 @@ impl<T : Ord> List<T> {
        match self {
            Nil => other.reverse_impl(acc),
            Cons(x, xs) => match other {
-               Nil => List::Cons { x, xs }.reverse_impl(acc),
+               Nil => List::Cons(x, xs).reverse_impl(acc),
                Cons(y, ys) => if x <= y {
-                   xs.rev_merge(List::Cons { y, ys }, List::Cons { x, acc })
+                   xs.rev_merge(List::Cons(y, ys), List::Cons(x, acc))
                } else {
-                   List::Cons { x, xs }.rev_merge(ys, List::Cons { y, acc })
+                   List::Cons(x, xs).rev_merge(ys, List::Cons(y, acc))
                }
            }
        }
@@ -278,11 +277,11 @@ impl<T : Ord> List<T> {
        match self {
            Nil => other.reverse_impl(acc),
            Cons(x, xs) => match other {
-               Nil => List::Cons { x, xs }.reverse_impl(acc),
+               Nil => List::Cons(x, xs).reverse_impl(acc),
                Cons(y, ys) => if x > y {
-                   xs.rev_merge_desc(List::Cons { y, ys }, List::Cons { x, acc })
+                   xs.rev_merge_desc(List::Cons(y, ys), List::Cons(x, acc))
                } else {
-                   List::Cons { x, xs }.rev_merge_desc(ys, List::Cons { y, acc })
+                   List::Cons(x, xs).rev_merge_desc(ys, List::Cons(y, acc))
                }
            }
        }
@@ -292,11 +291,11 @@ impl<T : Ord> List<T> {
    // so that the reversing merge yields the ascending result directly.
    fn sort_prefix(self : Self, n : u64) -> (Self, Self) {
        match self {
-           Cons(x, rest) if n == 1 => (List::Cons { x, List::Nil }, rest),
+           Cons(x, rest) if n == 1 => (List::Cons(x, List::Nil), rest),
            Cons(x, Cons(y, rest)) if n == 2 => if x <= y {
-               (List::Cons { x, List::Cons { y, List::Nil } }, rest)
+               (List::Cons(x, List::Cons(y, List::Nil)), rest)
            } else {
-               (List::Cons { y, List::Cons { x, List::Nil } }, rest)
+               (List::Cons(y, List::Cons(x, List::Nil)), rest)
            },
            whole => {
                let half = n / 2;
@@ -310,11 +309,11 @@ impl<T : Ord> List<T> {
    // elements reversed.
    fn sort_prefix_desc(self : Self, n : u64) -> (Self, Self) {
        match self {
-           Cons(x, rest) if n == 1 => (List::Cons { x, List::Nil }, rest),
+           Cons(x, rest) if n == 1 => (List::Cons(x, List::Nil), rest),
            Cons(x, Cons(y, rest)) if n == 2 => if x > y {
-               (List::Cons { x, List::Cons { y, List::Nil } }, rest)
+               (List::Cons(x, List::Cons(y, List::Nil)), rest)
            } else {
-               (List::Cons { y, List::Cons { x, List::Nil } }, rest)
+               (List::Cons(y, List::Cons(x, List::Nil)), rest)
            },
            whole => {
                let half = n / 2;
@@ -330,7 +329,7 @@ impl<T : Ord> List<T> {
            Cons(first, _) if k < n => {
                let a = fill_array(array::splat<[T; ?]>(n, first), self, 0);
                let (_, found) = select(a, 0, (n as i64) - 1, k as i64, false);
-               Option::Some { found }
+               Option::Some(found)
            },
            _ => Option::None
        }

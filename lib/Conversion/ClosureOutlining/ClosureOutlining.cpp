@@ -167,7 +167,10 @@ mlir::func::FuncOp ClosureOutliningPass::createFunctionAndInlineRegion(
       llvm::cast<ClosureType>(op.getClosure().getType().getElementType());
   mlir::Type outputType = closureType.getOutputType();
   ClosureBoxType closureBoxType = op.getClosureBoxType();
-  RcType specializedRcType = RcType::get(rewriter.getContext(), closureBoxType);
+  // The vtable functions count the box as its creation does.
+  const AtomicKind atomicKind = op.getClosure().getType().getAtomicKind();
+  RcType specializedRcType = RcType::get(rewriter.getContext(), closureBoxType,
+                                         Capability::unspecified, atomicKind);
 
   llvm::SmallVector<mlir::Type> resultTypes;
   if (outputType)
@@ -198,29 +201,38 @@ mlir::func::FuncOp ClosureOutliningPass::createFunctionAndInlineRegion(
   // === PROLOGUE: Borrow the Rc and load all fields ===
   mlir::Value rcPtr = entryBlock->getArgument(0);
 
-  // Borrow the rc to get a reference to the closure box
-  RefType closureBoxRefType =
-      rewriter.getType<RefType>(closureBoxType, Capability::unspecified);
-  mlir::Value closureBoxRef =
-      ReussirRcBorrowOp::create(rewriter, loc, closureBoxRefType, rcPtr);
-
-  // Load all payload fields from the closure box
+  // Load all payload fields from the closure box.
   auto payloadTypes = closureBoxType.getPayloadTypes();
   llvm::SmallVector<mlir::Value> blockArgs;
-  for (size_t i = 0; i < payloadTypes.size(); ++i) {
-    mlir::Type payloadType = payloadTypes[i];
-    RefType payloadRefType =
-        rewriter.getType<RefType>(payloadType, Capability::unspecified);
-
-    // Get reference to this payload field
-    mlir::Value payloadRef = ReussirClosureInspectPayloadOp::create(
-        rewriter, loc, payloadRefType, rewriter.getIndexAttr(i), closureBoxRef);
-
-    // Load the payload value
-    mlir::Value payloadValue =
-        ReussirRefLoadOp::create(rewriter, loc, payloadType, payloadRef);
-    blockArgs.push_back(payloadValue);
+  if (!payloadTypes.empty()) {
+    RefType closureBoxRefType = rewriter.getType<RefType>(
+        closureBoxType, Capability::unspecified, atomicKind);
+    mlir::Value closureBoxRef =
+        ReussirRcBorrowOp::create(rewriter, loc, closureBoxRefType, rcPtr);
+    for (size_t i = 0; i < payloadTypes.size(); ++i) {
+      mlir::Type payloadType = payloadTypes[i];
+      RefType payloadRefType = rewriter.getType<RefType>(
+          payloadType, Capability::unspecified, atomicKind);
+      mlir::Value payloadRef = ReussirClosureInspectPayloadOp::create(
+          rewriter, loc, payloadRefType,
+          rewriter.getIndexAttr(static_cast<int64_t>(i)), closureBoxRef);
+      mlir::Value payloadValue =
+          ReussirRefLoadOp::create(rewriter, loc, payloadType, payloadRef);
+      blockArgs.push_back(payloadValue);
+    }
   }
+
+  // `closure.eval` requires a unique closure box, and every payload value is
+  // now loaded into SSA registers. Free the box before running the body so
+  // atomic closures skip `rc.fetch_sub` per call and tail calls stay eligible.
+  RcBoxType rcBoxType = specializedRcType.getInnerBoxType();
+  mlir::DataLayout dataLayout = mlir::DataLayout::closest(funcOp);
+  size_t size = dataLayout.getTypeSize(rcBoxType).getFixedValue();
+  size_t align = dataLayout.getTypeABIAlignment(rcBoxType);
+  TokenType tokenType = TokenType::get(rewriter.getContext(), align, size);
+  mlir::Value token =
+      ReussirRcReinterpretOp::create(rewriter, loc, tokenType, rcPtr);
+  ReussirTokenFreeOp::create(rewriter, loc, token);
 
   // Add the input arguments (from function args after rcPtr)
   for (size_t i = 1; i < entryBlock->getNumArguments(); ++i)
@@ -231,54 +243,14 @@ mlir::func::FuncOp ClosureOutliningPass::createFunctionAndInlineRegion(
   rewriter.inlineBlockBefore(&closureBlock, entryBlock, entryBlock->end(),
                              blockArgs);
 
-  // === EPILOGUE: Replace yield with fetch + conditional dec/free + return ===
+  // Replace yield with return directly.
   funcOp.walk([&](ReussirClosureYieldOp yieldOp) {
     rewriter.setInsertionPoint(yieldOp);
     mlir::Location yieldLoc = yieldOp.getLoc();
-
-    // Fetch the current reference count on the rc pointer.
-    auto fetch = ReussirRcFetchOp::create(rewriter, yieldLoc, rcPtr);
-
-    // Only write the decremented count when the closure remains shared.
-    auto one = mlir::arith::ConstantIndexOp::create(rewriter, yieldLoc, 1);
-    auto isShared = mlir::arith::CmpIOp::create(rewriter, yieldLoc,
-                                                mlir::arith::CmpIPredicate::ugt,
-                                                fetch.getRefCount(), one);
-
-    auto ifOp =
-        mlir::scf::IfOp::create(rewriter, yieldLoc, mlir::TypeRange{}, isShared,
-                                /*addThenRegion=*/true,
-                                /*addElseRegion=*/true);
-
-    // Inside the then block: decrement the refcount and skip the free.
-    rewriter.setInsertionPointToStart(ifOp.thenBlock());
-    auto decremented = mlir::arith::SubIOp::create(rewriter, yieldLoc,
-                                                   fetch.getRefCount(), one);
-    ReussirRcSetOp::create(rewriter, yieldLoc, rcPtr, decremented.getResult());
-    mlir::scf::YieldOp::create(rewriter, yieldLoc);
-
-    // Inside the else block: free the token on the last reference.
-    rewriter.setInsertionPointToStart(ifOp.elseBlock());
-
-    // Compute TokenType from RcBoxType using DataLayout
-    RcBoxType rcBoxType = specializedRcType.getInnerBoxType();
-    mlir::DataLayout dataLayout = mlir::DataLayout::closest(funcOp);
-    size_t size = dataLayout.getTypeSize(rcBoxType).getFixedValue();
-    size_t align = dataLayout.getTypeABIAlignment(rcBoxType);
-    TokenType tokenType = TokenType::get(rewriter.getContext(), align, size);
-
-    mlir::Value token =
-        ReussirRcReinterpretOp::create(rewriter, yieldLoc, tokenType, rcPtr);
-    ReussirTokenFreeOp::create(rewriter, yieldLoc, token);
-    mlir::scf::YieldOp::create(rewriter, yieldLoc);
-
-    // After the if, create the return
-    rewriter.setInsertionPointAfter(ifOp);
     if (yieldOp.getValue())
       mlir::func::ReturnOp::create(rewriter, yieldLoc, yieldOp.getValue());
     else
       mlir::func::ReturnOp::create(rewriter, yieldLoc);
-
     rewriter.eraseOp(yieldOp);
   });
 
@@ -292,9 +264,10 @@ mlir::func::FuncOp ClosureOutliningPass::createClosureDropFunction(
   mlir::ModuleOp moduleOp = getOperation();
   rewriter.setInsertionPointToEnd(moduleOp.getBody());
   ClosureBoxType closureBoxType = op.getClosureBoxType();
+  const AtomicKind atomicKind = op.getClosure().getType().getAtomicKind();
 
-  RcType specializedRcType =
-      RcType::get(rewriter.getContext(), closureBoxType, Capability::shared);
+  RcType specializedRcType = RcType::get(rewriter.getContext(), closureBoxType,
+                                         Capability::shared, atomicKind);
   // transparently use RcType as refType of the Rc-wrapped closure box
   mlir::FunctionType funcType = rewriter.getFunctionType(
       llvm::ArrayRef<mlir::Type>{specializedRcType}, {});
@@ -318,90 +291,53 @@ mlir::func::FuncOp ClosureOutliningPass::createClosureDropFunction(
   mlir::Value rcPtr = entryBlock->getArgument(0);
   mlir::Location loc = op.getLoc();
 
-  // First, fetch the current reference count on the rc pointer.
-  auto fetch = ReussirRcFetchOp::create(rewriter, loc, rcPtr);
+  emitRcReleaseBranch(
+      rewriter, loc, rcPtr, [&](mlir::OpBuilder &b, mlir::Location l) {
+        RefType closureBoxRefType = b.getType<RefType>(
+            closureBoxType, Capability::unspecified, atomicKind);
+        mlir::Value closureBoxRef =
+            ReussirRcBorrowOp::create(b, l, closureBoxRefType, rcPtr);
 
-  // Only write the decremented count when the closure remains shared.
-  auto one = mlir::arith::ConstantIndexOp::create(rewriter, loc, 1);
-  auto isShared = mlir::arith::CmpIOp::create(
-      rewriter, loc, mlir::arith::CmpIPredicate::ugt, fetch.getRefCount(), one);
+        auto payloadTypes = closureBoxType.getPayloadTypes();
+        RefType cursorRefType = b.getType<RefType>(
+            b.getI8Type(), Capability::unspecified, atomicKind);
+        mlir::Value cursorRef = ReussirClosureCursorOp::create(
+            b, l, cursorRefType, b.getIndexAttr(0), closureBoxRef);
 
-  auto ifOp =
-      mlir::scf::IfOp::create(rewriter, loc, mlir::TypeRange{}, isShared,
-                              /*addThenRegion=*/true,
-                              /*addElseRegion=*/true);
+        for (size_t i = 0; i < payloadTypes.size(); ++i) {
+          mlir::Type payloadType = payloadTypes[i];
+          if (isTriviallyCopyable(payloadType))
+            continue;
+          RefType payloadRefType = b.getType<RefType>(
+              payloadType, Capability::unspecified, atomicKind);
+          mlir::Value payloadRef = ReussirClosureInspectPayloadOp::create(
+              b, l, payloadRefType, b.getIndexAttr(static_cast<int64_t>(i)),
+              closureBoxRef);
+          auto cursorGtPayload = ReussirRefCmpOp::create(
+              b, l, b.getI1Type(), mlir::arith::CmpIPredicate::ugt, cursorRef,
+              payloadRef);
+          auto dropIfOp =
+              mlir::scf::IfOp::create(b, l, mlir::TypeRange{}, cursorGtPayload,
+                                      /*addThenBlock=*/true,
+                                      /*addElseBlock=*/false);
+          {
+            mlir::OpBuilder::InsertionGuard innerGuard(b);
+            b.setInsertionPointToStart(dropIfOp.thenBlock());
+            ReussirRefDropOp::create(b, l, payloadRef);
+            mlir::scf::YieldOp::create(b, l);
+          }
+        }
 
-  // Inside the then block: decrement the refcount and skip the drop.
-  rewriter.setInsertionPointToStart(ifOp.thenBlock());
-  auto decremented =
-      mlir::arith::SubIOp::create(rewriter, loc, fetch.getRefCount(), one);
-  ReussirRcSetOp::create(rewriter, loc, rcPtr, decremented.getResult());
-  mlir::scf::YieldOp::create(rewriter, loc);
+        RcBoxType rcBoxType = specializedRcType.getInnerBoxType();
+        mlir::DataLayout dataLayout = mlir::DataLayout::closest(funcOp);
+        size_t size = dataLayout.getTypeSize(rcBoxType).getFixedValue();
+        size_t align = dataLayout.getTypeABIAlignment(rcBoxType);
+        TokenType tokenType = TokenType::get(b.getContext(), align, size);
+        mlir::Value token =
+            ReussirRcReinterpretOp::create(b, l, tokenType, rcPtr);
+        ReussirTokenFreeOp::create(b, l, token);
+      });
 
-  // Inside the else block: drop the closure box contents on the last
-  // reference.
-  rewriter.setInsertionPointToStart(ifOp.elseBlock());
-
-  // Use rc.borrow to get a reference to the closure box
-  RefType closureBoxRefType =
-      rewriter.getType<RefType>(closureBoxType, Capability::unspecified);
-  mlir::Value closureBoxRef =
-      ReussirRcBorrowOp::create(rewriter, loc, closureBoxRefType, rcPtr);
-
-  // Extract the cursor pointer from the closure box
-  auto payloadTypes = closureBoxType.getPayloadTypes();
-  RefType cursorRefType =
-      rewriter.getType<RefType>(rewriter.getI8Type(), Capability::unspecified);
-  mlir::Value cursorRef = ReussirClosureCursorOp::create(
-      rewriter, loc, cursorRefType, rewriter.getIndexAttr(0), closureBoxRef);
-
-  // For each payload field, check if cursor is strictly greater than the field
-  // pointer and if so, add a drop operation for the field
-  for (size_t i = 0; i < payloadTypes.size(); ++i) {
-    mlir::Type payloadType = payloadTypes[i];
-    if (isTriviallyCopyable(payloadType))
-      continue;
-    RefType payloadRefType =
-        rewriter.getType<RefType>(payloadType, Capability::unspecified);
-
-    // Get reference to this payload field
-    mlir::Value payloadRef = ReussirClosureInspectPayloadOp::create(
-        rewriter, loc, payloadRefType, rewriter.getIndexAttr(i), closureBoxRef);
-
-    // Compare cursor with payload reference: if cursor > payload, the field
-    // was initialized and needs to be dropped
-    auto cursorGtPayload = ReussirRefCmpOp::create(
-        rewriter, loc, rewriter.getI1Type(), mlir::arith::CmpIPredicate::ugt,
-        cursorRef, payloadRef);
-
-    // Conditionally drop the field if it was initialized
-    auto dropIfOp =
-        mlir::scf::IfOp::create(rewriter, loc, mlir::TypeRange{},
-                                cursorGtPayload, /*addThenRegion=*/true,
-                                /*addElseRegion=*/false);
-    rewriter.setInsertionPointToStart(dropIfOp.thenBlock());
-    ReussirRefDropOp::create(rewriter, loc, payloadRef);
-    mlir::scf::YieldOp::create(rewriter, loc);
-    rewriter.setInsertionPointAfter(dropIfOp);
-  }
-
-  // Free the token after dropping all fields
-  // Compute TokenType from RcBoxType using DataLayout
-  RcBoxType rcBoxType = specializedRcType.getInnerBoxType();
-  mlir::DataLayout dataLayout = mlir::DataLayout::closest(funcOp);
-  size_t size = dataLayout.getTypeSize(rcBoxType).getFixedValue();
-  size_t align = dataLayout.getTypeABIAlignment(rcBoxType);
-  TokenType tokenType = TokenType::get(rewriter.getContext(), align, size);
-
-  mlir::Value token =
-      ReussirRcReinterpretOp::create(rewriter, loc, tokenType, rcPtr);
-  ReussirTokenFreeOp::create(rewriter, loc, token);
-
-  // Yield from the outer if
-  mlir::scf::YieldOp::create(rewriter, loc);
-
-  // Return from the function (after the if)
-  rewriter.setInsertionPointAfter(ifOp);
   mlir::func::ReturnOp::create(rewriter, loc);
 
   return funcOp;
@@ -414,9 +350,10 @@ mlir::func::FuncOp ClosureOutliningPass::createClosureCloneFunction(
   mlir::ModuleOp moduleOp = getOperation();
   rewriter.setInsertionPointToEnd(moduleOp.getBody());
   ClosureBoxType closureBoxType = op.getClosureBoxType();
+  const AtomicKind atomicKind = op.getClosure().getType().getAtomicKind();
 
-  RcType specializedRcType =
-      RcType::get(rewriter.getContext(), closureBoxType, Capability::shared);
+  RcType specializedRcType = RcType::get(rewriter.getContext(), closureBoxType,
+                                         Capability::shared, atomicKind);
   // Clone function takes Rc<ClosureBox> and returns Rc<ClosureBox>
   mlir::FunctionType funcType =
       rewriter.getFunctionType(llvm::ArrayRef<mlir::Type>{specializedRcType},
@@ -446,8 +383,8 @@ mlir::func::FuncOp ClosureOutliningPass::createClosureCloneFunction(
   mlir::Location loc = op.getLoc();
 
   // Use ClosureAllocaOp to create a place for assembling new closure
-  RefType closureBoxRefType =
-      rewriter.getType<RefType>(closureBoxType, Capability::unspecified);
+  RefType closureBoxRefType = rewriter.getType<RefType>(
+      closureBoxType, Capability::unspecified, atomicKind);
 
   // Allocate token for RcBox<ClosureBox>
   RcBoxType rcBoxType = specializedRcType.getInnerBoxType();
@@ -473,8 +410,8 @@ mlir::func::FuncOp ClosureOutliningPass::createClosureCloneFunction(
 
   // Extract the cursor pointer from the source closure box
   auto payloadTypes = closureBoxType.getPayloadTypes();
-  RefType cursorRefType =
-      rewriter.getType<RefType>(rewriter.getI8Type(), Capability::unspecified);
+  RefType cursorRefType = rewriter.getType<RefType>(
+      rewriter.getI8Type(), Capability::unspecified, atomicKind);
   mlir::Value srcCursorRef = ReussirClosureCursorOp::create(
       rewriter, loc, cursorRefType, rewriter.getIndexAttr(0), srcClosureBoxRef);
 
@@ -488,8 +425,8 @@ mlir::func::FuncOp ClosureOutliningPass::createClosureCloneFunction(
     mlir::Type payloadType = payloadTypes[i];
     if (isTriviallyCopyable(payloadType))
       continue;
-    RefType payloadRefType =
-        rewriter.getType<RefType>(payloadType, Capability::unspecified);
+    RefType payloadRefType = rewriter.getType<RefType>(
+        payloadType, Capability::unspecified, atomicKind);
 
     // Get reference to source payload field
     mlir::Value srcPayloadRef = ReussirClosureInspectPayloadOp::create(
@@ -514,9 +451,9 @@ mlir::func::FuncOp ClosureOutliningPass::createClosureCloneFunction(
                                 /*addElseRegion=*/false);
     rewriter.setInsertionPointToStart(copyIfOp.thenBlock());
 
-    // Emit ownership acquisition for non-trivially copyable types
-    if (emitOwnershipAcquisition(dstPayloadRef, rewriter, loc).failed())
-      funcOp.emitError("failed to emit ownership acquisition for payload");
+    // Emit `ref.acquire` so AcquireDropExpansion outlines named value records
+    // symmetrically with `ref.drop` in `createClosureDropFunction`.
+    ReussirRefAcquireOp::create(rewriter, loc, dstPayloadRef);
 
     mlir::scf::YieldOp::create(rewriter, loc);
     rewriter.setInsertionPointAfter(copyIfOp);

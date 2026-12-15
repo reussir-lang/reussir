@@ -11,6 +11,7 @@ add_mlir_conversion_library(MLIRReussirConvertToSTD
   MLIRArithDialect
   MLIRArithValueBoundsOpInterfaceImpl
   MLIRReussir
+  MLIRReussirAnalysis
   MLIRMathDialect
   MLIRMemRefDialect
   MLIRPtrDialect

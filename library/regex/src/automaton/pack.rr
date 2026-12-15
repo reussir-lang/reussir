@@ -3,10 +3,9 @@
 import core::intrinsic::array;
 import std::collections::cow::vec::Vec;
 import regex::alphabet::byte_classes::ByteClasses;
-import regex::automaton::Automaton;
+import regex::automaton::{Automaton, encoding};
 import regex::automaton::arrange::Arranged;
 import regex::automaton::columns::Columns;
-import regex::automaton::encoding;
 import regex::automaton::lookahead::LoopOptimizer;
 
 /// The automaton of the states `arranged`, with the columns `shared` and

@@ -27,18 +27,13 @@
 
 import std::option::Option;
 import std::result::Result;
-import test::domain::bool_domain;
-import test::domain::i32_domain;
-import test::domain::tuple3;
-import test::domain::tuple4;
-import test::expect::Outcome;
-import test::expect::expect;
-import test::expect::should_be;
+import test::domain::{bool_domain, i32_domain, tuple3, tuple4};
+import test::expect::{Outcome, expect, should_be};
 import test::fuzz::fuzz_init;
 import test::tree::TestTree;
 
 fn some(value : i32) -> Option<i32> {
-    Option::Some { value }
+    Option::Some(value)
 }
 
 fn none() -> Option<i32> {
@@ -60,11 +55,11 @@ fn opt_eq(a : Option<i32>, b : Option<i32>) -> bool {
 }
 
 fn ok(value : i32) -> Result<i32, i32> {
-    Result::Ok { value }
+    Result::Ok(value)
 }
 
 fn err(error : i32) -> Result<i32, i32> {
-    Result::Err { error }
+    Result::Err(error)
 }
 
 fn result_of(is_ok : bool, value : i32) -> Result<i32, i32> {

@@ -10,7 +10,7 @@ fn update<T>(boxed: Box<T>, value: T) -> Box<T> {
     match boxed {
         Box::Wrap(_) => {
             let next = value;
-            Box::Wrap { next }
+            Box::Wrap(next)
         }
     }
 }
@@ -45,7 +45,7 @@ pub fn update_i32(boxed: Box<i32>, value: i32) -> Box<i32> {
 // JSON-NEXT: "column": 13
 // JSON: "end": {
 // JSON-NEXT: "line": 13
-// JSON-NEXT: "column": 31
+// JSON-NEXT: "column": 28
 // JSON: "decisions": [
 // JSON: "kind": "reuse"
 // JSON-NEXT: "sink": 1

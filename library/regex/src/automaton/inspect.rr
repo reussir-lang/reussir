@@ -4,10 +4,7 @@
 import core::intrinsic::array;
 import std::option::Option;
 import regex::alphabet::bits::Bits;
-import regex::automaton::Automaton;
-import regex::automaton::Run;
-import regex::automaton::State;
-import regex::automaton::encoding;
+import regex::automaton::{Automaton, Run, State, encoding};
 import regex::automaton::vectors::stretches;
 
 impl Automaton {
@@ -49,7 +46,7 @@ impl Automaton {
         let kind = encoding::kind(state.number);
         let place = encoding::place(state.number, self.shift) as u64;
         if kind >= 1 && kind <= 4 && place < array::dim(self.winners, 0) {
-            Option::Some { array::get(self.winners, place as i64) }
+            Option::Some(array::get(self.winners, place as i64))
         } else { Option::None }
     }
 
@@ -60,22 +57,22 @@ impl Automaton {
         if kind >= 3 && kind <= 5 && state.number >= self.runs && place < array::dim(self.run_words, 0) {
             let word = array::get(self.run_words, place as i64);
             match encoding::form(word) {
-                8 => Run::Table { encoding::first(word) / 256, encoding::bits(word) as u8 },
+                8 => Run::Table(encoding::first(word) / 256, encoding::bits(word) as u8),
                 9 => {
                     let matched = stretches(self.shuffled(encoding::first(word), encoding::bits(word)));
                     if encoding::stays_inside(word) {
-                        Run::Inside { matched }
+                        Run::Inside(matched)
                     } else {
-                        Run::Outside { matched }
+                        Run::Outside(matched)
                     }
                 },
                 // 0 to 7: vectors.
                 _ => {
                     let matched = stretches(self.matched(encoding::form(word), place * 64));
                     if encoding::stays_inside(word) {
-                        Run::Inside { matched }
+                        Run::Inside(matched)
                     } else {
-                        Run::Outside { matched }
+                        Run::Outside(matched)
                     }
                 }
             }

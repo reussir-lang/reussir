@@ -53,7 +53,7 @@ pub fn counts(x : u32) -> u32 {
 enum Pair<T> { P(T, T) }
 
 pub fn mixed(x : u32) -> u32 {
-    let p = Pair::P { x | 1, x & 7 };
+    let p = Pair::P(x | 1, x & 7);
     match p {
         Pair::P(a, b) => {
             let dbl = |v : u32| v << 1;

@@ -512,16 +512,42 @@ impl<'tcx> Ty<'tcx> {
         pred(self) || self.children().any(|child| child.any(pred))
     }
 
+    /// Peel one `Arc` wrapper and return the inner type with its atomic flag.
+    pub fn unwrap_arc(self) -> (Ty<'tcx>, bool) {
+        match *self.kind() {
+            TyKind::Arc(inner) => (inner, true),
+            _ => (self, false),
+        }
+    }
+
     /// The built-in integer this type is, and whether its handle is counted
     /// atomically: `Nat`/`Int`, or their `Arc` coloring, which is the same
     /// integer behind an atomic reference count.
     pub fn bigint(self) -> Option<(BigIntTy, bool)> {
-        match *self.kind() {
-            TyKind::BigInt(b) => Some((b, false)),
-            TyKind::Arc(inner) => match *inner.kind() {
-                TyKind::BigInt(b) => Some((b, true)),
-                _ => None,
-            },
+        let (inner, atomic) = self.unwrap_arc();
+        match *inner.kind() {
+            TyKind::BigInt(b) => Some((b, atomic)),
+            _ => None,
+        }
+    }
+
+    /// The element and extents of the host array this type is, and whether
+    /// its box is counted atomically: `[T; e…]`, or its `Arc` coloring, which
+    /// is the same array behind an atomic reference count.
+    pub fn array(self) -> Option<(Ty<'tcx>, &'tcx [u64], bool)> {
+        let (inner, atomic) = self.unwrap_arc();
+        match *inner.kind() {
+            TyKind::Array { elem, dims } => Some((elem, dims, atomic)),
+            _ => None,
+        }
+    }
+
+    /// The parameters and result of the closure this type is, and whether
+    /// its box is counted atomically: `(A…) -> R`, or its `Arc` coloring.
+    pub fn closure(self) -> Option<(&'tcx [Ty<'tcx>], Ty<'tcx>, bool)> {
+        let (inner, atomic) = self.unwrap_arc();
+        match *inner.kind() {
+            TyKind::Closure { params, ret } => Some((params, ret, atomic)),
             _ => None,
         }
     }

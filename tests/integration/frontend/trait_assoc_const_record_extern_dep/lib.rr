@@ -17,7 +17,7 @@ pub struct Base {
 impl Placed for Base {
     const PLACEMENT: Placement = Placement {
         devices: [5],
-        sharding: Sharding::Tiled { Tiling { dims: [8], axis: 2 } },
+        sharding: Sharding::Tiled(Tiling { dims: [8], axis: 2 }),
     };
 }
 

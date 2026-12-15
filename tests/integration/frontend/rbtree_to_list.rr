@@ -24,7 +24,7 @@ pub enum List {
 fn tree_to_list_acc(t: Tree, acc: List) -> List {
     match t {
         Tree::Branch(_, l, k, r) =>
-            tree_to_list_acc(l, List::Cons{k, tree_to_list_acc(r, acc)}),
+            tree_to_list_acc(l, List::Cons(k, tree_to_list_acc(r, acc))),
         Tree::Leaf => acc
     }
 }
@@ -45,27 +45,27 @@ fn tree_to_list(t: Tree) -> List {
 //
 // In-order traversal should produce: [1, 2, 3, 4, 5, 6, 7, 8, 9]
 pub fn test_to_list() -> List {
-    let t = Tree::Branch{
+    let t = Tree::Branch(
         Color::Black,
-        Tree::Branch{
+        Tree::Branch(
             Color::Red,
-            Tree::Branch{Color::Black, Tree::Leaf, 1, Tree::Leaf},
+            Tree::Branch(Color::Black, Tree::Leaf, 1, Tree::Leaf),
             2,
-            Tree::Branch{Color::Black, Tree::Leaf, 3, Tree::Leaf}
-        },
+            Tree::Branch(Color::Black, Tree::Leaf, 3, Tree::Leaf)
+        ),
         4,
-        Tree::Branch{
+        Tree::Branch(
             Color::Red,
-            Tree::Branch{Color::Black, Tree::Leaf, 5, Tree::Leaf},
+            Tree::Branch(Color::Black, Tree::Leaf, 5, Tree::Leaf),
             6,
-            Tree::Branch{
+            Tree::Branch(
                 Color::Black,
-                Tree::Branch{Color::Red, Tree::Leaf, 7, Tree::Leaf},
+                Tree::Branch(Color::Red, Tree::Leaf, 7, Tree::Leaf),
                 8,
-                Tree::Branch{Color::Red, Tree::Leaf, 9, Tree::Leaf}
-            }
-        }
-    };
+                Tree::Branch(Color::Red, Tree::Leaf, 9, Tree::Leaf)
+            )
+        )
+    );
     tree_to_list(t)
 }
 extern "C" trampoline "test_to_list_ffi" = test_to_list;

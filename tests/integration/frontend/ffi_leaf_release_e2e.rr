@@ -41,7 +41,7 @@ pub fn count<T>(v: Vec<T>) -> i64 [{
 
 pub fn main() -> i64 {
     let leaves = push(push(new<Leaf>(), Leaf { a: 1, b: 2.0 }), Leaf { a: 3, b: 4.0 });
-    let colors = push(push(push(new<Color>(), Color::Red), Color::Rgb{7}), Color::Green);
+    let colors = push(push(push(new<Color>(), Color::Red), Color::Rgb(7)), Color::Green);
     let held = push(new<Held>(), Held { leaf: Leaf { a: 5, b: 6.0 } });
     count(leaves) * 100 + count(colors) * 10 + count(held)
 }

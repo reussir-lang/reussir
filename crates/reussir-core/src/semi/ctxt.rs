@@ -161,6 +161,7 @@ pub struct GenericInfo {
 /// A record's fields, with concrete field types resolved.
 #[derive(Clone, Debug)]
 pub enum RecordFields<'tcx> {
+    Unit,
     /// `(name, type, is_mutable, visibility)`.
     Named(Vec<(TokenKey, Ty<'tcx>, bool, surface::Visibility)>),
     /// `(type, is_mutable, visibility)`.
@@ -174,7 +175,17 @@ pub enum RecordFields<'tcx> {
 #[derive(Clone, Debug)]
 pub struct Variant<'tcx> {
     pub name: TokenKey,
+    pub form: surface::CtorForm<Vec<TokenKey>>,
     pub fields: Vec<Ty<'tcx>>,
+}
+
+impl Variant<'_> {
+    pub fn field_name(&self, index: usize) -> Option<TokenKey> {
+        match &self.form {
+            surface::CtorForm::Named(names) => names.get(index).copied(),
+            _ => None,
+        }
+    }
 }
 
 /// A collected record (struct or enum). Fields are populated in a second pass.
@@ -1134,21 +1145,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
 
     // ----- module-aware reference resolution -----
 
-    /// Declare one `import` binding for `file`. Rejects `pub`
-    /// (bindings are file-private), the reserved path heads (`core`, `root`,
-    /// `super`), and a duplicate name within the same file.
-    pub(super) fn declare_import(
-        &mut self,
-        decl: &surface::ImportDecl,
-        span: Option<Span>,
-        file: FileId,
-    ) {
-        if decl.visibility == surface::Visibility::Public {
-            self.error(
-                span,
-                "imports are file-scoped and cannot be `pub`; re-exporting is not supported",
-            );
-        }
+    /// Declare one `import` binding for `file`. Rejects the reserved path
+    /// heads (`core`, `root`, `super`) and a duplicate name within the same
+    /// file.
+    pub(super) fn declare_import(&mut self, decl: &surface::ImportDecl, file: FileId) {
         let name = decl.name.value;
         let shown = self.sym(name);
         if matches!(shown, "core" | "root" | "super") {
@@ -2330,10 +2330,18 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     // Bindings register during this scan — before any
                     // resolution — so they apply file-wide regardless of
                     // declaration order.
-                    surface::StmtKind::Import(decl) => {
+                    surface::StmtKind::Import(visibility, decls) => {
                         self.validate_transform_anchor(&attrs, None);
                         self.reject_ffi_attr(ffi, span);
-                        self.declare_import(&decl, span, *file);
+                        if visibility == surface::Visibility::Public {
+                            self.error(
+                                span,
+                                "imports are file-scoped and cannot be `pub`; re-exporting is not supported",
+                            );
+                        }
+                        for decl in &decls {
+                            self.declare_import(decl, *file);
+                        }
                     }
                     surface::StmtKind::Transform(script) => {
                         self.validate_transform_anchor(&attrs, None);
@@ -2644,7 +2652,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 Some(RecordFields::Variants(vs)) => {
                     vs.iter().flat_map(|v| v.fields.iter().copied()).collect()
                 }
-                Some(RecordFields::Opaque) | None => Vec::new(),
+                Some(RecordFields::Unit | RecordFields::Opaque) | None => Vec::new(),
             };
             self.set_current_file(file);
             for &t in &member_tys {
@@ -2906,22 +2914,12 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         ffi: Option<FfiSpec>,
         span: Option<Span>,
     ) -> Option<String> {
-        let opaque = matches!(rec.fields, surface::RecordFields::Opaque);
-        let Some(spec) = ffi else {
-            if opaque {
-                self.error(
-                    span,
-                    "a field-less record is an opaque FFI record and requires \
-                     `#[ffi(rust = \"path\")]`",
-                );
-            }
-            return None;
-        };
+        let spec = ffi?;
         let FfiSpec::Opaque(path) = spec else {
             self.error(span, "`#[ffi(import)]` may only be attached to a function");
             return None;
         };
-        if !opaque {
+        if !matches!(rec.fields, surface::RecordFields::Unit) {
             self.error(
                 span,
                 "an `#[ffi(rust = ...)]` record cannot declare fields or variants",
@@ -3048,6 +3046,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             let empty = match &rec.fields {
                 surface::RecordFields::Named(xs) => xs.is_empty(),
                 surface::RecordFields::Unnamed(xs) => xs.is_empty(),
+                surface::RecordFields::Unit => true,
                 _ => false,
             };
             if rec.kind != surface::RecordKind::StructKind
@@ -5025,11 +5024,21 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             .collect()
     }
 
+    fn check_field_names(&mut self, names: impl Iterator<Item = TokenKey>, span: Option<Span>) {
+        let mut seen = rustc_hash::FxHashSet::default();
+        for name in names {
+            if !seen.insert(name) {
+                self.error(span, format!("duplicate field `{}`", self.sym(name)));
+            }
+        }
+    }
+
     fn populate_record(&mut self, rec: &surface::Record, def: DefId) {
         let Some(record) = self.records.get(&def) else {
             return;
         };
         let ty_params = record.ty_params.clone();
+        let opaque = record.ffi.is_some();
         let span = record.span;
         let default_cap = record.default_cap;
         let file = record.file;
@@ -5041,6 +5050,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         // A generic at the head of a `[field]` link (`inner: [field] T`) must be
         // instantiated regional; record the requirement for the mono check.
         let mut regional_generics: Vec<GenericId> = Vec::new();
+        if let surface::RecordFields::Named(fs) = &rec.fields {
+            self.check_field_names(fs.iter().map(|f| f.value.0), span);
+        }
         let fields = match &rec.fields {
             surface::RecordFields::Named(fs) => RecordFields::Named(
                 fs.iter()
@@ -5073,10 +5085,15 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             surface::RecordFields::Variants(vs) => RecordFields::Variants(
                 vs.iter()
                     .map(|v| {
-                        let (name, tys) = &v.value;
+                        let decl = &v.value;
+                        if let surface::CtorForm::Named(names) = &decl.form {
+                            self.check_field_names(names.iter().copied(), span);
+                        }
                         Variant {
-                            name: *name,
-                            fields: tys
+                            name: decl.name,
+                            form: decl.form.clone(),
+                            fields: decl
+                                .fields
                                 .iter()
                                 .map(|t| {
                                     let fty = self.eval_decl_type(t);
@@ -5089,7 +5106,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     })
                     .collect(),
             ),
-            surface::RecordFields::Opaque => RecordFields::Opaque,
+            surface::RecordFields::Unit if opaque => RecordFields::Opaque,
+            surface::RecordFields::Unit => RecordFields::Unit,
         };
         self.generic_names.clear();
 
@@ -5098,7 +5116,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             let has_mut = match &fields {
                 RecordFields::Named(fs) => fs.iter().any(|(_, _, m, _)| *m),
                 RecordFields::Unnamed(fs) => fs.iter().any(|(_, m, _)| *m),
-                RecordFields::Variants(_) | RecordFields::Opaque => false,
+                RecordFields::Variants(_) | RecordFields::Unit | RecordFields::Opaque => false,
             };
             if has_mut {
                 self.error(
@@ -5140,7 +5158,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             && matches!(fields, RecordFields::Variants(vs)
             if vs.len() == expected.len()
                 && vs.iter().zip(expected).all(|(v, (name, payload))| {
-                    self.sym(v.name) == *name && v.fields.as_slice() == *payload
+                    let form = if payload.is_empty() { surface::CtorForm::Unit } else { surface::CtorForm::Tuple };
+                    self.sym(v.name) == *name && v.form.form() == form && v.fields.as_slice() == *payload
                 }));
         if !matches {
             let name = ty.name();
@@ -5260,7 +5279,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             Some(RecordFields::Variants(vs)) => {
                 vs.iter().flat_map(|v| v.fields.iter().copied()).collect()
             }
-            Some(RecordFields::Opaque) | None => Vec::new(),
+            Some(RecordFields::Unit | RecordFields::Opaque) | None => Vec::new(),
         };
         let mut pending = member_tys;
         let mut heads = Vec::new();

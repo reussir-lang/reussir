@@ -64,8 +64,12 @@ inline constexpr llvm::StringRef kClosureWpdTypeIdAttr = "reussir.wpd.type_id";
 /// The WPD type id of the return-type family `closureType` belongs to — the
 /// id its vtable carries and the strongest id any call site can assert
 /// against a value the vtable may back.
-inline std::string closureWpdTypeId(ClosureType closureType) {
-  std::string id = "reussir.closure.wpd.";
+inline std::string
+closureWpdTypeId(ClosureType closureType,
+                 AtomicKind atomicKind = AtomicKind::normal) {
+  std::string id = atomicKind == AtomicKind::atomic
+                       ? "reussir.closure.wpd.atomic."
+                       : "reussir.closure.wpd.";
   if (mlir::Type output = closureType.getOutputType()) {
     std::string text;
     llvm::raw_string_ostream os(text);

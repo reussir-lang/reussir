@@ -177,7 +177,7 @@ fn runs_shared_variant_construction_and_drop() {
     // layout would crash or leak — returning `n` intact pins it down.
     let src = r#"
         enum IntList { Nil, Cons(i64, IntList) }
-        fn build(n: i64) -> i64 { let l = IntList::Cons{n, IntList::Cons{n, IntList::Nil}}; n }
+        fn build(n: i64) -> i64 { let l = IntList::Cons(n, IntList::Cons(n, IntList::Nil)); n }
         pub fn run(n: i64) -> i64 { build(n) }
         extern "C" trampoline "run_ffi" = run;
     "#;
@@ -203,8 +203,8 @@ fn lowers_variant_debug_info_through_the_pipeline() {
         fn describe(s: Shape) -> i64 { let k = 0; k }
         fn walk(l: List) -> i64 { let z = 0; z }
         pub fn run(n: i64) -> i64 {
-            let r = describe(Shape::Rect{n, n + 1});
-            let w = walk(List::Cons{n, List::Nil});
+            let r = describe(Shape::Rect(n, n + 1));
+            let w = walk(List::Cons(n, List::Nil));
             n + r + w
         }
         extern "C" trampoline "run_dbg_ffi" = run;
@@ -463,7 +463,7 @@ fn runs_a_match_summing_a_shared_list() {
     let src = r#"
         enum List<T> { Nil, Cons(T, List<T>) }
         fn range(n: i64) -> List<i64> {
-            if n == 0 { List::Nil } else { List::Cons{n, range(n - 1)} }
+            if n == 0 { List::Nil } else { List::Cons(n, range(n - 1)) }
         }
         fn sum(list: List<i64>) -> i64 {
             match list {
@@ -493,7 +493,7 @@ fn runs_a_nested_match_on_a_recursive_enum() {
     let src = r#"
         enum Nat { Zero, Succ(Nat) }
         fn to_nat(n: i64) -> Nat {
-            if n == 0 { Nat::Zero } else { Nat::Succ{to_nat(n - 1)} }
+            if n == 0 { Nat::Zero } else { Nat::Succ(to_nat(n - 1)) }
         }
         fn even(n: Nat) -> i64 {
             match n {
@@ -530,7 +530,7 @@ fn runs_a_guarded_match() {
                 Opt::None => 0 - 1
             }
         }
-        pub fn run(n: i64) -> i64 { pick(Opt::Some{n}) }
+        pub fn run(n: i64) -> i64 { pick(Opt::Some(n)) }
         extern "C" trampoline "run" = run;
     "#;
     jit_run(src, |jit| {
@@ -639,7 +639,7 @@ fn deep_branching_drop_uses_runtime_executor() {
         r#"
         enum Tree { Leaf, Branch(Tree, Tree) }
         fn leaf() -> Tree { Tree::Leaf }
-        fn branch(tree: Tree) -> Tree { Tree::Branch{tree, Tree::Leaf} }
+        fn branch(tree: Tree) -> Tree { Tree::Branch(tree, Tree::Leaf) }
         fn consume(tree: Tree) -> u64 { match tree { Tree::Leaf => 0, _ => 1 } }
         extern "C" trampoline "leaf" = leaf;
         extern "C" trampoline "branch" = branch;

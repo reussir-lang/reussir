@@ -21,5 +21,5 @@ enum [value] V {
 }
 
 fn mk() -> S {
-    S{1}
+    S{x: 1}
 }

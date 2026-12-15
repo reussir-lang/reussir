@@ -8,8 +8,7 @@
 // RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s
 // RUN: %rrc %s -o %t.o
 
-import core::intrinsic::cell;
-import core::intrinsic::cell::RefCell as XCell;
+import core::intrinsic::cell::{self, RefCell as XCell};
 import core::intrinsic::nullable::Nullable as Opt;
 import core::intrinsic::arc::Arc as SharedRc;
 
@@ -36,7 +35,7 @@ pub fn aliased(r: XCell<i64>) -> core::intrinsic::cell::Cell<i64> {
 // CHECK: NonNull(#Data{42 : i64} : Arc<#Data>) : Nullable<Arc<#Data>>
 pub fn arced() -> core::intrinsic::arc::Arc<Data> {
     let a = SharedRc<Data> { value: 21 };
-    let n = Opt::NonNull { SharedRc<Data> { value: 42 } };
+    let n = Opt::NonNull(SharedRc<Data> { value: 42 });
     match n {
         Opt::NonNull(b) => b,
         Opt::Null => a
@@ -46,7 +45,7 @@ pub fn arced() -> core::intrinsic::arc::Arc<Data> {
 // The qualified nullable spelling, in type and ctor position.
 // CHECK: pub fn #wrapped(v0 (v): i64) -> Nullable<#RcBox>
 pub fn wrapped(v: i64) -> core::intrinsic::nullable::Nullable<RcBox> {
-    core::intrinsic::nullable::Nullable::NonNull { RcBox { value: v } }
+    core::intrinsic::nullable::Nullable::NonNull(RcBox { value: v })
 }
 
 // A user record shadows the bare prelude name — the same precedence a real

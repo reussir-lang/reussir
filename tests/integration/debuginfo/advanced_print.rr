@@ -69,11 +69,11 @@ fn run(n: i64) -> i64 {
         observe_cell(cell)
     };
     let b = regional {
-        let r : [flex] RTag = RTag::Pair{n, n + 1};
+        let r : [flex] RTag = RTag::Pair(n, n + 1);
         observe_rtag(r)
     };
-    let c = observe_fixed(Fixed::Two{n, n + 1, n + 2});
-    let d = observe_ping(Ping::Next{Pong::Wrap{n * 3, Ping::Stop}});
+    let c = observe_fixed(Fixed::Two(n, n + 1, n + 2));
+    let d = observe_ping(Ping::Next(Pong::Wrap(n * 3, Ping::Stop)));
     a + b + c + d
 }
 

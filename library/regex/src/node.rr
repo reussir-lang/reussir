@@ -16,8 +16,7 @@ import core::cmp::Ordering;
 import std::collections::cow::vec::Vec;
 import std::collections::pure::hashmap::HashMap;
 import std::collections::pure::list::List;
-import std::hash::Hash;
-import std::hash::Hasher;
+import std::hash::{Hash, Hasher};
 import std::option::Option;
 import regex::alphabet::bits::Bits;
 import regex::alphabet::byte_classes::ByteClasses;
@@ -85,12 +84,12 @@ fn key(shape: Shape) -> Key {
         Concat(first, second) => Key {
             kind: 3,
             set: Bits::empty(),
-            children: List::Cons { first, List::Cons { second, List::Nil } }
+            children: List::Cons(first, List::Cons(second, List::Nil))
         },
-        Star(inner) => Key { kind: 4, set: Bits::empty(), children: List::Cons { inner, List::Nil } },
+        Star(inner) => Key { kind: 4, set: Bits::empty(), children: List::Cons(inner, List::Nil) },
         Union(children) => Key { kind: 5, set: Bits::empty(), children },
         Intersect(children) => Key { kind: 6, set: Bits::empty(), children },
-        Not(inner) => Key { kind: 7, set: Bits::empty(), children: List::Cons { inner, List::Nil } }
+        Not(inner) => Key { kind: 7, set: Bits::empty(), children: List::Cons(inner, List::Nil) }
     }
 }
 
@@ -125,11 +124,11 @@ pub struct Nodes {
 // repeats.
 fn place(sorted: List<Node>, node: Node) -> List<Node> {
     match sorted {
-        Nil => List::Cons { node, List::Nil },
+        Nil => List::Cons(node, List::Nil),
         Cons(first, rest) => match node.number.cmp(first.number) {
-            Less => List::Cons { node, sorted },
+            Less => List::Cons(node, sorted),
             Equal => sorted,
-            Greater => List::Cons { first, place(rest, node) }
+            Greater => List::Cons(first, place(rest, node))
         }
     }
 }
@@ -212,13 +211,13 @@ impl Nodes {
 
     /// The node that matches every string: the complement of nothing.
     pub fn all(self: Self) -> (Self, Node) {
-        self.intern(Shape::Not { Node::nothing() }, true)
+        self.intern(Shape::Not(Node::nothing()), true)
     }
 
     /// One byte of the classes in `classes`.
     pub fn set(self: Self, classes: Bits) -> (Self, Node) {
         if classes.is_empty() { (self, Node::nothing()) } else {
-            self.intern(Shape::Set { classes }, false)
+            self.intern(Shape::Set(classes), false)
         }
     }
 
@@ -250,7 +249,7 @@ impl Nodes {
                 Epsilon => (self, first),
                 // Anything else follows `first`.
                 _ => self.intern(
-                    Shape::Concat { first, second },
+                    Shape::Concat(first, second),
                     self.accepts_empty(first) && self.accepts_empty(second)
                 )
             }
@@ -265,7 +264,7 @@ impl Nodes {
             // (r*)* = r*
             Star(_) => (self, inner),
             // Anything else is repeated.
-            _ => self.intern(Shape::Star { inner }, true)
+            _ => self.intern(Shape::Star(inner), true)
         }
     }
 
@@ -275,7 +274,7 @@ impl Nodes {
             // ¬¬r = r
             Not(positive) => (self, positive),
             // Anything else is complemented.
-            _ => self.intern(Shape::Not { inner }, !self.accepts_empty(inner))
+            _ => self.intern(Shape::Not(inner), !self.accepts_empty(inner))
         }
     }
 
@@ -417,7 +416,7 @@ impl Nodes {
             match members {
                 Nil => (table, Node::nothing()),
                 Cons(only, more) => if more.is_nil() { (table, only) } else {
-                    table.intern(Shape::Union { members }, empty)
+                    table.intern(Shape::Union(members), empty)
                 }
             }
         }
@@ -443,7 +442,7 @@ impl Nodes {
             match members {
                 Nil => table.all(),
                 Cons(only, more) => if more.is_nil() { (table, only) } else {
-                    table.intern(Shape::Intersect { members }, empty)
+                    table.intern(Shape::Intersect(members), empty)
                 }
             }
         }
@@ -451,12 +450,12 @@ impl Nodes {
 
     /// `first` or `second`.
     pub fn union(self: Self, first: Node, second: Node) -> (Self, Node) {
-        self.union_all(List::Cons { first, List::Cons { second, List::Nil } })
+        self.union_all(List::Cons(first, List::Cons(second, List::Nil)))
     }
 
     /// Both `first` and `second`.
     pub fn intersect(self: Self, first: Node, second: Node) -> (Self, Node) {
-        self.intersect_all(List::Cons { first, List::Cons { second, List::Nil } })
+        self.intersect_all(List::Cons(first, List::Cons(second, List::Nil)))
     }
 
     /// The derivative of `node` by a class: the regex of what may follow one

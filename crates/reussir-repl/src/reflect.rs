@@ -28,6 +28,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use reussir_core::full::mir;
 use reussir_core::semi::ctxt::DefaultCap;
 use reussir_core::semi::ty::{DefId, FpTy, IntTy, Ty, TyKind};
+use reussir_core::surface::CtorForm;
 
 /// The pointer/`usize` width of the JIT host.
 const WORD: u64 = std::mem::size_of::<usize>() as u64;
@@ -87,7 +88,7 @@ pub struct RecordShape<'tcx> {
 }
 
 pub enum ShapeLayout<'tcx> {
-    Compound(Vec<FieldShape<'tcx>>),
+    Compound(CtorForm, Vec<FieldShape<'tcx>>),
     Variants(Vec<VariantShape<'tcx>>),
 }
 
@@ -99,7 +100,8 @@ pub struct FieldShape<'tcx> {
 
 pub struct VariantShape<'tcx> {
     pub name: String,
-    pub fields: Vec<Ty<'tcx>>,
+    pub form: CtorForm,
+    pub fields: Vec<FieldShape<'tcx>>,
 }
 
 /// Harvest the ground record shapes of one monomorphized program into the
@@ -118,8 +120,9 @@ pub fn harvest<'tcx>(
         }
         let layout = match instance.layout {
             // An opaque `#[ffi]` box has no reflectable interior.
-            mir::RecordLayout::Opaque { .. } => ShapeLayout::Compound(Vec::new()),
-            mir::RecordLayout::Compound(members) => ShapeLayout::Compound(
+            mir::RecordLayout::Opaque { .. } => ShapeLayout::Compound(CtorForm::Unit, Vec::new()),
+            mir::RecordLayout::Compound(form, members) => ShapeLayout::Compound(
+                form,
                 members
                     .iter()
                     .map(|m| FieldShape {
@@ -134,7 +137,17 @@ pub fn harvest<'tcx>(
                     .iter()
                     .map(|v| VariantShape {
                         name: program.symbol(v.name).to_string(),
-                        fields: v.fields.to_vec(),
+                        form: v.form.form(),
+                        fields: v
+                            .fields
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &ty)| FieldShape {
+                                name: v.field_name(i).map(|n| program.symbol(n).to_string()),
+                                ty,
+                                is_field: false,
+                            })
+                            .collect(),
                     })
                     .collect(),
             ),
@@ -253,7 +266,7 @@ pub fn inline_size_align<'tcx>(
                 .get(&(def, args))
                 .ok_or_else(|| "unknown record instance".to_string())?;
             match &shape.layout {
-                ShapeLayout::Compound(fields) => compound_size_align(fields, shapes),
+                ShapeLayout::Compound(_, fields) => compound_size_align(fields, shapes),
                 ShapeLayout::Variants(variants) => {
                     let payload = variants_payload_size_align(variants, shapes)?;
                     let (_, tag_size, header) =
@@ -365,16 +378,7 @@ fn variants_payload_size_align<'tcx>(
     let mut size = 0u64;
     let mut align = 1u64;
     for variant in variants {
-        let fields: Vec<FieldShape<'tcx>> = variant
-            .fields
-            .iter()
-            .map(|&ty| FieldShape {
-                name: None,
-                ty,
-                is_field: false,
-            })
-            .collect();
-        let sa = compound_size_align(&fields, shapes)?;
+        let sa = compound_size_align(&variant.fields, shapes)?;
         size = size.max(sa.size);
         align = align.max(sa.align);
     }
@@ -529,7 +533,7 @@ impl<'tcx> Walker<'_, 'tcx> {
                 }
                 TyKind::Unit => out.push_str("()"),
                 TyKind::Tuple(fields) => {
-                    self.render_fields(addr, &tuple_fields(fields), depth, out, true)?;
+                    self.render_fields(addr, &tuple_fields(fields), depth, out, None)?;
                 }
                 TyKind::Str => {
                     let ptr = addr.cast::<*const u8>().read_unaligned();
@@ -641,9 +645,9 @@ impl<'tcx> Walker<'_, 'tcx> {
         out: &mut String,
     ) -> Result<(), String> {
         match &shape.layout {
-            ShapeLayout::Compound(fields) => {
+            ShapeLayout::Compound(form, fields) => {
                 out.push_str(&shape.name);
-                unsafe { self.render_fields(payload, fields, depth, out, false) }
+                unsafe { self.render_fields(payload, fields, depth, out, Some(*form)) }
             }
             ShapeLayout::Variants(variants) => {
                 let (tag_offset, tag_size, _) =
@@ -660,22 +664,13 @@ impl<'tcx> Walker<'_, 'tcx> {
                 out.push_str(&shape.name);
                 out.push_str("::");
                 out.push_str(&variant.name);
-                if variant.fields.is_empty() {
+                if variant.form == CtorForm::Unit {
                     return Ok(());
                 }
-                let fields: Vec<FieldShape<'tcx>> = variant
-                    .fields
-                    .iter()
-                    .map(|&ty| FieldShape {
-                        name: None,
-                        ty,
-                        is_field: false,
-                    })
-                    .collect();
                 let payload_area = variants_payload_size_align(variants, self.shapes)?;
                 let (_, _, header) = variant_tag_layout(shape.default_cap, variants.len());
                 let base = unsafe { payload.add(align_to(header, payload_area.align) as usize) };
-                unsafe { self.render_fields(base, &fields, depth, out, false) }
+                unsafe { self.render_fields(base, &variant.fields, depth, out, Some(variant.form)) }
             }
         }
     }
@@ -686,10 +681,10 @@ impl<'tcx> Walker<'_, 'tcx> {
         fields: &[FieldShape<'tcx>],
         depth: usize,
         out: &mut String,
-        trailing_singleton_comma: bool,
+        form: Option<CtorForm>,
     ) -> Result<(), String> {
-        let named = fields.iter().any(|f| f.name.is_some());
-        out.push_str(if named { " { " } else { "(" });
+        let (open, close) = form.unwrap_or(CtorForm::Tuple).delimiters();
+        out.push_str(open);
         let offsets = member_offsets(fields, self.shapes)?;
         for (i, (field, offset)) in fields.iter().zip(offsets).enumerate() {
             if i > 0 {
@@ -709,10 +704,10 @@ impl<'tcx> Walker<'_, 'tcx> {
                 )?;
             }
         }
-        if trailing_singleton_comma && fields.len() == 1 {
+        if form.is_none() && fields.len() == 1 {
             out.push(',');
         }
-        out.push_str(if named { " }" } else { ")" });
+        out.push_str(close);
         Ok(())
     }
 }

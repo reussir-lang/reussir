@@ -21,21 +21,21 @@
 // CHECK-DAG: %_RC1W = type { { %_RC2S6, [2 x i8] }, i32 }
 // CHECK-DAG: %_RC1P = type { i16, i16 }
 
-struct [value] S3(u8, u8, u8)
-struct [value] Q(S3, u16)
-struct [value] S6(u16, u16, u16)
-struct [value] W(S6, u32)
-struct [value] P(u8, u16)
-struct R(Q, Q, Q, Q, Q, Q, W, P, u16)
+struct [value] S3(u8, u8, u8);
+struct [value] Q(S3, u16);
+struct [value] S6(u16, u16, u16);
+struct [value] W(S6, u32);
+struct [value] P(u8, u16);
+struct R(Q, Q, Q, Q, Q, Q, W, P, u16);
 enum L { Nil, Cons(R, L) }
 
-fn mkq(i : u64) -> Q { Q{S3{1, 2, (i % 200) as u8}, (i % 1000) as u16} }
+fn mkq(i : u64) -> Q { Q(S3(1, 2, (i % 200) as u8), (i % 1000) as u16) }
 
 fn build(n : u64, acc : L) -> L {
     if n == 0 { acc } else {
-        build(n - 1, L::Cons{R{mkq(n), mkq(n), mkq(n), mkq(n), mkq(n), mkq(n),
-                               W{S6{1, 2, 3}, (n % 7) as u32}, P{1, 2},
-                               (n % 50000) as u16}, acc})
+        build(n - 1, L::Cons(R(mkq(n), mkq(n), mkq(n), mkq(n), mkq(n), mkq(n),
+                               W(S6(1, 2, 3), (n % 7) as u32), P(1, 2),
+                               (n % 50000) as u16), acc))
     }
 }
 
@@ -49,6 +49,6 @@ fn sum(l : L, acc : u64) -> u64 {
     }
 }
 
-pub fn main() -> u64 { sum(build(20000, L::Nil{}), 0) }
+pub fn main() -> u64 { sum(build(20000, L::Nil), 0) }
 
 extern "C" trampoline "reussir_main" = main;

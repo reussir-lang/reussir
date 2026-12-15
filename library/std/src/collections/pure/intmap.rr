@@ -76,9 +76,9 @@ fn join<V>(k : u64, a : IntMap<V>, q : u64, b : IntMap<V>) -> IntMap<V> {
     let low = bit - 1;
     let prefix = ((k | low) ^ low) | bit;
     if k < prefix {
-        IntMap::Bin { prefix, a, b }
+        IntMap::Bin(prefix, a, b)
     } else {
-        IntMap::Bin { prefix, b, a }
+        IntMap::Bin(prefix, b, a)
     }
 }
 
@@ -87,7 +87,7 @@ fn branch<V>(prefix : u64, left : IntMap<V>, right : IntMap<V>) -> IntMap<V> {
         IntMap::Empty => right,
         _ => match right {
             IntMap::Empty => left,
-            _ => IntMap::Bin { prefix, left, right }
+            _ => IntMap::Bin(prefix, left, right)
         }
     }
 }
@@ -126,7 +126,7 @@ fn get_at<V>(map : IntMap<V>, key : i64, u : u64) -> Option<V> {
     match map {
         IntMap::Empty => Option::None,
         IntMap::Tip(k, value) =>
-            if k == key { Option::Some { value } } else { Option::None },
+            if k == key { Option::Some(value) } else { Option::None },
         IntMap::Bin(prefix, left, right) =>
             if u < prefix {
                 get_at(left, key, u)
@@ -154,7 +154,7 @@ fn get_entry_at<V>(map : IntMap<V>, key : i64, u : u64) -> Option<Entry<V>> {
         IntMap::Empty => Option::None,
         IntMap::Tip(k, value) =>
             if k == key {
-                Option::Some { Entry { key: k, value } }
+                Option::Some(Entry { key: k, value })
             } else {
                 Option::None
             },
@@ -206,22 +206,22 @@ fn contains_in_bin<V>(
 
 fn insert_at<V>(map : IntMap<V>, key : i64, u : u64, value : V) -> IntMap<V> {
     match map {
-        IntMap::Empty => IntMap::Tip { key, value },
+        IntMap::Empty => IntMap::Tip(key, value),
         IntMap::Tip(k, previous) => if key == k {
-            IntMap::Tip { key, value }
+            IntMap::Tip(key, value)
         } else {
-            let old = IntMap::Tip { k, previous };
-            join(u, IntMap::Tip { key, value }, (k as u64) ^ (1 << 63), old)
+            let old = IntMap::Tip(k, previous);
+            join(u, IntMap::Tip(key, value), (k as u64) ^ (1 << 63), old)
         },
         IntMap::Bin(prefix, left, right) =>
             if (u ^ prefix) > (prefix ^ (prefix - 1)) {
-                let old = IntMap::Bin { prefix, left, right };
-                join(u, IntMap::Tip { key, value }, prefix, old)
+                let old = IntMap::Bin(prefix, left, right);
+                join(u, IntMap::Tip(key, value), prefix, old)
             } else {
                 if u < prefix {
-                    IntMap::Bin { prefix, insert_at(left, key, u, value), right }
+                    IntMap::Bin(prefix, insert_at(left, key, u, value), right)
                 } else {
-                    IntMap::Bin { prefix, left, insert_at(right, key, u, value) }
+                    IntMap::Bin(prefix, left, insert_at(right, key, u, value))
                 }
             }
     }
@@ -234,45 +234,45 @@ fn insert_result_at<V>(
     value : V
 ) -> InsertResult<V> {
     match map {
-        IntMap::Empty => InsertResult::Added { IntMap::Tip { key, value } },
+        IntMap::Empty => InsertResult::Added(IntMap::Tip(key, value)),
         IntMap::Tip(k, previous) => if key == k {
-            InsertResult::Replaced { previous, IntMap::Tip { key, value } }
+            InsertResult::Replaced(previous, IntMap::Tip(key, value))
         } else {
-            let old = IntMap::Tip { k, previous };
-            InsertResult::Added {
-                join(u, IntMap::Tip { key, value }, (k as u64) ^ (1 << 63), old)
-            }
+            let old = IntMap::Tip(k, previous);
+            InsertResult::Added(
+                join(u, IntMap::Tip(key, value), (k as u64) ^ (1 << 63), old)
+            )
         },
         IntMap::Bin(prefix, left, right) =>
             if (u ^ prefix) > (prefix ^ (prefix - 1)) {
-                let old = IntMap::Bin { prefix, left, right };
-                InsertResult::Added {
-                    join(u, IntMap::Tip { key, value }, prefix, old)
-                }
+                let old = IntMap::Bin(prefix, left, right);
+                InsertResult::Added(
+                    join(u, IntMap::Tip(key, value), prefix, old)
+                )
             } else {
                 if u < prefix {
                     match insert_result_at(left, key, u, value) {
                         InsertResult::Added(next_left) =>
-                            InsertResult::Added {
-                                IntMap::Bin { prefix, next_left, right }
-                            },
+                            InsertResult::Added(
+                                IntMap::Bin(prefix, next_left, right)
+                            ),
                         InsertResult::Replaced(previous, next_left) =>
-                            InsertResult::Replaced {
+                            InsertResult::Replaced(
                                 previous,
-                                IntMap::Bin { prefix, next_left, right }
-                            }
+                                IntMap::Bin(prefix, next_left, right)
+                            )
                     }
                 } else {
                     match insert_result_at(right, key, u, value) {
                         InsertResult::Added(next_right) =>
-                            InsertResult::Added {
-                                IntMap::Bin { prefix, left, next_right }
-                            },
+                            InsertResult::Added(
+                                IntMap::Bin(prefix, left, next_right)
+                            ),
                         InsertResult::Replaced(previous, next_right) =>
-                            InsertResult::Replaced {
+                            InsertResult::Replaced(
                                 previous,
-                                IntMap::Bin { prefix, left, next_right }
-                            }
+                                IntMap::Bin(prefix, left, next_right)
+                            )
                     }
                 }
             }
@@ -286,30 +286,30 @@ fn insert_if_absent_at<V>(
     value : V
 ) -> IntMap<V> {
     match map {
-        IntMap::Empty => IntMap::Tip { key, value },
+        IntMap::Empty => IntMap::Tip(key, value),
         IntMap::Tip(k, existing) => if key == k {
-            IntMap::Tip { k, existing }
+            IntMap::Tip(k, existing)
         } else {
-            let old = IntMap::Tip { k, existing };
-            join(u, IntMap::Tip { key, value }, (k as u64) ^ (1 << 63), old)
+            let old = IntMap::Tip(k, existing);
+            join(u, IntMap::Tip(key, value), (k as u64) ^ (1 << 63), old)
         },
         IntMap::Bin(prefix, left, right) =>
             if (u ^ prefix) > (prefix ^ (prefix - 1)) {
-                let old = IntMap::Bin { prefix, left, right };
-                join(u, IntMap::Tip { key, value }, prefix, old)
+                let old = IntMap::Bin(prefix, left, right);
+                join(u, IntMap::Tip(key, value), prefix, old)
             } else {
                 if u < prefix {
-                    IntMap::Bin {
+                    IntMap::Bin(
                         prefix,
                         insert_if_absent_at(left, key, u, value),
                         right
-                    }
+                    )
                 } else {
-                    IntMap::Bin {
+                    IntMap::Bin(
                         prefix,
                         left,
                         insert_if_absent_at(right, key, u, value)
-                    }
+                    )
                 }
             }
     }
@@ -323,30 +323,30 @@ fn insert_with_at<V>(
     combine : (V, V) -> V
 ) -> IntMap<V> {
     match map {
-        IntMap::Empty => IntMap::Tip { key, value },
+        IntMap::Empty => IntMap::Tip(key, value),
         IntMap::Tip(k, previous) => if key == k {
-            IntMap::Tip { k, combine(previous, value) }
+            IntMap::Tip(k, combine(previous, value))
         } else {
-            let old = IntMap::Tip { k, previous };
-            join(u, IntMap::Tip { key, value }, (k as u64) ^ (1 << 63), old)
+            let old = IntMap::Tip(k, previous);
+            join(u, IntMap::Tip(key, value), (k as u64) ^ (1 << 63), old)
         },
         IntMap::Bin(prefix, left, right) =>
             if (u ^ prefix) > (prefix ^ (prefix - 1)) {
-                let old = IntMap::Bin { prefix, left, right };
-                join(u, IntMap::Tip { key, value }, prefix, old)
+                let old = IntMap::Bin(prefix, left, right);
+                join(u, IntMap::Tip(key, value), prefix, old)
             } else {
                 if u < prefix {
-                    IntMap::Bin {
+                    IntMap::Bin(
                         prefix,
                         insert_with_at(left, key, u, value, combine),
                         right
-                    }
+                    )
                 } else {
-                    IntMap::Bin {
+                    IntMap::Bin(
                         prefix,
                         left,
                         insert_with_at(right, key, u, value, combine)
-                    }
+                    )
                 }
             }
     }
@@ -360,30 +360,30 @@ fn insert_with_left_at<V>(
     combine : (V, V) -> V
 ) -> IntMap<V> {
     match map {
-        IntMap::Empty => IntMap::Tip { key, left_value },
+        IntMap::Empty => IntMap::Tip(key, left_value),
         IntMap::Tip(k, right_value) => if key == k {
-            IntMap::Tip { k, combine(left_value, right_value) }
+            IntMap::Tip(k, combine(left_value, right_value))
         } else {
-            let old = IntMap::Tip { k, right_value };
-            join(u, IntMap::Tip { key, left_value }, (k as u64) ^ (1 << 63), old)
+            let old = IntMap::Tip(k, right_value);
+            join(u, IntMap::Tip(key, left_value), (k as u64) ^ (1 << 63), old)
         },
         IntMap::Bin(prefix, left, right) =>
             if (u ^ prefix) > (prefix ^ (prefix - 1)) {
-                let old = IntMap::Bin { prefix, left, right };
-                join(u, IntMap::Tip { key, left_value }, prefix, old)
+                let old = IntMap::Bin(prefix, left, right);
+                join(u, IntMap::Tip(key, left_value), prefix, old)
             } else {
                 if u < prefix {
-                    IntMap::Bin {
+                    IntMap::Bin(
                         prefix,
                         insert_with_left_at(left, key, u, left_value, combine),
                         right
-                    }
+                    )
                 } else {
-                    IntMap::Bin {
+                    IntMap::Bin(
                         prefix,
                         left,
                         insert_with_left_at(right, key, u, left_value, combine)
-                    }
+                    )
                 }
             }
     }
@@ -393,10 +393,10 @@ fn remove_at<V>(map : IntMap<V>, key : i64, u : u64) -> IntMap<V> {
     match map {
         IntMap::Empty => IntMap::Empty,
         IntMap::Tip(k, value) =>
-            if key == k { IntMap::Empty } else { IntMap::Tip { k, value } },
+            if key == k { IntMap::Empty } else { IntMap::Tip(k, value) },
         IntMap::Bin(prefix, left, right) =>
             if (u ^ prefix) > (prefix ^ (prefix - 1)) {
-                IntMap::Bin { prefix, left, right }
+                IntMap::Bin(prefix, left, right)
             } else {
                 if u < prefix {
                     branch(prefix, remove_at(left, key, u), right)
@@ -415,7 +415,7 @@ fn remove_in_bin<V>(
 ) -> IntMap<V> {
     let u = (key as u64) ^ (1 << 63);
     if (u ^ prefix) > (prefix ^ (prefix - 1)) {
-        IntMap::Bin { prefix, left, right }
+        IntMap::Bin(prefix, left, right)
     } else {
         if u < prefix {
             branch(prefix, remove_at(left, key, u), right)
@@ -427,40 +427,40 @@ fn remove_in_bin<V>(
 
 fn remove_entry_at<V>(map : IntMap<V>, key : i64, u : u64) -> RemoveResult<V> {
     match map {
-        IntMap::Empty => RemoveResult::Missing { IntMap::Empty },
+        IntMap::Empty => RemoveResult::Missing(IntMap::Empty),
         IntMap::Tip(k, value) =>
             if key == k {
-                RemoveResult::Removed { Entry { key: k, value }, IntMap::Empty }
+                RemoveResult::Removed(Entry { key: k, value }, IntMap::Empty)
             } else {
-                RemoveResult::Missing { IntMap::Tip { k, value } }
+                RemoveResult::Missing(IntMap::Tip(k, value))
             },
         IntMap::Bin(prefix, left, right) =>
             if (u ^ prefix) > (prefix ^ (prefix - 1)) {
-                RemoveResult::Missing { IntMap::Bin { prefix, left, right } }
+                RemoveResult::Missing(IntMap::Bin(prefix, left, right))
             } else {
                 if u < prefix {
                     match remove_entry_at(left, key, u) {
                         RemoveResult::Removed(entry, next_left) =>
-                            RemoveResult::Removed {
+                            RemoveResult::Removed(
                                 entry,
                                 branch(prefix, next_left, right)
-                            },
+                            ),
                         RemoveResult::Missing(same_left) =>
-                            RemoveResult::Missing {
-                                IntMap::Bin { prefix, same_left, right }
-                            }
+                            RemoveResult::Missing(
+                                IntMap::Bin(prefix, same_left, right)
+                            )
                     }
                 } else {
                     match remove_entry_at(right, key, u) {
                         RemoveResult::Removed(entry, next_right) =>
-                            RemoveResult::Removed {
+                            RemoveResult::Removed(
                                 entry,
                                 branch(prefix, left, next_right)
-                            },
+                            ),
                         RemoveResult::Missing(same_right) =>
-                            RemoveResult::Missing {
-                                IntMap::Bin { prefix, left, same_right }
-                            }
+                            RemoveResult::Missing(
+                                IntMap::Bin(prefix, left, same_right)
+                            )
                     }
                 }
             }
@@ -472,18 +472,18 @@ fn adjust_at<V>(map : IntMap<V>, key : i64, u : u64, f : V -> V) -> IntMap<V> {
         IntMap::Empty => IntMap::Empty,
         IntMap::Tip(k, value) =>
             if key == k {
-                IntMap::Tip { k, f(value) }
+                IntMap::Tip(k, f(value))
             } else {
-                IntMap::Tip { k, value }
+                IntMap::Tip(k, value)
             },
         IntMap::Bin(prefix, left, right) =>
             if (u ^ prefix) > (prefix ^ (prefix - 1)) {
-                IntMap::Bin { prefix, left, right }
+                IntMap::Bin(prefix, left, right)
             } else {
                 if u < prefix {
-                    IntMap::Bin { prefix, adjust_at(left, key, u, f), right }
+                    IntMap::Bin(prefix, adjust_at(left, key, u, f), right)
                 } else {
-                    IntMap::Bin { prefix, left, adjust_at(right, key, u, f) }
+                    IntMap::Bin(prefix, left, adjust_at(right, key, u, f))
                 }
             }
     }
@@ -500,15 +500,15 @@ fn update_at<V>(
         IntMap::Tip(k, value) =>
             if key == k {
                 match f(value) {
-                    Option::Some(next) => IntMap::Tip { k, next },
+                    Option::Some(next) => IntMap::Tip(k, next),
                     Option::None => IntMap::Empty
                 }
             } else {
-                IntMap::Tip { k, value }
+                IntMap::Tip(k, value)
             },
         IntMap::Bin(prefix, left, right) =>
             if (u ^ prefix) > (prefix ^ (prefix - 1)) {
-                IntMap::Bin { prefix, left, right }
+                IntMap::Bin(prefix, left, right)
             } else {
                 if u < prefix {
                     branch(prefix, update_at(left, key, u, f), right)
@@ -527,21 +527,21 @@ fn alter_at<V>(
 ) -> IntMap<V> {
     match map {
         IntMap::Empty => match f(Option::None) {
-            Option::Some(value) => IntMap::Tip { key, value },
+            Option::Some(value) => IntMap::Tip(key, value),
             Option::None => IntMap::Empty
         },
         IntMap::Tip(k, previous) =>
             if key == k {
-                match f(Option::Some { previous }) {
-                    Option::Some(value) => IntMap::Tip { k, value },
+                match f(Option::Some(previous)) {
+                    Option::Some(value) => IntMap::Tip(k, value),
                     Option::None => IntMap::Empty
                 }
             } else {
-                let old = IntMap::Tip { k, previous };
+                let old = IntMap::Tip(k, previous);
                 match f(Option::None) {
                     Option::Some(value) => join(
                         u,
-                        IntMap::Tip { key, value },
+                        IntMap::Tip(key, value),
                         (k as u64) ^ (1 << 63),
                         old
                     ),
@@ -550,10 +550,10 @@ fn alter_at<V>(
             },
         IntMap::Bin(prefix, left, right) =>
             if (u ^ prefix) > (prefix ^ (prefix - 1)) {
-                let old = IntMap::Bin { prefix, left, right };
+                let old = IntMap::Bin(prefix, left, right);
                 match f(Option::None) {
                     Option::Some(value) =>
-                        join(u, IntMap::Tip { key, value }, prefix, old),
+                        join(u, IntMap::Tip(key, value), prefix, old),
                     Option::None => old
                 }
             } else {
@@ -626,7 +626,7 @@ fn floor_entry_map<V>(
         IntMap::Empty => Option::None,
         IntMap::Tip(k, value) =>
             if k < key || (inclusive && k == key) {
-                Option::Some { Entry { key: k, value } }
+                Option::Some(Entry { key: k, value })
             } else {
                 Option::None
             },
@@ -635,7 +635,7 @@ fn floor_entry_map<V>(
                 if u < prefix {
                     Option::None
                 } else {
-                    Option::Some { max_nonempty(right) }
+                    Option::Some(max_nonempty(right))
                 }
             } else {
                 if u < prefix {
@@ -644,7 +644,7 @@ fn floor_entry_map<V>(
                     let below = floor_entry_map(right, key, u, inclusive);
                     match below {
                         Option::Some(_) => below,
-                        Option::None => Option::Some { max_nonempty(left) }
+                        Option::None => Option::Some(max_nonempty(left))
                     }
                 }
             }
@@ -661,14 +661,14 @@ fn ceil_entry_map<V>(
         IntMap::Empty => Option::None,
         IntMap::Tip(k, value) =>
             if k > key || (inclusive && k == key) {
-                Option::Some { Entry { key: k, value } }
+                Option::Some(Entry { key: k, value })
             } else {
                 Option::None
             },
         IntMap::Bin(prefix, left, right) =>
             if (u ^ prefix) > (prefix ^ (prefix - 1)) {
                 if u < prefix {
-                    Option::Some { min_nonempty(left) }
+                    Option::Some(min_nonempty(left))
                 } else {
                     Option::None
                 }
@@ -677,7 +677,7 @@ fn ceil_entry_map<V>(
                     let below = ceil_entry_map(left, key, u, inclusive);
                     match below {
                         Option::Some(_) => below,
-                        Option::None => Option::Some { min_nonempty(right) }
+                        Option::None => Option::Some(min_nonempty(right))
                     }
                 } else {
                     ceil_entry_map(right, key, u, inclusive)
@@ -689,7 +689,7 @@ fn ceil_entry_map<V>(
 fn to_list_acc<V>(map : IntMap<V>, acc : List<Entry<V>>) -> List<Entry<V>> {
     match map {
         IntMap::Empty => acc,
-        IntMap::Tip(key, value) => List::Cons { Entry { key, value }, acc },
+        IntMap::Tip(key, value) => List::Cons(Entry { key, value }, acc),
         IntMap::Bin(_, left, right) =>
             to_list_acc(left, to_list_acc(right, acc))
     }
@@ -701,7 +701,7 @@ fn to_list_desc_acc<V>(
 ) -> List<Entry<V>> {
     match map {
         IntMap::Empty => acc,
-        IntMap::Tip(key, value) => List::Cons { Entry { key, value }, acc },
+        IntMap::Tip(key, value) => List::Cons(Entry { key, value }, acc),
         IntMap::Bin(_, left, right) =>
             to_list_desc_acc(right, to_list_desc_acc(left, acc))
     }
@@ -710,7 +710,7 @@ fn to_list_desc_acc<V>(
 fn keys_acc<V>(map : IntMap<V>, acc : List<i64>) -> List<i64> {
     match map {
         IntMap::Empty => acc,
-        IntMap::Tip(key, _) => List::Cons { key, acc },
+        IntMap::Tip(key, _) => List::Cons(key, acc),
         IntMap::Bin(_, left, right) => keys_acc(left, keys_acc(right, acc))
     }
 }
@@ -718,7 +718,7 @@ fn keys_acc<V>(map : IntMap<V>, acc : List<i64>) -> List<i64> {
 fn values_acc<V>(map : IntMap<V>, acc : List<V>) -> List<V> {
     match map {
         IntMap::Empty => acc,
-        IntMap::Tip(_, value) => List::Cons { value, acc },
+        IntMap::Tip(_, value) => List::Cons(value, acc),
         IntMap::Bin(_, left, right) => values_acc(left, values_acc(right, acc))
     }
 }
@@ -734,7 +734,7 @@ fn range_acc<V>(
         IntMap::Tip(key, value) => {
             let u = (key as u64) ^ (1 << 63);
             if u >= u_lo && u < u_hi {
-                List::Cons { Entry { key, value }, acc }
+                List::Cons(Entry { key, value }, acc)
             } else {
                 acc
             }
@@ -770,7 +770,7 @@ fn range_tree<V>(map : IntMap<V>, u_lo : u64, u_hi : u64) -> IntMap<V> {
         IntMap::Tip(key, value) => {
             let u = (key as u64) ^ (1 << 63);
             if u >= u_lo && u < u_hi {
-                IntMap::Tip { key, value }
+                IntMap::Tip(key, value)
             } else {
                 IntMap::Empty
             }
@@ -782,7 +782,7 @@ fn range_tree<V>(map : IntMap<V>, u_lo : u64, u_hi : u64) -> IntMap<V> {
                 IntMap::Empty
             } else {
                 if bin_min >= u_lo && bin_max < u_hi {
-                    IntMap::Bin { prefix, left, right }
+                    IntMap::Bin(prefix, left, right)
                 } else {
                     let next_left = if prefix <= u_lo {
                         IntMap::Empty
@@ -818,7 +818,7 @@ fn intersect_bin_left<V, W>(
     match other {
         IntMap::Empty => IntMap::Empty,
         IntMap::Tip(k, _) => match get_in_bin(p1, l1, r1, k) {
-            Option::Some(v) => IntMap::Tip { k, v },
+            Option::Some(v) => IntMap::Tip(k, v),
             Option::None => IntMap::Empty
         },
         IntMap::Bin(p2, l2, r2) => intersect_bins(p1, l1, r1, p2, l2, r2)
@@ -835,7 +835,7 @@ fn intersect_bin_right<V, W>(
         IntMap::Empty => IntMap::Empty,
         IntMap::Tip(k, v) =>
             if contains_in_bin(p2, l2, r2, k) {
-                IntMap::Tip { k, v }
+                IntMap::Tip(k, v)
             } else {
                 IntMap::Empty
             },
@@ -894,7 +894,7 @@ fn intersect_with_bin_left<V, W, U>(
     match other {
         IntMap::Empty => IntMap::Empty,
         IntMap::Tip(k, w) => match get_in_bin(p1, l1, r1, k) {
-            Option::Some(v) => IntMap::Tip { k, combine(v, w) },
+            Option::Some(v) => IntMap::Tip(k, combine(v, w)),
             Option::None => IntMap::Empty
         },
         IntMap::Bin(p2, l2, r2) =>
@@ -912,7 +912,7 @@ fn intersect_with_bin_right<V, W, U>(
     match map {
         IntMap::Empty => IntMap::Empty,
         IntMap::Tip(k, v) => match get_in_bin(p2, l2, r2, k) {
-            Option::Some(w) => IntMap::Tip { k, combine(v, w) },
+            Option::Some(w) => IntMap::Tip(k, combine(v, w)),
             Option::None => IntMap::Empty
         },
         IntMap::Bin(p1, l1, r1) =>
@@ -973,7 +973,7 @@ fn diff_bin_left<V, W>(
     other : IntMap<W>
 ) -> IntMap<V> {
     match other {
-        IntMap::Empty => IntMap::Bin { p1, l1, r1 },
+        IntMap::Empty => IntMap::Bin(p1, l1, r1),
         IntMap::Tip(k, _) => remove_in_bin(p1, l1, r1, k),
         IntMap::Bin(p2, l2, r2) => diff_bins(p1, l1, r1, p2, l2, r2)
     }
@@ -991,7 +991,7 @@ fn diff_bin_right<V, W>(
             if contains_in_bin(p2, l2, r2, k) {
                 IntMap::Empty
             } else {
-                IntMap::Tip { k, v }
+                IntMap::Tip(k, v)
             },
         IntMap::Bin(p1, l1, r1) => diff_bins(p1, l1, r1, p2, l2, r2)
     }
@@ -1012,7 +1012,7 @@ fn diff_bins<V, W>(
         let m2 = p2 ^ (p2 - 1);
         if m1 > m2 {
             if (p2 ^ p1) > m1 {
-                IntMap::Bin { p1, l1, r1 }
+                IntMap::Bin(p1, l1, r1)
             } else {
                 if p2 < p1 {
                     branch(p1, diff_bin_right(l1, p2, l2, r2), r1)
@@ -1023,7 +1023,7 @@ fn diff_bins<V, W>(
         } else {
             if m2 > m1 {
                 if (p1 ^ p2) > m2 {
-                    IntMap::Bin { p1, l1, r1 }
+                    IntMap::Bin(p1, l1, r1)
                 } else {
                     if p1 < p2 {
                         diff_bin_left(p1, l1, r1, l2)
@@ -1032,7 +1032,7 @@ fn diff_bins<V, W>(
                     }
                 }
             } else {
-                IntMap::Bin { p1, l1, r1 }
+                IntMap::Bin(p1, l1, r1)
             }
         }
     }
@@ -1207,7 +1207,7 @@ impl<V> IntMap<V> {
 
     /// Creates a one-entry map. O(1).
     pub fn singleton(key : i64, value : V) -> Self {
-        IntMap::Tip { key, value }
+        IntMap::Tip(key, value)
     }
 
     /// Removes every entry. O(1).
@@ -1309,15 +1309,15 @@ impl<V> IntMap<V> {
     /// Removes and returns the entry with the least key. O(min(n, 64)).
     pub fn pop_min(self : Self) -> PopResult<V> {
         match self {
-            IntMap::Empty => PopResult::Empty { IntMap::Empty },
+            IntMap::Empty => PopResult::Empty(IntMap::Empty),
             IntMap::Tip(key, value) =>
-                PopResult::Popped { Entry { key, value }, IntMap::Empty },
+                PopResult::Popped(Entry { key, value }, IntMap::Empty),
             IntMap::Bin(prefix, left, right) => {
                 let popped = pop_min_nonempty(left);
-                PopResult::Popped {
+                PopResult::Popped(
                     popped.entry,
                     branch(prefix, popped.rest, right)
-                }
+                )
             }
         }
     }
@@ -1325,15 +1325,15 @@ impl<V> IntMap<V> {
     /// Removes and returns the entry with the greatest key. O(min(n, 64)).
     pub fn pop_max(self : Self) -> PopResult<V> {
         match self {
-            IntMap::Empty => PopResult::Empty { IntMap::Empty },
+            IntMap::Empty => PopResult::Empty(IntMap::Empty),
             IntMap::Tip(key, value) =>
-                PopResult::Popped { Entry { key, value }, IntMap::Empty },
+                PopResult::Popped(Entry { key, value }, IntMap::Empty),
             IntMap::Bin(prefix, left, right) => {
                 let popped = pop_max_nonempty(right);
-                PopResult::Popped {
+                PopResult::Popped(
                     popped.entry,
                     branch(prefix, left, popped.rest)
-                }
+                )
             }
         }
     }
@@ -1360,8 +1360,8 @@ impl<V> IntMap<V> {
     pub fn min(self : Self) -> Option<Entry<V>> {
         match self {
             IntMap::Empty => Option::None,
-            IntMap::Tip(key, value) => Option::Some { Entry { key, value } },
-            IntMap::Bin(_, left, _) => Option::Some { min_nonempty(left) }
+            IntMap::Tip(key, value) => Option::Some(Entry { key, value }),
+            IntMap::Bin(_, left, _) => Option::Some(min_nonempty(left))
         }
     }
 
@@ -1369,8 +1369,8 @@ impl<V> IntMap<V> {
     pub fn max(self : Self) -> Option<Entry<V>> {
         match self {
             IntMap::Empty => Option::None,
-            IntMap::Tip(key, value) => Option::Some { Entry { key, value } },
-            IntMap::Bin(_, _, right) => Option::Some { max_nonempty(right) }
+            IntMap::Tip(key, value) => Option::Some(Entry { key, value }),
+            IntMap::Bin(_, _, right) => Option::Some(max_nonempty(right))
         }
     }
 
@@ -1478,9 +1478,9 @@ impl<V> IntMap<V> {
     pub fn map_values<U>(self : Self, f : V -> U) -> IntMap<U> {
         match self {
             IntMap::Empty => IntMap::Empty,
-            IntMap::Tip(key, value) => IntMap::Tip { key, f(value) },
+            IntMap::Tip(key, value) => IntMap::Tip(key, f(value)),
             IntMap::Bin(prefix, left, right) =>
-                IntMap::Bin { prefix, left.map_values(f), right.map_values(f) }
+                IntMap::Bin(prefix, left.map_values(f), right.map_values(f))
         }
     }
 
@@ -1508,7 +1508,7 @@ impl<V> IntMap<V> {
             IntMap::Empty => IntMap::Empty,
             IntMap::Tip(key, value) =>
                 if predicate(key, value) {
-                    IntMap::Tip { key, value }
+                    IntMap::Tip(key, value)
                 } else {
                     IntMap::Empty
                 },
@@ -1522,7 +1522,7 @@ impl<V> IntMap<V> {
         match self {
             IntMap::Empty => IntMap::Empty,
             IntMap::Tip(key, value) => match f(key, value) {
-                Option::Some(next) => IntMap::Tip { key, next },
+                Option::Some(next) => IntMap::Tip(key, next),
                 Option::None => IntMap::Empty
             },
             IntMap::Bin(prefix, left, right) =>
@@ -1566,7 +1566,7 @@ impl<V> IntMap<V> {
             IntMap::Empty => Option::None,
             IntMap::Tip(key, value) =>
                 if predicate(key, value) {
-                    Option::Some { Entry { key, value } }
+                    Option::Some(Entry { key, value })
                 } else {
                     Option::None
                 },
@@ -1588,63 +1588,63 @@ impl<V> IntMap<V> {
             IntMap::Empty => self,
             IntMap::Tip(key, value) => self.insert(key, value),
             IntMap::Bin(p2, l2, r2) => match self {
-                IntMap::Empty => IntMap::Bin { p2, l2, r2 },
+                IntMap::Empty => IntMap::Bin(p2, l2, r2),
                 IntMap::Tip(k, v) => insert_if_absent_at(
-                    IntMap::Bin { p2, l2, r2 },
+                    IntMap::Bin(p2, l2, r2),
                     k,
                     (k as u64) ^ (1 << 63),
                     v
                 ),
                 IntMap::Bin(p1, l1, r1) => {
                     if p1 == p2 {
-                        IntMap::Bin { p1, l1.union(l2), r1.union(r2) }
+                        IntMap::Bin(p1, l1.union(l2), r1.union(r2))
                     } else {
                         let m1 = p1 ^ (p1 - 1);
                         let m2 = p2 ^ (p2 - 1);
                         if m1 > m2 {
                             if (p2 ^ p1) > m1 {
-                                let left_bin = IntMap::Bin { p1, l1, r1 };
-                                let right_bin = IntMap::Bin { p2, l2, r2 };
+                                let left_bin = IntMap::Bin(p1, l1, r1);
+                                let right_bin = IntMap::Bin(p2, l2, r2);
                                 join(p1, left_bin, p2, right_bin)
                             } else {
                                 if p2 < p1 {
-                                    IntMap::Bin {
+                                    IntMap::Bin(
                                         p1,
-                                        l1.union(IntMap::Bin { p2, l2, r2 }),
+                                        l1.union(IntMap::Bin(p2, l2, r2)),
                                         r1
-                                    }
+                                    )
                                 } else {
-                                    IntMap::Bin {
+                                    IntMap::Bin(
                                         p1,
                                         l1,
-                                        r1.union(IntMap::Bin { p2, l2, r2 })
-                                    }
+                                        r1.union(IntMap::Bin(p2, l2, r2))
+                                    )
                                 }
                             }
                         } else {
                             if m2 > m1 {
                                 if (p1 ^ p2) > m2 {
-                                    let left_bin = IntMap::Bin { p1, l1, r1 };
-                                    let right_bin = IntMap::Bin { p2, l2, r2 };
+                                    let left_bin = IntMap::Bin(p1, l1, r1);
+                                    let right_bin = IntMap::Bin(p2, l2, r2);
                                     join(p1, left_bin, p2, right_bin)
                                 } else {
                                     if p1 < p2 {
-                                        IntMap::Bin {
+                                        IntMap::Bin(
                                             p2,
-                                            (IntMap::Bin { p1, l1, r1 }).union(l2),
+                                            (IntMap::Bin(p1, l1, r1)).union(l2),
                                             r2
-                                        }
+                                        )
                                     } else {
-                                        IntMap::Bin {
+                                        IntMap::Bin(
                                             p2,
                                             l2,
-                                            (IntMap::Bin { p1, l1, r1 }).union(r2)
-                                        }
+                                            (IntMap::Bin(p1, l1, r1)).union(r2)
+                                        )
                                     }
                                 }
                             } else {
-                                let left_bin = IntMap::Bin { p1, l1, r1 };
-                                let right_bin = IntMap::Bin { p2, l2, r2 };
+                                let left_bin = IntMap::Bin(p1, l1, r1);
+                                let right_bin = IntMap::Bin(p2, l2, r2);
                                 join(p1, left_bin, p2, right_bin)
                             }
                         }
@@ -1661,9 +1661,9 @@ impl<V> IntMap<V> {
             IntMap::Empty => self,
             IntMap::Tip(key, value) => self.insert_with(key, value, combine),
             IntMap::Bin(p2, l2, r2) => match self {
-                IntMap::Empty => IntMap::Bin { p2, l2, r2 },
+                IntMap::Empty => IntMap::Bin(p2, l2, r2),
                 IntMap::Tip(k, v) => insert_with_left_at(
-                    IntMap::Bin { p2, l2, r2 },
+                    IntMap::Bin(p2, l2, r2),
                     k,
                     (k as u64) ^ (1 << 63),
                     v,
@@ -1671,58 +1671,58 @@ impl<V> IntMap<V> {
                 ),
                 IntMap::Bin(p1, l1, r1) => {
                     if p1 == p2 {
-                        IntMap::Bin {
+                        IntMap::Bin(
                             p1,
                             l1.union_with(l2, combine),
                             r1.union_with(r2, combine)
-                        }
+                        )
                     } else {
                         let m1 = p1 ^ (p1 - 1);
                         let m2 = p2 ^ (p2 - 1);
                         if m1 > m2 {
                             if (p2 ^ p1) > m1 {
-                                let left_bin = IntMap::Bin { p1, l1, r1 };
-                                let right_bin = IntMap::Bin { p2, l2, r2 };
+                                let left_bin = IntMap::Bin(p1, l1, r1);
+                                let right_bin = IntMap::Bin(p2, l2, r2);
                                 join(p1, left_bin, p2, right_bin)
                             } else {
                                 if p2 < p1 {
-                                    IntMap::Bin {
+                                    IntMap::Bin(
                                         p1,
-                                        l1.union_with(IntMap::Bin { p2, l2, r2 }, combine),
+                                        l1.union_with(IntMap::Bin(p2, l2, r2), combine),
                                         r1
-                                    }
+                                    )
                                 } else {
-                                    IntMap::Bin {
+                                    IntMap::Bin(
                                         p1,
                                         l1,
-                                        r1.union_with(IntMap::Bin { p2, l2, r2 }, combine)
-                                    }
+                                        r1.union_with(IntMap::Bin(p2, l2, r2), combine)
+                                    )
                                 }
                             }
                         } else {
                             if m2 > m1 {
                                 if (p1 ^ p2) > m2 {
-                                    let left_bin = IntMap::Bin { p1, l1, r1 };
-                                    let right_bin = IntMap::Bin { p2, l2, r2 };
+                                    let left_bin = IntMap::Bin(p1, l1, r1);
+                                    let right_bin = IntMap::Bin(p2, l2, r2);
                                     join(p1, left_bin, p2, right_bin)
                                 } else {
                                     if p1 < p2 {
-                                        IntMap::Bin {
+                                        IntMap::Bin(
                                             p2,
-                                            (IntMap::Bin { p1, l1, r1 }).union_with(l2, combine),
+                                            (IntMap::Bin(p1, l1, r1)).union_with(l2, combine),
                                             r2
-                                        }
+                                        )
                                     } else {
-                                        IntMap::Bin {
+                                        IntMap::Bin(
                                             p2,
                                             l2,
-                                            (IntMap::Bin { p1, l1, r1 }).union_with(r2, combine)
-                                        }
+                                            (IntMap::Bin(p1, l1, r1)).union_with(r2, combine)
+                                        )
                                     }
                                 }
                             } else {
-                                let left_bin = IntMap::Bin { p1, l1, r1 };
-                                let right_bin = IntMap::Bin { p2, l2, r2 };
+                                let left_bin = IntMap::Bin(p1, l1, r1);
+                                let right_bin = IntMap::Bin(p2, l2, r2);
                                 join(p1, left_bin, p2, right_bin)
                             }
                         }
@@ -1739,7 +1739,7 @@ impl<V> IntMap<V> {
             IntMap::Empty => IntMap::Empty,
             IntMap::Tip(key, value) =>
                 if other.contains_key(key) {
-                    IntMap::Tip { key, value }
+                    IntMap::Tip(key, value)
                 } else {
                     IntMap::Empty
                 },
@@ -1756,7 +1756,7 @@ impl<V> IntMap<V> {
         match self {
             IntMap::Empty => IntMap::Empty,
             IntMap::Tip(key, value) => match other.get(key) {
-                Option::Some(right) => IntMap::Tip { key, combine(value, right) },
+                Option::Some(right) => IntMap::Tip(key, combine(value, right)),
                 Option::None => IntMap::Empty
             },
             IntMap::Bin(p1, l1, r1) =>

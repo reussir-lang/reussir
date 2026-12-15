@@ -27,14 +27,14 @@ fn del(n : Node, i : i64) -> Rem {
             let below = del(child, i);
             let node = below.node;
             let removed = below.removed;
-            Rem { node: Node::Branch { array::set(arr, i, node) }, removed }
+            Rem { node: Node::Branch(array::set(arr, i, node)), removed }
         }
     }
 }
 
 pub fn test_set_in_match(x : i64) -> i64 {
-    let a = array::splat<[Node; 4]>(Node::Leaf { x });
-    let out = del(Node::Branch { a }, 2);
+    let a = array::splat<[Node; 4]>(Node::Leaf(x));
+    let out = del(Node::Branch(a), 2);
     if out.removed { 1 } else { 0 }
 }
 extern "C" trampoline "test_set_in_match" = test_set_in_match;

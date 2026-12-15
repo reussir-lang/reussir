@@ -16,8 +16,7 @@
 // RUN: %FileCheck %S/Inputs/simd_shape_scalable.rr < %t.sve.ll
 // RUN: %not %rrc %S/Inputs/simd_shape_errors.rr --emit hir -o - 2>&1 | %FileCheck %S/Inputs/simd_shape_errors.rr --check-prefix=ERR
 
-import core::ptr;
-import core::ptr::Generic;
+import core::ptr::{self, Generic};
 import core::simd;
 
 // Read sixteen bytes as four 32-bit words, add the word index to each, and

@@ -16,6 +16,7 @@
 #include "Reussir/IR/ReussirDialect.h"
 #include "Reussir/IR/ReussirOps.h"
 
+#include <llvm/ADT/TypeSwitch.h>
 #include <mlir/Dialect/Func/IR/FuncOps.h>
 #include <mlir/Dialect/SCF/IR/SCF.h>
 #include <mlir/IR/PatternMatch.h>
@@ -28,6 +29,42 @@ namespace reussir {
 #include "Reussir/Transformation/Passes.h.inc"
 
 namespace {
+
+bool isAtomicBox(mlir::Value rcPtr) {
+  return llvm::cast<RcType>(rcPtr.getType()).getAtomicKind() ==
+         AtomicKind::atomic;
+}
+
+// The unique path of a plain decrement keeps the count at 1, so a create
+// that reuses its storage can skip the count store. An atomic decrement
+// (`rc.fetch_sub`) sets the count to 0. This function returns true only if
+// each box that `token` can come from is a plain box.
+bool keepsCountOfOne(mlir::Value token) {
+  mlir::Operation *def = token.getDefiningOp();
+  if (!def)
+    return false;
+  return llvm::TypeSwitch<mlir::Operation *, bool>(def)
+      .Case<ReussirRcReinterpretOp, ReussirRcDecOp>(
+          [](auto op) { return !isAtomicBox(op.getRcPtr()); })
+      .Case([](ReussirTokenLaunderOp op) {
+        return keepsCountOfOne(op.getToken());
+      })
+      .Case([](ReussirNullableCoerceOp op) {
+        return keepsCountOfOne(op.getNullable());
+      })
+      .Case([](ReussirNullableCreateOp op) {
+        return !op.getPtr() || keepsCountOfOne(op.getPtr());
+      })
+      .Case([&](mlir::scf::IfOp op) {
+        unsigned index = llvm::cast<mlir::OpResult>(token).getResultNumber();
+        return llvm::all_of(op->getRegions(), [&](mlir::Region &region) {
+          return region.empty() ||
+                 keepsCountOfOne(
+                     region.front().getTerminator()->getOperand(index));
+        });
+      })
+      .Default(false);
+}
 
 template <typename CreateOp>
 struct SinkRcCreateIntoExpandedEnsurePattern
@@ -80,6 +117,7 @@ struct SinkRcCreateIntoExpandedEnsurePattern
         create.getToken().getDefiningOp());
     if (!isMatchCandidate(create, ifOp))
       return mlir::failure();
+    bool skipRc = keepsCountOfOne(ifOp.thenYield().getOperand(0));
 
     auto newIf = mlir::scf::IfOp::create(
         rewriter, ifOp.getLoc(), create.getRcPtr().getType(),
@@ -95,8 +133,7 @@ struct SinkRcCreateIntoExpandedEnsurePattern
                                &newIf.getElseRegion().front(),
                                newIf.getElseRegion().front().begin());
 
-    rewriteRegionYield(rewriter, create, newIf.getThenRegion().front(),
-                       /*skipRc=*/true);
+    rewriteRegionYield(rewriter, create, newIf.getThenRegion().front(), skipRc);
     rewriteRegionYield(rewriter, create, newIf.getElseRegion().front(),
                        /*skipRc=*/false);
 

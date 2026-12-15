@@ -442,7 +442,10 @@ impl Parser<'_> {
     fn let_expr(&mut self) -> CompletedMarker {
         let m = self.start();
         self.bump(); // let
-        if self.at(LParen) || self.at(Underscore) {
+        if self.at(LParen)
+            || self.at(Underscore)
+            || (self.at_ident_like() && matches!(self.nth(1), PathSep | LParen | LBrace | LAngle))
+        {
             let pat = self.start();
             self.binding_pattern();
             pat.complete(self, Pattern);
@@ -459,7 +462,7 @@ impl Parser<'_> {
         m.complete(self, LetExpr)
     }
 
-    /// `match scrutinee { pat => expr, ... }` (no trailing comma).
+    /// `match scrutinee { pat => expr, ... }`.
     fn match_expr(&mut self) -> CompletedMarker {
         let m = self.start();
         self.bump(); // match
@@ -473,10 +476,6 @@ impl Parser<'_> {
             arm.complete(self, MatchArm);
             if self.at(Comma) {
                 self.bump();
-                if self.at(RBrace) {
-                    self.error("match arms do not allow a trailing comma");
-                    break;
-                }
             } else {
                 break;
             }
@@ -603,18 +602,7 @@ impl Parser<'_> {
     /// function call, or plain variable.
     fn path_based_expr(&mut self, allow_struct: bool) -> CompletedMarker {
         let m = self.start();
-        self.path();
-        let mut has_ty_args = false;
-        if self.at(LAngle) {
-            has_ty_args = self.try_type_arg_list();
-        }
-        // Committed type arguments may sit mid-path (`Arc<List<i32>>::Cons`):
-        // the trailing segments continue the constructor path as a second
-        // path node, merged back together during lowering.
-        if has_ty_args && self.at(PathSep) {
-            self.bump();
-            self.path();
-        }
+        let has_ty_args = self.value_path();
         if self.at(LBrace) && allow_struct {
             self.ctor_arg_list();
             m.complete(self, CtorCallExpr)
@@ -626,6 +614,27 @@ impl Parser<'_> {
         } else {
             m.complete(self, VarExpr)
         }
+    }
+
+    /// Expressions and patterns admit type arguments on the same paths.
+    pub(super) fn value_path(&mut self) -> bool {
+        self.path();
+        let turbofish = self.at(PathSep) && self.nth(1) == LAngle;
+        if turbofish {
+            self.bump();
+        }
+        let has_ty_args = self.at(LAngle) && self.try_type_arg_list();
+        if turbofish && !has_ty_args {
+            self.error("expected type arguments after `::`");
+        }
+        // Committed type arguments may sit mid-path (`Arc<List<i32>>::Cons`):
+        // the trailing segments continue the constructor path as a second
+        // path node, merged back together during lowering.
+        if has_ty_args && self.at(PathSep) {
+            self.bump();
+            self.path();
+        }
+        has_ty_args
     }
 
     /// Speculatively parse `<T, _, U>` type arguments; `a < b` must fall
@@ -660,19 +669,20 @@ impl Parser<'_> {
         true
     }
 
-    /// `{ name: expr, expr, ... }` constructor arguments. An identifier
-    /// followed by a colon names the field; otherwise the whole argument is
-    /// an expression.
+    /// `{ name: expr, shorthand, ... }` or indexed fields such as `{ 0: expr }`.
     fn ctor_arg_list(&mut self) {
         let m = self.start();
         self.expect(LBrace);
         while !self.at(RBrace) && !self.at_eof() {
             let arg = self.start();
-            if self.at_ident_like() && self.nth(1) == Colon {
-                self.bump();
-                self.bump();
+            if self.field_label() {
                 self.expr();
+            } else if self.at_ident_like() && matches!(self.nth(1), Comma | RBrace) {
+                let value = self.start();
+                self.path();
+                value.complete(self, VarExpr);
             } else {
+                self.error("expected a field name or `field: value`. Use parentheses for positional arguments");
                 self.expr();
             }
             arg.complete(self, CtorArg);

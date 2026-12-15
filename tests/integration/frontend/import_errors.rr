@@ -12,6 +12,12 @@ import core::intrinsic::array as math;
 // CHECK-DAG: `core` is a reserved path head and cannot be bound by an import
 import something as core;
 
+// Each binding of a group is checked like a plain import.
+// CHECK-DAG: `get` is already bound by an earlier import in this file
+import core::intrinsic::array::{get, set as get};
+// CHECK-DAG: `root` is a reserved path head and cannot be bound by an import
+import something::{self as root};
+
 // A self-referential binding chain cannot expand; the reference fails with
 // the ordinary unknown-function diagnostic instead of looping.
 import b::x as a;

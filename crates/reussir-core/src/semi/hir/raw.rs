@@ -217,7 +217,7 @@ pub struct Record {
 #[derive(Clone, Debug)]
 pub enum RecordBody {
     /// A struct's ordered fields.
-    Compound(Vec<Member>),
+    Compound(crate::surface::CtorForm, Vec<Member>),
     /// An enum's variants, in declaration order.
     Variant(Vec<Variant>),
     /// An opaque `#[ffi]` record: the Rust type path it aliases.
@@ -238,6 +238,7 @@ pub struct Member {
 #[derive(Clone, Debug)]
 pub struct Variant {
     pub name: String,
+    pub form: crate::surface::CtorForm<Vec<String>>,
     pub fields: Vec<Ty>,
 }
 

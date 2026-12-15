@@ -1,0 +1,41 @@
+// The consumer gets the constructor forms and field names from a package interface.
+// RUN: %rrc --package-root %S/Inputs/constructor_dep --package-name dep --emit rri -o %t.rri
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit hir --no-source-locations -o %t.hir
+// RUN: %rrc %t.hir --emit hir --no-source-locations -o %t.round.hir
+// RUN: diff %t.hir %t.round.hir
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit mir --no-source-locations -o %t.mir
+// RUN: %rrc %t.mir --emit mir --no-source-locations -o %t.round.mir
+// RUN: diff %t.mir %t.round.mir
+// RUN: %rrc %t.mir -o %t.o
+
+import dep::{Event, Point, Pair, Marker};
+import dep::Event::Click as Select;
+
+pub fn make(x: i64, y: i64) -> Event<Pair<i64>> {
+    Select { value: Pair::<i64>(y, x), at: Point { y, x } }
+}
+
+pub fn read(event: Event<Pair<i64>>) -> i64 {
+    match event {
+        Select { value: Pair(a, _), at: Point { y, .. } } if a == y => a,
+        Event::Click { at: Point { x, .. }, .. } => x,
+        Event::Move(.., Pair { 1: last, .. }) => last,
+        Event::Quit => 0,
+        Event::Empty() => 1,
+        Event::Blank {} => 2,
+    }
+}
+
+pub fn empty() -> (Marker, dep::Empty, dep::Blank, Event<Marker>) {
+    (Marker, dep::Empty(), dep::Blank {}, Event::<Marker>::Quit)
+}
+
+pub fn project(x: i64) -> i64 {
+    let (Marker, dep::Empty(), dep::Blank {}, _) = empty();
+    let Pair(Point { y: answer, .. }, ..) = Pair(Point { x, y: x }, Point { x, y: 0 });
+    answer
+}
+
+pub fn move_to(x: i64, y: i64) -> i64 {
+    read(dep::moved(Point { x, y }, y, x))
+}

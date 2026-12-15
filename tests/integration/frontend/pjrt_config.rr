@@ -20,7 +20,7 @@
 // CORE-DAG: const OPTIMIZATION : #core::pjrt::OptimizationLevel = #core::pjrt::OptimizationLevel#0() {{\[[0-9.]+\]}};
 // CORE-DAG: const DONATION : #core::pjrt::Donation = #core::pjrt::Donation#0() {{\[[0-9.]+\]}};
 // CORE-DAG: const CONSTANTS : ConstSeq<u64> = ConstSeq[] : ConstSeq<u64> {{\[[0-9.]+\]}};
-// CORE-DAG: pub [value] enum #core::pjrt::Sharding in {{[0-9]+}} {{\[[0-9.]+\]}} { Unspecified(), Replicated(), Param(#core::pjrt::ShardingParam) };
+// CORE-DAG: pub [value] enum #core::pjrt::Sharding in {{[0-9]+}} {{\[[0-9.]+\]}} { Unspecified, Replicated, Param(#core::pjrt::ShardingParam) };
 // CORE-DAG: pub [value] struct #core::pjrt::TiledLayout in {{[0-9]+}} {{\[[0-9.]+\]}} { pub "minor_to_major": ConstSeq<i64>, pub "tiles": ConstSeq<ConstSeq<i64>> };
 // CORE-DAG: impl #core::pjrt::Placement::<#core::intrinsic::pjrt::DefaultPlacement> in {{[0-9]+}} {{\[[0-9.]+\]}} {  }
 // CORE-DAG: impl #core::pjrt::Launch::<#core::intrinsic::pjrt::DefaultPlacement> in {{[0-9]+}} {{\[[0-9.]+\]}} {  }
@@ -32,12 +32,12 @@ import core::pjrt;
 pub struct [value] Mesh {}
 impl pjrt::Placement for Mesh {
     const DEVICES: ConstSeq<i32> = [3, 1];
-    const SHARDING: pjrt::Sharding = pjrt::Sharding::Param {
+    const SHARDING: pjrt::Sharding = pjrt::Sharding::Param(
         pjrt::ShardingParam { dim_shards: [2, 1], permutation: [0], axis_sizes: [2] }
-    };
-    const LAYOUT: pjrt::Layout = pjrt::Layout::Explicit {
+    );
+    const LAYOUT: pjrt::Layout = pjrt::Layout::Explicit(
         pjrt::TiledLayout { minor_to_major: [1, 0], tiles: [[8, 128], [2, 1]] }
-    };
+    );
 }
 impl pjrt::Launch for Mesh {
     const OPTIMIZATION: pjrt::OptimizationLevel = pjrt::OptimizationLevel::O2;

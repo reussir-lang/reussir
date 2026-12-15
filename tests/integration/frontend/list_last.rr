@@ -17,8 +17,8 @@ enum Option<T> {
 // value the dispatch was handed, not a projection into the case payload.
 fn last(list : List<i32>) -> Option<i32> {
     match list {
-        List::Nil => Option::None {},
-        List::Cons(x, List::Nil) => Option::Some{x},
+        List::Nil => Option::None,
+        List::Cons(x, List::Nil) => Option::Some(x),
         List::Cons(_, xs) => last(xs)
     }
 }

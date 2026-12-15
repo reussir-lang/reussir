@@ -193,25 +193,25 @@ fn tree_measure<T>(tree : FingerTree<T>) -> u64 {
 // `snoc_element`, the tree views, the point updates, `map_tree`, and
 // `reverse_tree` all follow that rule.
 fn node2<T>(a : Element<T>, b : Element<T>) -> Element<T> {
-    Element::Node2 { element_measure(a) + element_measure(b), a, b }
+    Element::Node2(element_measure(a) + element_measure(b), a, b)
 }
 
 fn node3<T>(a : Element<T>, b : Element<T>, c : Element<T>) -> Element<T> {
-    Element::Node3 {
+    Element::Node3(
         element_measure(a) + element_measure(b) + element_measure(c),
         a,
         b,
         c
-    }
+    )
 }
 
 fn deep<T>(prefix : Digit<T>, middle : FingerTree<T>, suffix : Digit<T>) -> FingerTree<T> {
-    FingerTree::Deep {
+    FingerTree::Deep(
         digit_measure(prefix) + tree_measure(middle) + digit_measure(suffix),
         prefix,
         middle,
         suffix
-    }
+    )
 }
 
 fn element_value<T>(element : Element<T>) -> T {
@@ -223,29 +223,29 @@ fn element_value<T>(element : Element<T>) -> T {
 
 fn node_to_digit<T>(node : Element<T>) -> Digit<T> {
     match node {
-        Element::Node2(_, a, b) => Digit::Two { a, b },
-        Element::Node3(_, a, b, c) => Digit::Three { a, b, c },
+        Element::Node2(_, a, b) => Digit::Two(a, b),
+        Element::Node3(_, a, b, c) => Digit::Three(a, b, c),
         Element::Value(_) => core::intrinsic::panic::panic()
     }
 }
 
 fn digit_to_tree<T>(digit : Digit<T>) -> FingerTree<T> {
     match digit {
-        Digit::One(a) => FingerTree::Single { a },
+        Digit::One(a) => FingerTree::Single(a),
         Digit::Two(a, b) => deep(
-            Digit::One { a },
+            Digit::One(a),
             FingerTree::Empty,
-            Digit::One { b }
+            Digit::One(b)
         ),
         Digit::Three(a, b, c) => deep(
-            Digit::Two { a, b },
+            Digit::Two(a, b),
             FingerTree::Empty,
-            Digit::One { c }
+            Digit::One(c)
         ),
         Digit::Four(a, b, c, d) => deep(
-            Digit::Two { a, b },
+            Digit::Two(a, b),
             FingerTree::Empty,
-            Digit::Two { c, d }
+            Digit::Two(c, d)
         )
     }
 }
@@ -253,16 +253,16 @@ fn digit_to_tree<T>(digit : Digit<T>) -> FingerTree<T> {
 fn affix_to_tree<T>(affix : Affix<T>) -> FingerTree<T> {
     match affix {
         Affix::Zero => FingerTree::Empty,
-        Affix::One(a) => FingerTree::Single { a },
+        Affix::One(a) => FingerTree::Single(a),
         Affix::Two(a, b) => deep(
-            Digit::One { a },
+            Digit::One(a),
             FingerTree::Empty,
-            Digit::One { b }
+            Digit::One(b)
         ),
         Affix::Three(a, b, c) => deep(
-            Digit::Two { a, b },
+            Digit::Two(a, b),
             FingerTree::Empty,
-            Digit::One { c }
+            Digit::One(c)
         )
     }
 }
@@ -297,18 +297,18 @@ fn digit_last<T>(digit : Digit<T>) -> Element<T> {
 fn cons_element<T>(value : Element<T>, tree : FingerTree<T>) -> FingerTree<T> {
     let value_measure = element_measure(value);
     match tree {
-        FingerTree::Empty => FingerTree::Single { value },
+        FingerTree::Empty => FingerTree::Single(value),
         FingerTree::Single(a) => {
             // The digit takes the dead `Single` token, so it is built before
             // the measure read ends the reuse window.
-            let new_prefix = Digit::One { value };
+            let new_prefix = Digit::One(value);
             let a_measure = element_measure(a);
-            FingerTree::Deep {
+            FingerTree::Deep(
                 value_measure + a_measure,
                 new_prefix,
                 FingerTree::Empty,
-                Digit::One { a }
-            }
+                Digit::One(a)
+            )
         },
         FingerTree::Deep(measure, Digit::Four(a, b, c, d), middle, suffix) => {
             // Build the node and the digit before recursing: both dead
@@ -330,60 +330,60 @@ fn cons_element<T>(value : Element<T>, tree : FingerTree<T>) -> FingerTree<T> {
                 Element::Node2(node_measure, _, _) => node_measure,
                 Element::Node3(node_measure, _, _, _) => node_measure
             };
-            let node = Element::Node3 {
+            let node = Element::Node3(
                 b_measure + c_measure + d_measure,
                 b,
                 c,
                 d
-            };
-            let new_prefix = Digit::Two { value, a };
+            );
+            let new_prefix = Digit::Two(value, a);
             let new_middle = cons_element(node, middle);
-            FingerTree::Deep {
+            FingerTree::Deep(
                 measure + value_measure,
                 new_prefix,
                 new_middle,
                 suffix
-            }
+            )
         },
         FingerTree::Deep(measure, Digit::One(a), middle, suffix) =>
-            FingerTree::Deep {
+            FingerTree::Deep(
                 measure + value_measure,
-                Digit::Two { value, a },
+                Digit::Two(value, a),
                 middle,
                 suffix
-            },
+            ),
         FingerTree::Deep(measure, Digit::Two(a, b), middle, suffix) =>
-            FingerTree::Deep {
+            FingerTree::Deep(
                 measure + value_measure,
-                Digit::Three { value, a, b },
+                Digit::Three(value, a, b),
                 middle,
                 suffix
-            },
+            ),
         FingerTree::Deep(measure, Digit::Three(a, b, c), middle, suffix) =>
-            FingerTree::Deep {
+            FingerTree::Deep(
                 measure + value_measure,
-                Digit::Four { value, a, b, c },
+                Digit::Four(value, a, b, c),
                 middle,
                 suffix
-            }
+            )
     }
 }
 
 fn snoc_element<T>(tree : FingerTree<T>, value : Element<T>) -> FingerTree<T> {
     let value_measure = element_measure(value);
     match tree {
-        FingerTree::Empty => FingerTree::Single { value },
+        FingerTree::Empty => FingerTree::Single(value),
         FingerTree::Single(a) => {
             // The digit takes the dead `Single` token, so it is built before
             // the measure read ends the reuse window.
-            let new_prefix = Digit::One { a };
+            let new_prefix = Digit::One(a);
             let a_measure = element_measure(a);
-            FingerTree::Deep {
+            FingerTree::Deep(
                 a_measure + value_measure,
                 new_prefix,
                 FingerTree::Empty,
-                Digit::One { value }
-            }
+                Digit::One(value)
+            )
         },
         FingerTree::Deep(measure, prefix, middle, Digit::Four(a, b, c, d)) => {
             // The mirror of the `cons_element` overflow: consume both dead
@@ -403,67 +403,67 @@ fn snoc_element<T>(tree : FingerTree<T>, value : Element<T>) -> FingerTree<T> {
                 Element::Node2(node_measure, _, _) => node_measure,
                 Element::Node3(node_measure, _, _, _) => node_measure
             };
-            let node = Element::Node3 {
+            let node = Element::Node3(
                 a_measure + b_measure + c_measure,
                 a,
                 b,
                 c
-            };
-            let new_suffix = Digit::Two { d, value };
+            );
+            let new_suffix = Digit::Two(d, value);
             let new_middle = snoc_element(middle, node);
-            FingerTree::Deep {
+            FingerTree::Deep(
                 measure + value_measure,
                 prefix,
                 new_middle,
                 new_suffix
-            }
+            )
         },
         FingerTree::Deep(measure, prefix, middle, Digit::One(a)) =>
-            FingerTree::Deep {
+            FingerTree::Deep(
                 measure + value_measure,
                 prefix,
                 middle,
-                Digit::Two { a, value }
-            },
+                Digit::Two(a, value)
+            ),
         FingerTree::Deep(measure, prefix, middle, Digit::Two(a, b)) =>
-            FingerTree::Deep {
+            FingerTree::Deep(
                 measure + value_measure,
                 prefix,
                 middle,
-                Digit::Three { a, b, value }
-            },
+                Digit::Three(a, b, value)
+            ),
         FingerTree::Deep(measure, prefix, middle, Digit::Three(a, b, c)) =>
-            FingerTree::Deep {
+            FingerTree::Deep(
                 measure + value_measure,
                 prefix,
                 middle,
-                Digit::Four { a, b, c, value }
-            }
+                Digit::Four(a, b, c, value)
+            )
     }
 }
 
 fn view_left_tree<T>(tree : FingerTree<T>) -> ElementViewLeft<T> {
     match tree {
         FingerTree::Empty => ElementViewLeft::Empty,
-        FingerTree::Single(value) => ElementViewLeft::Cons { value, FingerTree::Empty },
+        FingerTree::Single(value) => ElementViewLeft::Cons(value, FingerTree::Empty),
         FingerTree::Deep(measure, Digit::One(value), middle, suffix) => {
             let value_measure = element_measure(value);
             match view_left_tree(middle) {
-                ElementViewLeft::Empty => ElementViewLeft::Cons {
+                ElementViewLeft::Empty => ElementViewLeft::Cons(
                     value,
                     digit_to_tree(suffix)
-                },
+                ),
                 ElementViewLeft::Cons(node, middle_rest) => {
                     let new_prefix = node_to_digit(node);
-                    ElementViewLeft::Cons {
+                    ElementViewLeft::Cons(
                         value,
-                        FingerTree::Deep {
+                        FingerTree::Deep(
                             measure - value_measure,
                             new_prefix,
                             middle_rest,
                             suffix
-                        }
-                    }
+                        )
+                    )
                 }
             }
         },
@@ -476,13 +476,13 @@ fn view_left_tree<T>(tree : FingerTree<T>) -> ElementViewLeft<T> {
                 Element::Node2(node_measure, _, _) => node_measure,
                 Element::Node3(node_measure, _, _, _) => node_measure
             };
-            let rest = FingerTree::Deep {
+            let rest = FingerTree::Deep(
                 measure - a_measure,
-                Digit::One { b },
+                Digit::One(b),
                 middle,
                 suffix
-            };
-            ElementViewLeft::Cons { a, rest }
+            );
+            ElementViewLeft::Cons(a, rest)
         },
         FingerTree::Deep(measure, Digit::Three(a, b, c), middle, suffix) => {
             let a_measure = match a {
@@ -490,13 +490,13 @@ fn view_left_tree<T>(tree : FingerTree<T>) -> ElementViewLeft<T> {
                 Element::Node2(node_measure, _, _) => node_measure,
                 Element::Node3(node_measure, _, _, _) => node_measure
             };
-            let rest = FingerTree::Deep {
+            let rest = FingerTree::Deep(
                 measure - a_measure,
-                Digit::Two { b, c },
+                Digit::Two(b, c),
                 middle,
                 suffix
-            };
-            ElementViewLeft::Cons { a, rest }
+            );
+            ElementViewLeft::Cons(a, rest)
         },
         FingerTree::Deep(measure, Digit::Four(a, b, c, d), middle, suffix) => {
             let a_measure = match a {
@@ -504,13 +504,13 @@ fn view_left_tree<T>(tree : FingerTree<T>) -> ElementViewLeft<T> {
                 Element::Node2(node_measure, _, _) => node_measure,
                 Element::Node3(node_measure, _, _, _) => node_measure
             };
-            let rest = FingerTree::Deep {
+            let rest = FingerTree::Deep(
                 measure - a_measure,
-                Digit::Three { b, c, d },
+                Digit::Three(b, c, d),
                 middle,
                 suffix
-            };
-            ElementViewLeft::Cons { a, rest }
+            );
+            ElementViewLeft::Cons(a, rest)
         }
     }
 }
@@ -518,25 +518,25 @@ fn view_left_tree<T>(tree : FingerTree<T>) -> ElementViewLeft<T> {
 fn view_right_tree<T>(tree : FingerTree<T>) -> ElementViewRight<T> {
     match tree {
         FingerTree::Empty => ElementViewRight::Empty,
-        FingerTree::Single(value) => ElementViewRight::Snoc { FingerTree::Empty, value },
+        FingerTree::Single(value) => ElementViewRight::Snoc(FingerTree::Empty, value),
         FingerTree::Deep(measure, prefix, middle, Digit::One(value)) => {
             let value_measure = element_measure(value);
             match view_right_tree(middle) {
-                ElementViewRight::Empty => ElementViewRight::Snoc {
+                ElementViewRight::Empty => ElementViewRight::Snoc(
                     digit_to_tree(prefix),
                     value
-                },
+                ),
                 ElementViewRight::Snoc(middle_rest, node) => {
                     let new_suffix = node_to_digit(node);
-                    ElementViewRight::Snoc {
-                        FingerTree::Deep {
+                    ElementViewRight::Snoc(
+                        FingerTree::Deep(
                             measure - value_measure,
                             prefix,
                             middle_rest,
                             new_suffix
-                        },
+                        ),
                         value
-                    }
+                    )
                 }
             }
         },
@@ -547,13 +547,13 @@ fn view_right_tree<T>(tree : FingerTree<T>) -> ElementViewRight<T> {
                 Element::Node2(node_measure, _, _) => node_measure,
                 Element::Node3(node_measure, _, _, _) => node_measure
             };
-            let rest = FingerTree::Deep {
+            let rest = FingerTree::Deep(
                 measure - b_measure,
                 prefix,
                 middle,
-                Digit::One { a }
-            };
-            ElementViewRight::Snoc { rest, b }
+                Digit::One(a)
+            );
+            ElementViewRight::Snoc(rest, b)
         },
         FingerTree::Deep(measure, prefix, middle, Digit::Three(a, b, c)) => {
             let c_measure = match c {
@@ -561,13 +561,13 @@ fn view_right_tree<T>(tree : FingerTree<T>) -> ElementViewRight<T> {
                 Element::Node2(node_measure, _, _) => node_measure,
                 Element::Node3(node_measure, _, _, _) => node_measure
             };
-            let rest = FingerTree::Deep {
+            let rest = FingerTree::Deep(
                 measure - c_measure,
                 prefix,
                 middle,
-                Digit::Two { a, b }
-            };
-            ElementViewRight::Snoc { rest, c }
+                Digit::Two(a, b)
+            );
+            ElementViewRight::Snoc(rest, c)
         },
         FingerTree::Deep(measure, prefix, middle, Digit::Four(a, b, c, d)) => {
             let d_measure = match d {
@@ -575,13 +575,13 @@ fn view_right_tree<T>(tree : FingerTree<T>) -> ElementViewRight<T> {
                 Element::Node2(node_measure, _, _) => node_measure,
                 Element::Node3(node_measure, _, _, _) => node_measure
             };
-            let rest = FingerTree::Deep {
+            let rest = FingerTree::Deep(
                 measure - d_measure,
                 prefix,
                 middle,
-                Digit::Three { a, b, c }
-            };
-            ElementViewRight::Snoc { rest, d }
+                Digit::Three(a, b, c)
+            );
+            ElementViewRight::Snoc(rest, d)
         }
     }
 }
@@ -600,10 +600,10 @@ fn deep_left<T>(
             ElementViewLeft::Cons(node, rest) =>
                 deep(node_to_digit(node), rest, suffix)
         },
-        Affix::One(a) => deep(Digit::One { a }, middle, suffix),
-        Affix::Two(a, b) => deep(Digit::Two { a, b }, middle, suffix),
+        Affix::One(a) => deep(Digit::One(a), middle, suffix),
+        Affix::Two(a, b) => deep(Digit::Two(a, b), middle, suffix),
         Affix::Three(a, b, c) =>
-            deep(Digit::Three { a, b, c }, middle, suffix)
+            deep(Digit::Three(a, b, c), middle, suffix)
     }
 }
 
@@ -618,10 +618,10 @@ fn deep_right<T>(
             ElementViewRight::Snoc(rest, node) =>
                 deep(prefix, rest, node_to_digit(node))
         },
-        Affix::One(a) => deep(prefix, middle, Digit::One { a }),
-        Affix::Two(a, b) => deep(prefix, middle, Digit::Two { a, b }),
+        Affix::One(a) => deep(prefix, middle, Digit::One(a)),
+        Affix::Two(a, b) => deep(prefix, middle, Digit::Two(a, b)),
         Affix::Three(a, b, c) =>
-            deep(prefix, middle, Digit::Three { a, b, c })
+            deep(prefix, middle, Digit::Three(a, b, c))
     }
 }
 
@@ -733,7 +733,7 @@ fn split_element<T>(index : u64, element : Element<T>) -> ElementSplit<T> {
     match element {
         Element::Value(value) => ElementSplit {
             left: Affix::Zero,
-            pivot: Element::Value { value },
+            pivot: Element::Value(value),
             right: Affix::Zero
         },
         Element::Node2(_, a, b) => {
@@ -741,11 +741,11 @@ fn split_element<T>(index : u64, element : Element<T>) -> ElementSplit<T> {
                 ElementSplit {
                     left: Affix::Zero,
                     pivot: a,
-                    right: Affix::One { b }
+                    right: Affix::One(b)
                 }
             } else {
                 ElementSplit {
-                    left: Affix::One { a },
+                    left: Affix::One(a),
                     pivot: b,
                     right: Affix::Zero
                 }
@@ -757,18 +757,18 @@ fn split_element<T>(index : u64, element : Element<T>) -> ElementSplit<T> {
                 ElementSplit {
                     left: Affix::Zero,
                     pivot: a,
-                    right: Affix::Two { b, c }
+                    right: Affix::Two(b, c)
                 }
             } else {
                 if index < a_measure + element_measure(b) {
                     ElementSplit {
-                        left: Affix::One { a },
+                        left: Affix::One(a),
                         pivot: b,
-                        right: Affix::One { c }
+                        right: Affix::One(c)
                     }
                 } else {
                     ElementSplit {
-                        left: Affix::Two { a, b },
+                        left: Affix::Two(a, b),
                         pivot: c,
                         right: Affix::Zero
                     }
@@ -790,11 +790,11 @@ fn split_digit<T>(index : u64, digit : Digit<T>) -> ElementSplit<T> {
                 ElementSplit {
                     left: Affix::Zero,
                     pivot: a,
-                    right: Affix::One { b }
+                    right: Affix::One(b)
                 }
             } else {
                 ElementSplit {
-                    left: Affix::One { a },
+                    left: Affix::One(a),
                     pivot: b,
                     right: Affix::Zero
                 }
@@ -806,18 +806,18 @@ fn split_digit<T>(index : u64, digit : Digit<T>) -> ElementSplit<T> {
                 ElementSplit {
                     left: Affix::Zero,
                     pivot: a,
-                    right: Affix::Two { b, c }
+                    right: Affix::Two(b, c)
                 }
             } else {
                 if index < a_measure + element_measure(b) {
                     ElementSplit {
-                        left: Affix::One { a },
+                        left: Affix::One(a),
                         pivot: b,
-                        right: Affix::One { c }
+                        right: Affix::One(c)
                     }
                 } else {
                     ElementSplit {
-                        left: Affix::Two { a, b },
+                        left: Affix::Two(a, b),
                         pivot: c,
                         right: Affix::Zero
                     }
@@ -831,25 +831,25 @@ fn split_digit<T>(index : u64, digit : Digit<T>) -> ElementSplit<T> {
                 ElementSplit {
                     left: Affix::Zero,
                     pivot: a,
-                    right: Affix::Three { b, c, d }
+                    right: Affix::Three(b, c, d)
                 }
             } else {
                 if index < a_measure + b_measure {
                     ElementSplit {
-                        left: Affix::One { a },
+                        left: Affix::One(a),
                         pivot: b,
-                        right: Affix::Two { c, d }
+                        right: Affix::Two(c, d)
                     }
                 } else {
                     if index < a_measure + b_measure + element_measure(c) {
                         ElementSplit {
-                            left: Affix::Two { a, b },
+                            left: Affix::Two(a, b),
                             pivot: c,
-                            right: Affix::One { d }
+                            right: Affix::One(d)
                         }
                     } else {
                         ElementSplit {
-                            left: Affix::Three { a, b, c },
+                            left: Affix::Three(a, b, c),
                             pivot: d,
                             right: Affix::Zero
                         }
@@ -921,7 +921,7 @@ fn split_element_by<T>(
     match element {
         Element::Value(value) => ElementSplit {
             left: Affix::Zero,
-            pivot: Element::Value { value },
+            pivot: Element::Value(value),
             right: Affix::Zero
         },
         Element::Node2(_, a, b) => {
@@ -929,11 +929,11 @@ fn split_element_by<T>(
                 ElementSplit {
                     left: Affix::Zero,
                     pivot: a,
-                    right: Affix::One { b }
+                    right: Affix::One(b)
                 }
             } else {
                 ElementSplit {
-                    left: Affix::One { a },
+                    left: Affix::One(a),
                     pivot: b,
                     right: Affix::Zero
                 }
@@ -946,18 +946,18 @@ fn split_element_by<T>(
                 ElementSplit {
                     left: Affix::Zero,
                     pivot: a,
-                    right: Affix::Two { b, c }
+                    right: Affix::Two(b, c)
                 }
             } else {
                 if predicate(after_b) {
                     ElementSplit {
-                        left: Affix::One { a },
+                        left: Affix::One(a),
                         pivot: b,
-                        right: Affix::One { c }
+                        right: Affix::One(c)
                     }
                 } else {
                     ElementSplit {
-                        left: Affix::Two { a, b },
+                        left: Affix::Two(a, b),
                         pivot: c,
                         right: Affix::Zero
                     }
@@ -983,11 +983,11 @@ fn split_digit_by<T>(
                 ElementSplit {
                     left: Affix::Zero,
                     pivot: a,
-                    right: Affix::One { b }
+                    right: Affix::One(b)
                 }
             } else {
                 ElementSplit {
-                    left: Affix::One { a },
+                    left: Affix::One(a),
                     pivot: b,
                     right: Affix::Zero
                 }
@@ -1000,18 +1000,18 @@ fn split_digit_by<T>(
                 ElementSplit {
                     left: Affix::Zero,
                     pivot: a,
-                    right: Affix::Two { b, c }
+                    right: Affix::Two(b, c)
                 }
             } else {
                 if predicate(after_b) {
                     ElementSplit {
-                        left: Affix::One { a },
+                        left: Affix::One(a),
                         pivot: b,
-                        right: Affix::One { c }
+                        right: Affix::One(c)
                     }
                 } else {
                     ElementSplit {
-                        left: Affix::Two { a, b },
+                        left: Affix::Two(a, b),
                         pivot: c,
                         right: Affix::Zero
                     }
@@ -1026,25 +1026,25 @@ fn split_digit_by<T>(
                 ElementSplit {
                     left: Affix::Zero,
                     pivot: a,
-                    right: Affix::Three { b, c, d }
+                    right: Affix::Three(b, c, d)
                 }
             } else {
                 if predicate(after_b) {
                     ElementSplit {
-                        left: Affix::One { a },
+                        left: Affix::One(a),
                         pivot: b,
-                        right: Affix::Two { c, d }
+                        right: Affix::Two(c, d)
                     }
                 } else {
                     if predicate(after_c) {
                         ElementSplit {
-                            left: Affix::Two { a, b },
+                            left: Affix::Two(a, b),
                             pivot: c,
-                            right: Affix::One { d }
+                            right: Affix::One(d)
                         }
                     } else {
                         ElementSplit {
-                            left: Affix::Three { a, b, c },
+                            left: Affix::Three(a, b, c),
                             pivot: d,
                             right: Affix::Zero
                         }
@@ -1113,46 +1113,46 @@ fn list_append<T>(left : List<T>, right : List<T>) -> List<T> {
     match left {
         List::Nil => right,
         List::Cons(value, rest) =>
-            List::Cons { value, list_append(rest, right) }
+            List::Cons(value, list_append(rest, right))
     }
 }
 
 fn digit_to_list<T>(digit : Digit<T>) -> List<Element<T>> {
     match digit {
-        Digit::One(a) => List::Cons { a, List::Nil },
-        Digit::Two(a, b) => List::Cons {
+        Digit::One(a) => List::Cons(a, List::Nil),
+        Digit::Two(a, b) => List::Cons(
             a,
-            List::Cons { b, List::Nil }
-        },
-        Digit::Three(a, b, c) => List::Cons {
+            List::Cons(b, List::Nil)
+        ),
+        Digit::Three(a, b, c) => List::Cons(
             a,
-            List::Cons { b, List::Cons { c, List::Nil } }
-        },
-        Digit::Four(a, b, c, d) => List::Cons {
+            List::Cons(b, List::Cons(c, List::Nil))
+        ),
+        Digit::Four(a, b, c, d) => List::Cons(
             a,
-            List::Cons {
+            List::Cons(
                 b,
-                List::Cons { c, List::Cons { d, List::Nil } }
-            }
-        }
+                List::Cons(c, List::Cons(d, List::Nil))
+            )
+        )
     }
 }
 
 fn nodes<T>(elements : List<Element<T>>) -> List<Element<T>> {
     match elements {
         List::Cons(a, List::Cons(b, List::Nil)) =>
-            List::Cons { node2(a, b), List::Nil },
+            List::Cons(node2(a, b), List::Nil),
         List::Cons(a, List::Cons(b, List::Cons(c, List::Nil))) =>
-            List::Cons { node3(a, b, c), List::Nil },
+            List::Cons(node3(a, b, c), List::Nil),
         List::Cons(
             a,
             List::Cons(b, List::Cons(c, List::Cons(d, List::Nil)))
-        ) => List::Cons {
+        ) => List::Cons(
             node2(a, b),
-            List::Cons { node2(c, d), List::Nil }
-        },
+            List::Cons(node2(c, d), List::Nil)
+        ),
         List::Cons(a, List::Cons(b, List::Cons(c, rest))) =>
-            List::Cons { node3(a, b, c), nodes(rest) },
+            List::Cons(node3(a, b, c), nodes(rest)),
         _ => core::intrinsic::panic::panic()
     }
 }
@@ -1218,7 +1218,7 @@ fn app3<T>(
 // mirror image.
 fn to_list_element<T>(element : Element<T>, acc : List<T>) -> List<T> {
     match element {
-        Element::Value(value) => List::Cons { value, acc },
+        Element::Value(value) => List::Cons(value, acc),
         Element::Node2(_, a, b) =>
             to_list_element(a, to_list_element(b, acc)),
         Element::Node3(_, a, b, c) =>
@@ -1380,7 +1380,7 @@ fn find_index_element<T>(
 ) -> Option<u64> {
     match element {
         Element::Value(value) =>
-            if predicate(value) { Option::Some { before } } else { Option::None },
+            if predicate(value) { Option::Some(before) } else { Option::None },
         Element::Node2(_, a, b) => {
             let found = find_index_element(a, before, predicate);
             match found {
@@ -1515,7 +1515,7 @@ fn rfind_index_element<T>(
 ) -> Option<u64> {
     match element {
         Element::Value(value) =>
-            if predicate(value) { Option::Some { before } } else { Option::None },
+            if predicate(value) { Option::Some(before) } else { Option::None },
         Element::Node2(_, a, b) => {
             let found = rfind_index_element(
                 b,
@@ -1648,39 +1648,39 @@ fn rfind_index_tree<T>(
 // its cached measure, and each rebuild replaces the node it destructured.
 fn adjust_element<T>(index : u64, element : Element<T>, f : T -> T) -> Element<T> {
     match element {
-        Element::Value(value) => Element::Value { f(value) },
+        Element::Value(value) => Element::Value(f(value)),
         Element::Node2(measure, a, b) => {
             let a_measure = element_measure(a);
             if index < a_measure {
-                Element::Node2 { measure, adjust_element(index, a, f), b }
+                Element::Node2(measure, adjust_element(index, a, f), b)
             } else {
-                Element::Node2 {
+                Element::Node2(
                     measure,
                     a,
                     adjust_element(index - a_measure, b, f)
-                }
+                )
             }
         },
         Element::Node3(measure, a, b, c) => {
             let a_measure = element_measure(a);
             let b_measure = element_measure(b);
             if index < a_measure {
-                Element::Node3 { measure, adjust_element(index, a, f), b, c }
+                Element::Node3(measure, adjust_element(index, a, f), b, c)
             } else {
                 if index < a_measure + b_measure {
-                    Element::Node3 {
+                    Element::Node3(
                         measure,
                         a,
                         adjust_element(index - a_measure, b, f),
                         c
-                    }
+                    )
                 } else {
-                    Element::Node3 {
+                    Element::Node3(
                         measure,
                         a,
                         b,
                         adjust_element(index - a_measure - b_measure, c, f)
-                    }
+                    )
                 }
             }
         }
@@ -1689,33 +1689,33 @@ fn adjust_element<T>(index : u64, element : Element<T>, f : T -> T) -> Element<T
 
 fn adjust_digit<T>(index : u64, digit : Digit<T>, f : T -> T) -> Digit<T> {
     match digit {
-        Digit::One(a) => Digit::One { adjust_element(index, a, f) },
+        Digit::One(a) => Digit::One(adjust_element(index, a, f)),
         Digit::Two(a, b) => {
             let a_measure = element_measure(a);
             if index < a_measure {
-                Digit::Two { adjust_element(index, a, f), b }
+                Digit::Two(adjust_element(index, a, f), b)
             } else {
-                Digit::Two { a, adjust_element(index - a_measure, b, f) }
+                Digit::Two(a, adjust_element(index - a_measure, b, f))
             }
         },
         Digit::Three(a, b, c) => {
             let a_measure = element_measure(a);
             let b_measure = element_measure(b);
             if index < a_measure {
-                Digit::Three { adjust_element(index, a, f), b, c }
+                Digit::Three(adjust_element(index, a, f), b, c)
             } else {
                 if index < a_measure + b_measure {
-                    Digit::Three {
+                    Digit::Three(
                         a,
                         adjust_element(index - a_measure, b, f),
                         c
-                    }
+                    )
                 } else {
-                    Digit::Three {
+                    Digit::Three(
                         a,
                         b,
                         adjust_element(index - a_measure - b_measure, c, f)
-                    }
+                    )
                 }
             }
         },
@@ -1724,25 +1724,25 @@ fn adjust_digit<T>(index : u64, digit : Digit<T>, f : T -> T) -> Digit<T> {
             let b_measure = element_measure(b);
             let c_measure = element_measure(c);
             if index < a_measure {
-                Digit::Four { adjust_element(index, a, f), b, c, d }
+                Digit::Four(adjust_element(index, a, f), b, c, d)
             } else {
                 if index < a_measure + b_measure {
-                    Digit::Four {
+                    Digit::Four(
                         a,
                         adjust_element(index - a_measure, b, f),
                         c,
                         d
-                    }
+                    )
                 } else {
                     if index < a_measure + b_measure + c_measure {
-                        Digit::Four {
+                        Digit::Four(
                             a,
                             b,
                             adjust_element(index - a_measure - b_measure, c, f),
                             d
-                        }
+                        )
                     } else {
-                        Digit::Four {
+                        Digit::Four(
                             a,
                             b,
                             c,
@@ -1751,7 +1751,7 @@ fn adjust_digit<T>(index : u64, digit : Digit<T>, f : T -> T) -> Digit<T> {
                                 d,
                                 f
                             )
-                        }
+                        )
                     }
                 }
             }
@@ -1763,27 +1763,27 @@ fn adjust_tree<T>(index : u64, tree : FingerTree<T>, f : T -> T) -> FingerTree<T
     match tree {
         FingerTree::Empty => core::intrinsic::panic::panic(),
         FingerTree::Single(element) =>
-            FingerTree::Single { adjust_element(index, element, f) },
+            FingerTree::Single(adjust_element(index, element, f)),
         FingerTree::Deep(measure, prefix, middle, suffix) => {
             let prefix_measure = digit_measure(prefix);
             let middle_measure = tree_measure(middle);
             if index < prefix_measure {
-                FingerTree::Deep {
+                FingerTree::Deep(
                     measure,
                     adjust_digit(index, prefix, f),
                     middle,
                     suffix
-                }
+                )
             } else {
                 if index < prefix_measure + middle_measure {
-                    FingerTree::Deep {
+                    FingerTree::Deep(
                         measure,
                         prefix,
                         adjust_tree(index - prefix_measure, middle, f),
                         suffix
-                    }
+                    )
                 } else {
-                    FingerTree::Deep {
+                    FingerTree::Deep(
                         measure,
                         prefix,
                         middle,
@@ -1792,7 +1792,7 @@ fn adjust_tree<T>(index : u64, tree : FingerTree<T>, f : T -> T) -> FingerTree<T
                             suffix,
                             f
                         )
-                    }
+                    )
                 }
             }
         }
@@ -1804,103 +1804,103 @@ fn adjust_tree<T>(index : u64, tree : FingerTree<T>, f : T -> T) -> FingerTree<T
 // input is uniquely owned.
 fn map_element<T, U>(element : Element<T>, f : T -> U) -> Element<U> {
     match element {
-        Element::Value(value) => Element::Value { f(value) },
-        Element::Node2(measure, a, b) => Element::Node2 {
+        Element::Value(value) => Element::Value(f(value)),
+        Element::Node2(measure, a, b) => Element::Node2(
             measure,
             map_element(a, f),
             map_element(b, f)
-        },
-        Element::Node3(measure, a, b, c) => Element::Node3 {
+        ),
+        Element::Node3(measure, a, b, c) => Element::Node3(
             measure,
             map_element(a, f),
             map_element(b, f),
             map_element(c, f)
-        }
+        )
     }
 }
 
 fn map_digit<T, U>(digit : Digit<T>, f : T -> U) -> Digit<U> {
     match digit {
-        Digit::One(a) => Digit::One { map_element(a, f) },
-        Digit::Two(a, b) => Digit::Two {
+        Digit::One(a) => Digit::One(map_element(a, f)),
+        Digit::Two(a, b) => Digit::Two(
             map_element(a, f),
             map_element(b, f)
-        },
-        Digit::Three(a, b, c) => Digit::Three {
+        ),
+        Digit::Three(a, b, c) => Digit::Three(
             map_element(a, f),
             map_element(b, f),
             map_element(c, f)
-        },
-        Digit::Four(a, b, c, d) => Digit::Four {
+        ),
+        Digit::Four(a, b, c, d) => Digit::Four(
             map_element(a, f),
             map_element(b, f),
             map_element(c, f),
             map_element(d, f)
-        }
+        )
     }
 }
 
 fn map_tree<T, U>(tree : FingerTree<T>, f : T -> U) -> FingerTree<U> {
     match tree {
         FingerTree::Empty => FingerTree::Empty,
-        FingerTree::Single(element) => FingerTree::Single { map_element(element, f) },
-        FingerTree::Deep(measure, prefix, middle, suffix) => FingerTree::Deep {
+        FingerTree::Single(element) => FingerTree::Single(map_element(element, f)),
+        FingerTree::Deep(measure, prefix, middle, suffix) => FingerTree::Deep(
             measure,
             map_digit(prefix, f),
             map_tree(middle, f),
             map_digit(suffix, f)
-        }
+        )
     }
 }
 
 fn reverse_element<T>(element : Element<T>) -> Element<T> {
     match element {
-        Element::Value(value) => Element::Value { value },
-        Element::Node2(measure, a, b) => Element::Node2 {
+        Element::Value(value) => Element::Value(value),
+        Element::Node2(measure, a, b) => Element::Node2(
             measure,
             reverse_element(b),
             reverse_element(a)
-        },
-        Element::Node3(measure, a, b, c) => Element::Node3 {
+        ),
+        Element::Node3(measure, a, b, c) => Element::Node3(
             measure,
             reverse_element(c),
             reverse_element(b),
             reverse_element(a)
-        }
+        )
     }
 }
 
 fn reverse_digit<T>(digit : Digit<T>) -> Digit<T> {
     match digit {
-        Digit::One(a) => Digit::One { reverse_element(a) },
-        Digit::Two(a, b) => Digit::Two {
+        Digit::One(a) => Digit::One(reverse_element(a)),
+        Digit::Two(a, b) => Digit::Two(
             reverse_element(b),
             reverse_element(a)
-        },
-        Digit::Three(a, b, c) => Digit::Three {
+        ),
+        Digit::Three(a, b, c) => Digit::Three(
             reverse_element(c),
             reverse_element(b),
             reverse_element(a)
-        },
-        Digit::Four(a, b, c, d) => Digit::Four {
+        ),
+        Digit::Four(a, b, c, d) => Digit::Four(
             reverse_element(d),
             reverse_element(c),
             reverse_element(b),
             reverse_element(a)
-        }
+        )
     }
 }
 
 fn reverse_tree<T>(tree : FingerTree<T>) -> FingerTree<T> {
     match tree {
         FingerTree::Empty => FingerTree::Empty,
-        FingerTree::Single(element) => FingerTree::Single { reverse_element(element) },
-        FingerTree::Deep(measure, prefix, middle, suffix) => FingerTree::Deep {
+        FingerTree::Single(element) => FingerTree::Single(reverse_element(element)),
+        FingerTree::Deep(measure, prefix, middle, suffix) => FingerTree::Deep(
             measure,
             reverse_digit(suffix),
             reverse_tree(middle),
             reverse_digit(prefix)
-        }
+        )
     }
 }
 
@@ -1981,7 +1981,7 @@ impl<T> FingerTree<T> {
 
     /// Creates a finger tree containing only `value`. O(1).
     pub fn singleton(value : T) -> Self {
-        FingerTree::Single { Element::Value { value } }
+        FingerTree::Single(Element::Value(value))
     }
 
     /// Creates a finger tree from values in list order. O(n).
@@ -2015,9 +2015,9 @@ impl<T> FingerTree<T> {
     pub fn front(self : Self) -> Option<T> {
         match self {
             FingerTree::Empty => Option::None,
-            FingerTree::Single(value) => Option::Some { element_value(value) },
+            FingerTree::Single(value) => Option::Some(element_value(value)),
             FingerTree::Deep(_, prefix, _, _) =>
-                Option::Some { element_value(digit_first(prefix)) }
+                Option::Some(element_value(digit_first(prefix)))
         }
     }
 
@@ -2025,30 +2025,30 @@ impl<T> FingerTree<T> {
     pub fn back(self : Self) -> Option<T> {
         match self {
             FingerTree::Empty => Option::None,
-            FingerTree::Single(value) => Option::Some { element_value(value) },
+            FingerTree::Single(value) => Option::Some(element_value(value)),
             FingerTree::Deep(_, _, _, suffix) =>
-                Option::Some { element_value(digit_last(suffix)) }
+                Option::Some(element_value(digit_last(suffix)))
         }
     }
 
     /// Adds `value` at the front. Amortized O(1).
     pub fn cons(self : Self, value : T) -> Self {
-        cons_element(Element::Value { value }, self)
+        cons_element(Element::Value(value), self)
     }
 
     /// Adds `value` at the back. Amortized O(1).
     pub fn snoc(self : Self, value : T) -> Self {
-        snoc_element(self, Element::Value { value })
+        snoc_element(self, Element::Value(value))
     }
 
     /// Removes and returns the first value when nonempty. Amortized O(1).
     pub fn view_left(self : Self) -> ViewLeft<T> {
         match view_left_tree(self) {
             ElementViewLeft::Empty => ViewLeft::Empty,
-            ElementViewLeft::Cons(element, rest) => ViewLeft::Cons {
+            ElementViewLeft::Cons(element, rest) => ViewLeft::Cons(
                 element_value(element),
                 rest
-            }
+            )
         }
     }
 
@@ -2056,10 +2056,10 @@ impl<T> FingerTree<T> {
     pub fn view_right(self : Self) -> ViewRight<T> {
         match view_right_tree(self) {
             ElementViewRight::Empty => ViewRight::Empty,
-            ElementViewRight::Snoc(rest, element) => ViewRight::Snoc {
+            ElementViewRight::Snoc(rest, element) => ViewRight::Snoc(
                 rest,
                 element_value(element)
-            }
+            )
         }
     }
 
@@ -2071,7 +2071,7 @@ impl<T> FingerTree<T> {
     /// Returns the value at `index`, or `None` when out of bounds. O(log n).
     pub fn get(self : Self, index : u64) -> Option<T> {
         if index < self.len() {
-            Option::Some { lookup_tree(index, self) }
+            Option::Some(lookup_tree(index, self))
         } else {
             Option::None
         }
@@ -2135,13 +2135,13 @@ impl<T> FingerTree<T> {
     /// Removes and returns the value at `index`. O(log n).
     pub fn remove_at(self : Self, index : u64) -> RemoveResult<T> {
         if index >= self.len() {
-            RemoveResult::OutOfBounds { self }
+            RemoveResult::OutOfBounds(self)
         } else {
             let parts = self.split_at(index);
             let left = parts.left;
             match parts.right.view_left() {
                 ViewLeft::Cons(value, rest) =>
-                    RemoveResult::Removed { value, left.concat(rest) },
+                    RemoveResult::Removed(value, left.concat(rest)),
                 ViewLeft::Empty => core::intrinsic::panic::panic()
             }
         }

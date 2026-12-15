@@ -8,8 +8,7 @@
 // RUN: %rrc %t.mir --emit mir --no-source-locations -o %t.round.mir
 // RUN: diff %t.mir %t.round.mir
 // RUN: %FileCheck %s --check-prefix=MIR < %t.mir
-import core::intrinsic::tensor::Future as Pending;
-import core::intrinsic::tensor::Future::done as complete;
+import core::intrinsic::tensor::Future::{self as Pending, done as complete};
 #[kernel]
 fn generic<T>(x: Pending<Tensor<T>>) -> Tensor<T> { x.done() }
 #[kernel]

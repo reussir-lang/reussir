@@ -35,10 +35,10 @@ enum Tree {
 
 fn insert(t: Tree, v: i64) -> Tree {
     match t {
-        Tree::Leaf => Tree::Node{Tree::Leaf{}, v, Tree::Leaf{}},
+        Tree::Leaf => Tree::Node(Tree::Leaf, v, Tree::Leaf),
         Tree::Node(l, x, r) =>
-            if v < x { Tree::Node{insert(l, v), x, r} }
-            else { Tree::Node{l, x, insert(r, v)} }
+            if v < x { Tree::Node(insert(l, v), x, r) }
+            else { Tree::Node(l, x, insert(r, v)) }
     }
 }
 
@@ -51,7 +51,7 @@ fn total(t: Tree) -> i64 {
 
 pub fn test_sum(n: i64) -> i64 {
     let f = |acc: i64, v: i64| acc + v;
-    let t = insert(insert(insert(Tree::Leaf{}, 3), 1), 2);
+    let t = insert(insert(insert(Tree::Leaf, 3), 1), 2);
     f(total(t), n)
 }
 extern "C" trampoline "test_sum_ffi" = test_sum;

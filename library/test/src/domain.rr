@@ -25,28 +25,15 @@
 import core::intrinsic::array;
 import std::collections::cow::vec::Vec;
 import std::collections::pure::list::List;
-import std::format::Display;
-import std::format::Format;
-import std::format::brackets;
-import std::format::comma_list;
-import std::format::parens;
+import std::format::{Display, Format, brackets, comma_list, parens};
 import std::option::Option;
-import std::random::RandomState;
-import std::random::Rng;
+import std::random::{RandomState, Rng};
 import std::string::String;
 import std::text::Text;
-import test::spec::ByteCursor;
-import test::spec::Charset;
-import test::spec::FloatWidth;
-import test::spec::IntWidth;
-import test::spec::ValueSpec;
-import test::spec::f32_from_bits;
-import test::spec::f64_from_bits;
-import test::spec::format_f32;
-import test::spec::format_f64;
-import test::spec::project_f64;
-import test::spec::project_i64;
-import test::spec::project_u64;
+import test::spec::{
+    ByteCursor, Charset, FloatWidth, IntWidth, ValueSpec, f32_from_bits, f64_from_bits, format_f32,
+    format_f64, project_f64, project_i64, project_u64,
+};
 
 /// A typed input domain backed by a [`ValueSpec`].
 pub struct Domain<T> {
@@ -104,21 +91,21 @@ impl<T> Domain<T> {
     pub fn in_range(self: Self, min: i64, max: i64) -> Self {
         let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
         let next_spec = match self.spec {
-            Int(w, _, _) => ValueSpec::Int {
+            Int(w, _, _) => ValueSpec::Int(
                 w,
                 clamp_i64(lo, w.signed_min(), w.signed_max()),
                 clamp_i64(hi, w.signed_min(), w.signed_max())
-            },
+            ),
             UInt(w, _, _) => {
                 let u_lo = if lo < 0 { 0 } else { lo as u64 };
                 let u_hi = if hi < 0 { 0 } else { hi as u64 };
-                ValueSpec::UInt {
+                ValueSpec::UInt(
                     w,
                     clamp_u64(u_lo, 0, w.unsigned_max()),
                     clamp_u64(u_hi, 0, w.unsigned_max())
-                }
+                )
             },
-            Float(w, _, _, nan, inf) => ValueSpec::Float { w, lo as f64, hi as f64, nan, inf },
+            Float(w, _, _, nan, inf) => ValueSpec::Float(w, lo as f64, hi as f64, nan, inf),
             other => other
         };
         self.with_spec(next_spec)
@@ -128,11 +115,11 @@ impl<T> Domain<T> {
     pub fn in_range_u64(self: Self, min: u64, max: u64) -> Self {
         let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
         let next_spec = match self.spec {
-            UInt(w, _, _) => ValueSpec::UInt {
+            UInt(w, _, _) => ValueSpec::UInt(
                 w,
                 clamp_u64(lo, 0, w.unsigned_max()),
                 clamp_u64(hi, 0, w.unsigned_max())
-            },
+            ),
             other => other
         };
         self.with_spec(next_spec)
@@ -142,7 +129,7 @@ impl<T> Domain<T> {
     pub fn in_range_f64(self: Self, min: f64, max: f64) -> Self {
         let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
         let next_spec = match self.spec {
-            Float(w, _, _, nan, inf) => ValueSpec::Float { w, lo, hi, nan, inf },
+            Float(w, _, _, nan, inf) => ValueSpec::Float(w, lo, hi, nan, inf),
             other => other
         };
         self.with_spec(next_spec)
@@ -154,7 +141,7 @@ impl<T> Domain<T> {
             Int(w, _, cur_max) => {
                 let lo = clamp_i64(min, w.signed_min(), w.signed_max());
                 let hi = if cur_max < lo { lo } else { cur_max };
-                ValueSpec::Int { w, lo, hi }
+                ValueSpec::Int(w, lo, hi)
             },
             other => other
         };
@@ -167,7 +154,7 @@ impl<T> Domain<T> {
             Int(w, cur_min, _) => {
                 let hi = clamp_i64(max, w.signed_min(), w.signed_max());
                 let lo = if cur_min > hi { hi } else { cur_min };
-                ValueSpec::Int { w, lo, hi }
+                ValueSpec::Int(w, lo, hi)
             },
             other => other
         };
@@ -179,16 +166,16 @@ impl<T> Domain<T> {
         let next_spec = match self.spec {
             Int(w, _, cur_max) => {
                 let hi = if cur_max < 1 { w.signed_max() } else { cur_max };
-                ValueSpec::Int { w, 1, hi }
+                ValueSpec::Int(w, 1, hi)
             },
             UInt(w, _, cur_max) => {
                 let hi = if cur_max < 1 { w.unsigned_max() } else { cur_max };
-                ValueSpec::UInt { w, 1, hi }
+                ValueSpec::UInt(w, 1, hi)
             },
             Float(w, _, cur_max, _, _) => {
                 let hi = if cur_max <= 0.0 { 1000000.0 } else { cur_max };
                 let lo = if hi < 0.000001 { hi } else { 0.000001 };
-                ValueSpec::Float { w, lo, hi, false, false }
+                ValueSpec::Float(w, lo, hi, false, false)
             },
             other => other
         };
@@ -200,12 +187,12 @@ impl<T> Domain<T> {
         let next_spec = match self.spec {
             Int(w, _, cur_max) => {
                 let hi = if cur_max < 0 { w.signed_max() } else { cur_max };
-                ValueSpec::Int { w, 0, hi }
+                ValueSpec::Int(w, 0, hi)
             },
-            UInt(w, _, cur_max) => ValueSpec::UInt { w, 0, cur_max },
+            UInt(w, _, cur_max) => ValueSpec::UInt(w, 0, cur_max),
             Float(w, _, cur_max, _, _) => {
                 let hi = if cur_max < 0.0 { 1000000.0 } else { cur_max };
-                ValueSpec::Float { w, 0.0, hi, false, false }
+                ValueSpec::Float(w, 0.0, hi, false, false)
             },
             other => other
         };
@@ -217,12 +204,12 @@ impl<T> Domain<T> {
         let next_spec = match self.spec {
             Int(w, cur_min, _) => {
                 let lo = if cur_min >= 0 { w.signed_min() } else { cur_min };
-                ValueSpec::Int { w, lo, -1 }
+                ValueSpec::Int(w, lo, -1)
             },
             Float(w, cur_min, _, _, _) => {
                 let lo = if cur_min >= 0.0 { -1000000.0 } else { cur_min };
                 let hi = if lo > -0.000001 { lo } else { -0.000001 };
-                ValueSpec::Float { w, lo, hi, false, false }
+                ValueSpec::Float(w, lo, hi, false, false)
             },
             other => other
         };
@@ -234,12 +221,12 @@ impl<T> Domain<T> {
         let next_spec = match self.spec {
             Int(w, cur_min, _) => {
                 let lo = if cur_min > 0 { w.signed_min() } else { cur_min };
-                ValueSpec::Int { w, lo, 0 }
+                ValueSpec::Int(w, lo, 0)
             },
-            UInt(w, _, _) => ValueSpec::UInt { w, 0, 0 },
+            UInt(w, _, _) => ValueSpec::UInt(w, 0, 0),
             Float(w, cur_min, _, _, _) => {
                 let lo = if cur_min > 0.0 { -1000000.0 } else { cur_min };
-                ValueSpec::Float { w, lo, 0.0, false, false }
+                ValueSpec::Float(w, lo, 0.0, false, false)
             },
             other => other
         };
@@ -249,7 +236,7 @@ impl<T> Domain<T> {
     /// Excludes `NaN` and `±Inf` from a floating-point domain.
     pub fn finite(self: Self) -> Self {
         let next_spec = match self.spec {
-            Float(w, lo, hi, _, _) => ValueSpec::Float { w, lo, hi, false, false },
+            Float(w, lo, hi, _, _) => ValueSpec::Float(w, lo, hi, false, false),
             other => other
         };
         self.with_spec(next_spec)
@@ -258,7 +245,7 @@ impl<T> Domain<T> {
     /// Permits `NaN` in a floating-point domain.
     pub fn allow_nan(self: Self) -> Self {
         let next_spec = match self.spec {
-            Float(w, lo, hi, _, inf) => ValueSpec::Float { w, lo, hi, true, inf },
+            Float(w, lo, hi, _, inf) => ValueSpec::Float(w, lo, hi, true, inf),
             other => other
         };
         self.with_spec(next_spec)
@@ -267,7 +254,7 @@ impl<T> Domain<T> {
     /// Permits `±Inf` in a floating-point domain.
     pub fn allow_inf(self: Self) -> Self {
         let next_spec = match self.spec {
-            Float(w, lo, hi, nan, _) => ValueSpec::Float { w, lo, hi, nan, true },
+            Float(w, lo, hi, nan, _) => ValueSpec::Float(w, lo, hi, nan, true),
             other => other
         };
         self.with_spec(next_spec)
@@ -276,7 +263,7 @@ impl<T> Domain<T> {
     /// Permits both `NaN` and `±Inf` in a floating-point domain.
     pub fn any_float(self: Self) -> Self {
         let next_spec = match self.spec {
-            Float(w, lo, hi, _, _) => ValueSpec::Float { w, lo, hi, true, true },
+            Float(w, lo, hi, _, _) => ValueSpec::Float(w, lo, hi, true, true),
             other => other
         };
         self.with_spec(next_spec)
@@ -285,7 +272,7 @@ impl<T> Domain<T> {
     /// Restricts a floating-point domain to the finite interval `[0.0, 1.0]`.
     pub fn unit_interval(self: Self) -> Self {
         let next_spec = match self.spec {
-            Float(w, _, _, _, _) => ValueSpec::Float { w, 0.0, 1.0, false, false },
+            Float(w, _, _, _, _) => ValueSpec::Float(w, 0.0, 1.0, false, false),
             other => other
         };
         self.with_spec(next_spec)
@@ -294,8 +281,8 @@ impl<T> Domain<T> {
     /// Sets the character class of a character or string domain.
     pub fn with_charset(self: Self, charset: Charset) -> Self {
         let next_spec = match self.spec {
-            Char(_) => ValueSpec::Char { charset },
-            ValueSpec::String(_, lo, hi) => ValueSpec::String { charset, lo, hi },
+            Char(_) => ValueSpec::Char(charset),
+            ValueSpec::String(_, lo, hi) => ValueSpec::String(charset, lo, hi),
             other => other
         };
         self.with_spec(next_spec)
@@ -345,8 +332,8 @@ impl<T> Domain<T> {
     pub fn with_len_range(self: Self, min_len: u64, max_len: u64) -> Self {
         let (lo, hi) = if min_len <= max_len { (min_len, max_len) } else { (max_len, min_len) };
         let next_spec = match self.spec {
-            ValueSpec::String(cs, _, _) => ValueSpec::String { cs, lo, hi },
-            Array(elem, _, _) => ValueSpec::Array { elem, lo, hi },
+            ValueSpec::String(cs, _, _) => ValueSpec::String(cs, lo, hi),
+            Array(elem, _, _) => ValueSpec::Array(elem, lo, hi),
             other => other
         };
         self.with_spec(next_spec)
@@ -358,12 +345,12 @@ impl<T> Domain<T> {
             ValueSpec::String(cs, lo, hi) => {
                 let next_lo = if lo < 1 { 1 } else { lo };
                 let next_hi = if hi < next_lo { next_lo } else { hi };
-                ValueSpec::String { cs, next_lo, next_hi }
+                ValueSpec::String(cs, next_lo, next_hi)
             },
             Array(elem, lo, hi) => {
                 let next_lo = if lo < 1 { 1 } else { lo };
                 let next_hi = if hi < next_lo { next_lo } else { hi };
-                ValueSpec::Array { elem, next_lo, next_hi }
+                ValueSpec::Array(elem, next_lo, next_hi)
             },
             other => other
         };
@@ -375,11 +362,11 @@ impl<T> Domain<T> {
         let next_spec = match self.spec {
             ValueSpec::String(cs, lo, _) => {
                 let next_lo = if lo > max_len { max_len } else { lo };
-                ValueSpec::String { cs, next_lo, max_len }
+                ValueSpec::String(cs, next_lo, max_len)
             },
             Array(elem, lo, _) => {
                 let next_lo = if lo > max_len { max_len } else { lo };
-                ValueSpec::Array { elem, next_lo, max_len }
+                ValueSpec::Array(elem, next_lo, max_len)
             },
             other => other
         };
@@ -456,7 +443,7 @@ pub fn bool_domain() -> Domain<bool> {
 pub fn i8_domain() -> Domain<i8> {
     let w = IntWidth::I8;
     Domain {
-        spec: ValueSpec::Int { w, w.signed_min(), w.signed_max() },
+        spec: ValueSpec::Int(w, w.signed_min(), w.signed_max()),
         decode: |spec: ValueSpec, cursor: ByteCursor| {
             decode_signed(spec, cursor).map(|v_and_c: (i64, ByteCursor)| {
                 let (v, c1) = v_and_c;
@@ -471,7 +458,7 @@ pub fn i8_domain() -> Domain<i8> {
 pub fn i16_domain() -> Domain<i16> {
     let w = IntWidth::I16;
     Domain {
-        spec: ValueSpec::Int { w, w.signed_min(), w.signed_max() },
+        spec: ValueSpec::Int(w, w.signed_min(), w.signed_max()),
         decode: |spec: ValueSpec, cursor: ByteCursor| {
             decode_signed(spec, cursor).map(|v_and_c: (i64, ByteCursor)| {
                 let (v, c1) = v_and_c;
@@ -486,7 +473,7 @@ pub fn i16_domain() -> Domain<i16> {
 pub fn i32_domain() -> Domain<i32> {
     let w = IntWidth::I32;
     Domain {
-        spec: ValueSpec::Int { w, w.signed_min(), w.signed_max() },
+        spec: ValueSpec::Int(w, w.signed_min(), w.signed_max()),
         decode: |spec: ValueSpec, cursor: ByteCursor| {
             decode_signed(spec, cursor).map(|v_and_c: (i64, ByteCursor)| {
                 let (v, c1) = v_and_c;
@@ -501,7 +488,7 @@ pub fn i32_domain() -> Domain<i32> {
 pub fn i64_domain() -> Domain<i64> {
     let w = IntWidth::I64;
     Domain {
-        spec: ValueSpec::Int { w, w.signed_min(), w.signed_max() },
+        spec: ValueSpec::Int(w, w.signed_min(), w.signed_max()),
         decode: decode_signed,
         format: |v: i64| v.fmt()
     }
@@ -516,7 +503,7 @@ pub fn in_range(min: i64, max: i64) -> Domain<i64> {
 pub fn u8_domain() -> Domain<u8> {
     let w = IntWidth::I8;
     Domain {
-        spec: ValueSpec::UInt { w, 0, w.unsigned_max() },
+        spec: ValueSpec::UInt(w, 0, w.unsigned_max()),
         decode: |spec: ValueSpec, cursor: ByteCursor| {
             decode_unsigned(spec, cursor).map(|v_and_c: (u64, ByteCursor)| {
                 let (v, c1) = v_and_c;
@@ -531,7 +518,7 @@ pub fn u8_domain() -> Domain<u8> {
 pub fn u16_domain() -> Domain<u16> {
     let w = IntWidth::I16;
     Domain {
-        spec: ValueSpec::UInt { w, 0, w.unsigned_max() },
+        spec: ValueSpec::UInt(w, 0, w.unsigned_max()),
         decode: |spec: ValueSpec, cursor: ByteCursor| {
             decode_unsigned(spec, cursor).map(|v_and_c: (u64, ByteCursor)| {
                 let (v, c1) = v_and_c;
@@ -546,7 +533,7 @@ pub fn u16_domain() -> Domain<u16> {
 pub fn u32_domain() -> Domain<u32> {
     let w = IntWidth::I32;
     Domain {
-        spec: ValueSpec::UInt { w, 0, w.unsigned_max() },
+        spec: ValueSpec::UInt(w, 0, w.unsigned_max()),
         decode: |spec: ValueSpec, cursor: ByteCursor| {
             decode_unsigned(spec, cursor).map(|v_and_c: (u64, ByteCursor)| {
                 let (v, c1) = v_and_c;
@@ -561,7 +548,7 @@ pub fn u32_domain() -> Domain<u32> {
 pub fn u64_domain() -> Domain<u64> {
     let w = IntWidth::I64;
     Domain {
-        spec: ValueSpec::UInt { w, 0, w.unsigned_max() },
+        spec: ValueSpec::UInt(w, 0, w.unsigned_max()),
         decode: decode_unsigned,
         format: |v: u64| v.fmt()
     }
@@ -575,7 +562,7 @@ pub fn in_range_u64(min: u64, max: u64) -> Domain<u64> {
 /// 32-bit floating-point domain (finite values in `[-1e6, 1e6]` by default).
 pub fn f32_domain() -> Domain<f32> {
     Domain {
-        spec: ValueSpec::Float { FloatWidth::F32, -1000000.0, 1000000.0, false, false },
+        spec: ValueSpec::Float(FloatWidth::F32, -1000000.0, 1000000.0, false, false),
         decode: |spec: ValueSpec, cursor: ByteCursor| {
             let (min, max, nan, inf) = float_bounds(spec);
             cursor.read_u32_le().map(|bits_and_c: (u32, ByteCursor)| {
@@ -593,7 +580,7 @@ pub fn f32_domain() -> Domain<f32> {
 /// 64-bit floating-point domain (finite values in `[-1e6, 1e6]` by default).
 pub fn f64_domain() -> Domain<f64> {
     Domain {
-        spec: ValueSpec::Float { FloatWidth::F64, -1000000.0, 1000000.0, false, false },
+        spec: ValueSpec::Float(FloatWidth::F64, -1000000.0, 1000000.0, false, false),
         decode: |spec: ValueSpec, cursor: ByteCursor| {
             let (min, max, nan, inf) = float_bounds(spec);
             cursor.read_u64_le().map(|bits_and_c: (u64, ByteCursor)| {
@@ -616,7 +603,7 @@ pub fn in_range_f64(min: f64, max: f64) -> Domain<f64> {
 /// `.alphanumeric()`, etc. to change character class).
 pub fn char_domain() -> Domain<char> {
     Domain {
-        spec: ValueSpec::Char { Charset::AsciiPrintable },
+        spec: ValueSpec::Char(Charset::AsciiPrintable),
         decode: |spec: ValueSpec, cursor: ByteCursor| {
             let cs = match spec {
                 Char(c) => c,
@@ -634,29 +621,29 @@ pub fn char_domain() -> Domain<char> {
                 (ch, c1)
             })
         },
-        format: |ch: char| Format::Text { Text::from_str("'") }
+        format: |ch: char| Format::Text(Text::from_str("'"))
             .append(ch.fmt())
-            .append(Format::Text { Text::from_str("'") })
+            .append(Format::Text(Text::from_str("'")))
     }
 }
 
 /// Growable `String` domain (printable ASCII of length `0..=32` by default).
 pub fn string() -> Domain<String> {
     Domain {
-        spec: ValueSpec::String { Charset::AsciiPrintable, 0, 32 },
+        spec: ValueSpec::String(Charset::AsciiPrintable, 0, 32),
         decode: decode_string_spec,
-        format: |s: String| quote_text(Text::Owned { s })
+        format: |s: String| quote_text(Text::Owned(s))
     }
 }
 
 /// `Text` domain (printable ASCII of length `0..=32` by default).
 pub fn text() -> Domain<Text> {
     Domain {
-        spec: ValueSpec::String { Charset::AsciiPrintable, 0, 32 },
+        spec: ValueSpec::String(Charset::AsciiPrintable, 0, 32),
         decode: |spec: ValueSpec, cursor: ByteCursor| {
             decode_string_spec(spec, cursor).map(|s_and_c: (String, ByteCursor)| {
                 let (s, c1) = s_and_c;
-                (Text::Owned { s }, c1)
+                (Text::Owned(s), c1)
             })
         },
         format: |t: Text| quote_text(t)
@@ -698,7 +685,7 @@ pub fn vec_of<T>(elem: Domain<T>) -> Domain<Vec<T>> {
     let elem_decode = elem.decode;
     let elem_fmt = elem.format;
     Domain {
-        spec: ValueSpec::Array { elem.spec(), 0, 16 },
+        spec: ValueSpec::Array(elem.spec(), 0, 16),
         decode: |spec: ValueSpec, cursor: ByteCursor| {
             let (elem_spec, min_len, max_len) = array_bounds(spec, elem.spec());
             cursor.read_u64_le().and_then(|raw_and_c: (u64, ByteCursor)| {
@@ -716,7 +703,7 @@ pub fn list_of<T>(elem: Domain<T>) -> Domain<List<T>> {
     let elem_decode = elem.decode;
     let elem_fmt = elem.format;
     Domain {
-        spec: ValueSpec::Array { elem.spec(), 0, 16 },
+        spec: ValueSpec::Array(elem.spec(), 0, 16),
         decode: |spec: ValueSpec, cursor: ByteCursor| {
             let (elem_spec, min_len, max_len) = array_bounds(spec, elem.spec());
             cursor.read_u64_le().and_then(|raw_and_c: (u64, ByteCursor)| {
@@ -735,7 +722,7 @@ pub fn array_of<T>(elem: Domain<T>, default: T) -> Domain<[T; ?]> {
     let elem_decode = elem.decode;
     let elem_fmt = elem.format;
     Domain {
-        spec: ValueSpec::Array { elem.spec(), 0, 16 },
+        spec: ValueSpec::Array(elem.spec(), 0, 16),
         decode: |spec: ValueSpec, cursor: ByteCursor| {
             let (elem_spec, min_len, max_len) = array_bounds(spec, elem.spec());
             cursor.read_u64_le().and_then(|raw_and_c: (u64, ByteCursor)| {
@@ -786,9 +773,9 @@ pub fn bool_array() -> Domain<[bool; ?]> {
 
 /// Product of two domains.
 pub fn tuple2<A, B>(a: Domain<A>, b: Domain<B>) -> Domain<(A, B)> {
-    let spec = ValueSpec::Tuple {
-        List::Cons { a.spec(), List::Cons { b.spec(), List::Nil } }
-    };
+    let spec = ValueSpec::Tuple(
+        List::Cons(a.spec(), List::Cons(b.spec(), List::Nil))
+    );
     Domain {
         spec: spec,
         decode: |unused_spec: ValueSpec, cursor: ByteCursor| {
@@ -802,19 +789,19 @@ pub fn tuple2<A, B>(a: Domain<A>, b: Domain<B>) -> Domain<(A, B)> {
         },
         format: |pair: (A, B)| {
             let (va, vb) = pair;
-            parens(comma_list(List::Cons { a.format(va), List::Cons { b.format(vb), List::Nil } }))
+            parens(comma_list(List::Cons(a.format(va), List::Cons(b.format(vb), List::Nil))))
         }
     }
 }
 
 /// Product of three domains.
 pub fn tuple3<A, B, C>(a: Domain<A>, b: Domain<B>, c: Domain<C>) -> Domain<(A, B, C)> {
-    let spec = ValueSpec::Tuple {
-        List::Cons {
+    let spec = ValueSpec::Tuple(
+        List::Cons(
             a.spec(),
-            List::Cons { b.spec(), List::Cons { c.spec(), List::Nil } }
-        }
-    };
+            List::Cons(b.spec(), List::Cons(c.spec(), List::Nil))
+        )
+    );
     Domain {
         spec: spec,
         decode: |unused_spec: ValueSpec, cursor: ByteCursor| {
@@ -831,10 +818,10 @@ pub fn tuple3<A, B, C>(a: Domain<A>, b: Domain<B>, c: Domain<C>) -> Domain<(A, B
         },
         format: |triple: (A, B, C)| {
             let (va, vb, vc) = triple;
-            parens(comma_list(List::Cons {
+            parens(comma_list(List::Cons(
                 a.format(va),
-                List::Cons { b.format(vb), List::Cons { c.format(vc), List::Nil } }
-            }))
+                List::Cons(b.format(vb), List::Cons(c.format(vc), List::Nil))
+            )))
         }
     }
 }
@@ -846,15 +833,15 @@ pub fn tuple4<A, B, C, D>(
     c: Domain<C>,
     d: Domain<D>
 ) -> Domain<(A, B, C, D)> {
-    let spec = ValueSpec::Tuple {
-        List::Cons {
+    let spec = ValueSpec::Tuple(
+        List::Cons(
             a.spec(),
-            List::Cons {
+            List::Cons(
                 b.spec(),
-                List::Cons { c.spec(), List::Cons { d.spec(), List::Nil } }
-            }
-        }
-    };
+                List::Cons(c.spec(), List::Cons(d.spec(), List::Nil))
+            )
+        )
+    );
     Domain {
         spec: spec,
         decode: |unused_spec: ValueSpec, cursor: ByteCursor| {
@@ -874,13 +861,13 @@ pub fn tuple4<A, B, C, D>(
         },
         format: |quad: (A, B, C, D)| {
             let (va, vb, vc, vd) = quad;
-            parens(comma_list(List::Cons {
+            parens(comma_list(List::Cons(
                 a.format(va),
-                List::Cons {
+                List::Cons(
                     b.format(vb),
-                    List::Cons { c.format(vc), List::Cons { d.format(vd), List::Nil } }
-                }
-            }))
+                    List::Cons(c.format(vc), List::Cons(d.format(vd), List::Nil))
+                )
+            )))
         }
     }
 }
@@ -1035,7 +1022,7 @@ fn decode_vec_elems<T>(
     acc: Vec<T>
 ) -> Option<(Vec<T>, ByteCursor)> {
     if remaining == 0 {
-        Option::Some { (acc, cursor) }
+        Option::Some((acc, cursor))
     } else {
         elem_decode(elem_spec, cursor).and_then(|val_and_c: (T, ByteCursor)| {
             let (val, next_c) = val_and_c;
@@ -1052,7 +1039,7 @@ fn decode_list_elems<T>(
     acc: List<T>
 ) -> Option<(List<T>, ByteCursor)> {
     if remaining == 0 {
-        Option::Some { (acc.reverse(), cursor) }
+        Option::Some((acc.reverse(), cursor))
     } else {
         elem_decode(elem_spec, cursor).and_then(|val_and_c: (T, ByteCursor)| {
             let (val, next_c) = val_and_c;
@@ -1061,7 +1048,7 @@ fn decode_list_elems<T>(
                 elem_decode,
                 next_c,
                 remaining - 1,
-                List::Cons { val, acc }
+                List::Cons(val, acc)
             )
         })
     }
@@ -1076,7 +1063,7 @@ fn decode_array_elems<T>(
     acc: [T; ?]
 ) -> Option<([T; ?], ByteCursor)> {
     if index >= total {
-        Option::Some { (acc, cursor) }
+        Option::Some((acc, cursor))
     } else {
         elem_decode(elem_spec, cursor).and_then(|val_and_c: (T, ByteCursor)| {
             let (val, next_c) = val_and_c;
@@ -1091,7 +1078,7 @@ fn format_vec<T>(v: Vec<T>, elem_fmt: T -> Format) -> Format {
     let (_, docs) = while [i = n, acc = List::Nil] (i > 0) {
         let idx = i - 1;
         let item = v.get(idx).unwrap_or_panic();
-        (idx, List::Cons { elem_fmt(item), acc })
+        (idx, List::Cons(elem_fmt(item), acc))
     };
     brackets(comma_list(docs))
 }
@@ -1101,12 +1088,12 @@ fn format_array<T>(arr: [T; ?], elem_fmt: T -> Format) -> Format {
     let (_, docs) = while [i = n, acc = List::Nil] (i > 0) {
         let idx = i - 1;
         let item = array::get(arr, idx as i64);
-        (idx, List::Cons { elem_fmt(item), acc })
+        (idx, List::Cons(elem_fmt(item), acc))
     };
     brackets(comma_list(docs))
 }
 
 fn quote_text(t: Text) -> Format {
-    let quote = Format::Text { Text::from_str("\"") };
+    let quote = Format::Text(Text::from_str("\""));
     quote.append(t.fmt()).append(quote)
 }

@@ -32,9 +32,9 @@ enum Vr<T> {
 }
 
 fn mk_fx() -> Fx<i32> {
-    Fx::A{}
+    Fx::A
 }
 
 fn mk_vr() -> Vr<i32> {
-    Vr::A{}
+    Vr::A
 }

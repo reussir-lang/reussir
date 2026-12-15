@@ -24,13 +24,13 @@ pub fn new<T>() -> Vec<T> [{ RVec::new() }];
 #[ffi(import)]
 pub fn len<T>(v: Vec<T>) -> u64 [{ v.len() as u64 }];
 
-pub struct Holder(Vec<u64>, u64)
+pub struct Holder(Vec<u64>, u64);
 
 pub enum Opt { Some(Vec<u64>), None }
 
 pub fn main() -> u64 {
-    let h = Holder { new<u64>(), 7 };
-    let o = Opt::Some { new<u64>() };
+    let h = Holder(new<u64>(), 7);
+    let o = Opt::Some(new<u64>());
     let n = match o { Opt::Some(v) => len(v), Opt::None => 0 };
     len(h.0) + h.1 + n
 }

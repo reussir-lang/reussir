@@ -15,11 +15,11 @@ enum Option<T> {
 // decrements the index and deallocates the skipped cons cell.
 fn nth(list : List<i32>, n : i32) -> Option<i32> {
     match list {
-        List::Nil => Option::None {},
+        List::Nil => Option::None,
         List::Cons(x, xs) =>
             if n == 0 {
                 // Found it: dec xs, return Some(x)
-                Option::Some{x}
+                Option::Some(x)
             } else {
                 nth(xs, n - 1)
             }

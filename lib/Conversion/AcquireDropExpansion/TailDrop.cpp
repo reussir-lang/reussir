@@ -176,26 +176,14 @@ class TailDropEmitter {
   }
   void emitHeapRelease(mlir::Value rc) {
     auto type = llvm::cast<RcType>(rc.getType());
-    bool atomic = type.getAtomicKind() == AtomicKind::atomic;
-    mlir::Value count =
-        atomic ? ReussirRcFetchSubOp::create(builder, loc, rc).getRefCount()
-               : ReussirRcFetchOp::create(builder, loc, rc).getRefCount();
-    mlir::Value one = mlir::arith::ConstantIndexOp::create(builder, loc, 1);
-    mlir::Value unique = mlir::arith::CmpIOp::create(
-        builder, loc, mlir::arith::CmpIPredicate::eq, count, one);
-    auto branch = mlir::scf::IfOp::create(builder, loc, unique, !atomic);
-    mlir::OpBuilder::InsertionGuard guard(builder);
-    if (!atomic) {
-      builder.setInsertionPointToStart(branch.elseBlock());
-      mlir::Value decremented =
-          mlir::arith::SubIOp::create(builder, loc, count, one);
-      ReussirRcSetOp::create(builder, loc, rc, decremented);
-    }
-    builder.setInsertionPointToStart(branch.thenBlock());
-    auto refType = RefType::get(builder.getContext(), type.getElementType(),
-                                Capability::unspecified, type.getAtomicKind());
-    mlir::Value ref = ReussirRcBorrowOp::create(builder, loc, refType, rc);
-    emitPayload(ref, rc);
+    emitRcReleaseBranch(
+        builder, loc, rc, [&](mlir::OpBuilder &b, mlir::Location l) {
+          auto refType =
+              RefType::get(b.getContext(), type.getElementType(),
+                           Capability::unspecified, type.getAtomicKind());
+          mlir::Value ref = ReussirRcBorrowOp::create(b, l, refType, rc);
+          emitPayload(ref, rc);
+        });
   }
   void emitHelper(RcType type) {
     auto callee = helpers.lookup(type);

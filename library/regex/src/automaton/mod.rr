@@ -51,12 +51,7 @@ import core::intrinsic::array;
 import core::ptr::Generic;
 import std::collections::pure::list::List;
 import regex::alphabet::byte_classes::ByteClasses;
-import regex::automaton::arrange;
-import regex::automaton::classify;
-import regex::automaton::columns;
-import regex::automaton::explore;
-import regex::automaton::lookahead;
-import regex::automaton::pack;
+import regex::automaton::{arrange, classify, columns, explore, lookahead, pack};
 import regex::node::refine;
 import regex::tree::ByteRegex;
 import std::result::Result;
@@ -197,9 +192,9 @@ impl Automaton {
                 let next = array::tabulate<[u32; ?]>(cells.len(), |at: i64| cells.get_or(at as u64, 0));
                 let arranged = arrange::arrange(found, next, classify::kinds(found, next));
                 let shared = columns::share(arranged.next, arranged.states, arranged.classes);
-                Result::Ok { pack::pack(arranged, shared, lookahead::runs(arranged, sets), sets) }
+                Result::Ok(pack::pack(arranged, shared, lookahead::runs(arranged, sets), sets))
             },
-            Err(error) => Result::Err { error }
+            Err(error) => Result::Err(error)
         }
     }
 }

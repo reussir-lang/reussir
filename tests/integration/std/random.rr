@@ -18,24 +18,12 @@
 // CHECK-NEXT: random/error equality against model (fuzz):
 // CHECK-NEXT: random/generators against pure state (fuzz):
 
-import std::format::Display;
-import std::format::Options;
-import std::hash::FastHasher;
-import std::hash::Hasher;
-import std::hash::StrongHasher;
-import std::random::MWC192X;
-import std::random::RandomError;
-import std::random::RandomState;
-import std::random::Rng;
-import std::random::Xoshiro256pp;
+import std::format::{Display, Options};
+import std::hash::{FastHasher, Hasher, StrongHasher};
+import std::random::{MWC192X, RandomError, RandomState, Rng, Xoshiro256pp};
 import std::result::Result;
-import test::domain::i32_domain;
-import test::domain::tuple4;
-import test::domain::u64_domain;
-import test::domain::u8_domain;
-import test::expect::Outcome;
-import test::expect::expect;
-import test::expect::should_be;
+import test::domain::{i32_domain, tuple4, u64_domain, u8_domain};
+import test::expect::{Outcome, expect, should_be};
 import test::fuzz::fuzz_init;
 import test::tree::TestTree;
 
@@ -46,7 +34,7 @@ fn renders(error : RandomError, expected : str) -> bool {
 fn error_of(tag : u8, code : i32) -> RandomError {
     match tag {
         0 => RandomError::Unsupported,
-        1 => RandomError::OsError { code },
+        1 => RandomError::OsError(code),
         _ => RandomError::Other
     }
 }
@@ -59,8 +47,8 @@ fn test_error() -> Outcome {
         .and_then(|| expect(error_of(2, 5) != error_of(0, 5) && error_of(2, 5) != error_of(1, 5), "Other"))
         .and_then(|| expect(renders(RandomError::Unsupported, "Unsupported"), "fmt of Unsupported"))
         .and_then(|| expect(renders(RandomError::Other, "Other"), "fmt of Other"))
-        .and_then(|| expect(renders(RandomError::OsError { 5 }, "OsError(5)"), "fmt of OsError"))
-        .and_then(|| expect(renders(RandomError::OsError { 0 - 22 }, "OsError(-22)"), "fmt of a negative code"))
+        .and_then(|| expect(renders(RandomError::OsError(5), "OsError(5)"), "fmt of OsError"))
+        .and_then(|| expect(renders(RandomError::OsError(0 - 22), "OsError(-22)"), "fmt of a negative code"))
 }
 
 fn test_entropy64() -> Outcome {

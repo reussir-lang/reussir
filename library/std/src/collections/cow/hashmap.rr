@@ -20,8 +20,7 @@
 //! shared records qualify; `[value]` records, `str`, arrays, and closures
 //! do not yet.
 
-import std::hash::Hash;
-import std::hash::Hasher;
+import std::hash::{Hash, Hasher};
 import std::option::Option;
 
 extern "rust" [{
@@ -132,7 +131,7 @@ impl<K : Hash + Eq, V> HashMap<K, V> {
     pub fn get(self : Self, key : K) -> Option<V> {
         let hash = hash_key(key, self.seed);
         if raw_contains(self.raw, hash, key) {
-            Option::Some { raw_get(self.raw, hash, key) }
+            Option::Some(raw_get(self.raw, hash, key))
         } else {
             Option::None
         }

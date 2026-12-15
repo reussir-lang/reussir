@@ -1,0 +1,15 @@
+// REQUIRES: tsan, openmp
+// TSan leg for `Arc` closures and `Arc` arrays: the threads of
+// `arc_boxes_parallel.rr` clone and release one shared closure box, and copy
+// and release one shared array box. A count that is not atomic in the
+// closure vtable functions or in the array copy is a data race.
+
+// RUN: %rrc %S/../frontend/arc_boxes_parallel.rr -o %t.none.ll -t llvm-ir --relocation-mode pic -Onone --sanitizer thread --nullary-variant-encoding arch-independent
+// RUN: %cc %tsan_flags -c -x ir %t.none.ll -o %t.none.o
+// RUN: %cc %tsan_flags %openmp_flags %t.none.o %S/../frontend/arc_boxes_parallel.c %reussir_rt_tsan -o %t.none.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: TSAN_OPTIONS=abort_on_error=1:halt_on_error=1:ignore_noninstrumented_modules=1:suppressions=%S/Inputs/tsan-libomp.supp %t.none.exe
+
+// RUN: %rrc %S/../frontend/arc_boxes_parallel.rr -o %t.aggr.ll -t llvm-ir --relocation-mode pic -Oaggressive --sanitizer thread --nullary-variant-encoding arch-independent
+// RUN: %cc %tsan_flags -c -x ir %t.aggr.ll -o %t.aggr.o
+// RUN: %cc %tsan_flags %openmp_flags %t.aggr.o %S/../frontend/arc_boxes_parallel.c %reussir_rt_tsan -o %t.aggr.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: TSAN_OPTIONS=abort_on_error=1:halt_on_error=1:ignore_noninstrumented_modules=1:suppressions=%S/Inputs/tsan-libomp.supp %t.aggr.exe

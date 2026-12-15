@@ -1,0 +1,45 @@
+// REQUIRES: rrepl
+// RUN: %rrepl -i %s -lerror -Onone 2>&1 | %FileCheck %s
+// RUN: %rrepl -i %s -lerror -Oaggressive 2>&1 | %FileCheck %s
+
+struct Marker;
+struct Empty();
+struct Point { x: i64, y: i64 }
+struct Triple<T>(T, bool, T);
+enum Item<T> { Missing, Blank(), Pair(T, T), Entry { key: i64, value: T } }
+
+(Marker, Empty(), Item::<i64>::Missing, Item::<i64>::Blank())
+// CHECK: (Marker, Empty(), Item<i64>::Missing, Item<i64>::Blank()) : (Marker, Empty, Item<i64>, Item<i64>)
+
+let p = Point { x: 4, y: 7 }
+let entry = Item::Entry { value: p, key: 3 }
+// CHECK: entry = Item<Point>::Entry { key: 3, value: Point { x: 4, y: 7 } } : Item<Point>
+
+match entry { Item::Entry { value: Point { y, .. }, key } if key > 0 => key + y, _ => 0 }
+// CHECK: 10 : i64
+
+let Triple(Point { y: first, .. }, .., Point { x: last, .. }) = Triple(p, true, Point { y: 1, x: 9 })
+// CHECK: (first, last) = (7, 9) : (i64, i64)
+
+first + last
+// CHECK: 16 : i64
+
+let (.., tail) = (false, 5, Triple { 2: last, 1: true, 0: first })
+match tail { Triple { 1: true, 2: n, .. } => n, _ => 0 }
+// CHECK: 9 : i64
+
+match Item::Pair(5, 6) { Item::Pair(.., n) => n, _ => 0 }
+// CHECK: 6 : i64
+
+// Reordered fields evaluate in source order, once each.
+let c = core::intrinsic::cell::alloc(0)
+fn tick(c: Cell<i64>) -> i64 { let n = core::intrinsic::cell::get(c); core::intrinsic::cell::set(c, n + 1); n }
+
+let Point { x, y } = Point { y: tick(c), x: tick(c) }
+// CHECK: (x, y) = (1, 0) : (i64, i64)
+
+Item::Entry { value: tick(c), key: tick(c) }
+// CHECK: Item<i64>::Entry { key: 3, value: 2 } : Item<i64>
+
+core::intrinsic::cell::get(c)
+// CHECK: 4 : i64

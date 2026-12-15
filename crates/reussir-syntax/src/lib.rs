@@ -16,6 +16,7 @@
 
 pub mod ast;
 pub mod diagnostics;
+pub mod import;
 pub mod kind;
 pub mod lexer;
 pub mod literal;
@@ -528,9 +529,86 @@ mod tests {
     }
 
     #[test]
+    fn constructor_forms_and_rest_positions_survive_parsing() {
+        let json = json_of(
+            r#"
+            struct Flag;
+            struct Pair<T>(T, T);
+            enum Item<T> { Unit, Empty(), Record { pair: Pair<T>, id: i32 } }
+            fn make(id: i32) -> Item<i32> {
+                Item::<i32>::Record { pair: Pair { 1: 2, 0: 1 }, id, }
+            }
+            fn read(item: Item<i32>) -> i32 {
+                match item {
+                    Item::Record { pair: Pair(x, ..), .. } => x,
+                    Item::Empty() => 1,
+                    Item::Unit => 0,
+                }
+            }
+        "#,
+        );
+        assert_eq!(
+            unwrap_span(&json[0])["contents"]["recordFields"]["tag"],
+            "Unit"
+        );
+        assert_eq!(
+            unwrap_span(&json[1])["contents"]["recordFields"]["tag"],
+            "Unnamed"
+        );
+        let variants = &unwrap_span(&json[2])["contents"]["recordFields"]["contents"];
+        for (i, tag) in ["Unit", "Unnamed", "Named"].iter().enumerate() {
+            assert_eq!(variants[i]["spanValue"][1]["tag"], *tag);
+        }
+        let text = json.to_string();
+        for fragment in [
+            r#""pathBasename":"Record""#,
+            r#""pathSegments":["Item"]"#,
+            r#""patCtorRestIndex":1"#,
+            r#""patCtorHasArgs":false"#,
+            r#""patCtorHasArgs":true"#,
+            r#""ctorHasBraces":true"#,
+        ] {
+            assert!(text.contains(fragment), "{text}");
+        }
+        json_of(
+            "fn f(x: (i32, i32, i32)) { let (.., n) = x; let Pair { 1: y, .. } = Pair(1, n); }",
+        );
+    }
+
+    #[test]
+    fn patterns_take_type_arguments_on_constructor_paths() {
+        let json = json_of(
+            "fn f(x: Opt<i32>) -> i32 { match x { Opt::<i32>::Some(n) => n, none::<_> => 0 } }",
+        );
+        let text = json.to_string();
+        assert!(text.contains(r#""patCtorTyArgs":["#), "{text}");
+        assert!(
+            text.contains(r#""patCtorPath":{"pathBasename":"none""#),
+            "{text}"
+        );
+        assert!(!parse("fn f(x: Opt<i32>) { match x { Opt::Some::(n) => n } }").ok());
+    }
+
+    #[test]
+    fn rejects_misplaced_rest_and_positional_braces() {
+        for source in [
+            "fn f() { Pair { 1, 2 } }",
+            "fn f(x: i32) { Pair { x + 1, x } }",
+            "fn f(x: i32) { Pair { 01: x, 0: x } }",
+            "fn f(x: Pair) { let Pair(.., a, ..) = x; }",
+            "fn f(x: Pair) { let Pair { .., x } = x; }",
+            "fn f(x: Pair) { match x { Pair { 0, .. } => 1 } }",
+            "fn f(x: (i32, i32)) { let (.., ..) = x; }",
+            "enum E { V { pub x: i32 } }",
+        ] {
+            assert!(!parse(source).ok(), "parsed {source}");
+        }
+    }
+
+    #[test]
     fn parses_generics_and_match() {
         json_of(
-            "enum List<T> { Nil, Cons(T, List<T>) }\nfn append(a : List<i32>, b : List<i32>) -> List<i32> {\n    match a {\n        List::Nil => b,\n        List::Cons(x, xs) => List::Cons{x, append(xs, b)}\n    }\n}",
+            "enum List<T> { Nil, Cons(T, List<T>) }\nfn append(a : List<i32>, b : List<i32>) -> List<i32> {\n    match a {\n        List::Nil => b,\n        List::Cons(x, xs) => List::Cons(x, append(xs, b))\n    }\n}",
         );
     }
 
@@ -588,7 +666,7 @@ mod tests {
     #[test]
     fn parses_regional_and_assign() {
         json_of(
-            "struct [regional] L<T> { v: T, next: [field] L<T> }\nregional fn push<T>(c : [flex] L<T>, e : T) { c->next := Nullable::NonNull{c} }",
+            "struct [regional] L<T> { v: T, next: [field] L<T> }\nregional fn push<T>(c : [flex] L<T>, e : T) { c->next := Nullable::NonNull(c) }",
         );
     }
 
@@ -601,9 +679,9 @@ mod tests {
 
     #[test]
     fn parses_import_items() {
-        // Both spellings encode as one `ImportStmt` of `[name, path]`: the
-        // bare form binds the last segment, `as` binds the given name — for
-        // modules and individual functions alike.
+        // Both spellings encode as one `ImportStmt` with one `[name, path]`
+        // binding: the bare form binds the last segment, `as` binds the given
+        // name — for modules and individual functions alike.
         let json = json_of(
             "import core::intrinsic::math;\nimport core::intrinsic::array as arr;\nimport core::intrinsic::math::sqrt as rt;",
         );
@@ -615,17 +693,47 @@ mod tests {
         for (item, (name, segments, basename)) in json.as_array().unwrap().iter().zip(cases) {
             let item = unwrap_span(item);
             assert_eq!(item["tag"], "ImportStmt");
-            assert_eq!(item["contents"][0], name);
-            assert_eq!(
-                item["contents"][1]["pathSegments"],
-                serde_json::json!(segments)
-            );
-            assert_eq!(item["contents"][1]["pathBasename"], basename);
+            let [binding] = item["contents"].as_array().unwrap().as_slice() else {
+                panic!("expected one binding");
+            };
+            assert_eq!(binding[0], name);
+            assert_eq!(binding[1]["pathSegments"], serde_json::json!(segments));
+            assert_eq!(binding[1]["pathBasename"], basename);
         }
         // `import` remains a contextual word in identifier positions.
         json_of("fn import(import: i32) -> i32 { import }");
         // The trailing semicolon is mandatory.
         assert!(!super::parse("import core::intrinsic::math").ok());
+    }
+
+    #[test]
+    fn parses_import_groups() {
+        // A group gives one binding for each leaf; `self` names the path
+        // before the group.
+        let json = json_of("import a::{b, c::{d as e, self,}, self as f};\nimport a::{};");
+        let bindings: Vec<(String, String)> = unwrap_span(&json[0])["contents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|binding| {
+                let mut path: Vec<&str> = binding[1]["pathSegments"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|segment| segment.as_str().unwrap())
+                    .collect();
+                path.push(binding[1]["pathBasename"].as_str().unwrap());
+                (binding[0].as_str().unwrap().to_owned(), path.join("::"))
+            })
+            .collect();
+        let expected = [("b", "a::b"), ("e", "a::c::d"), ("c", "a::c"), ("f", "a")]
+            .map(|(name, path)| (name.to_owned(), path.to_owned()));
+        assert_eq!(bindings, expected);
+        assert_eq!(unwrap_span(&json[1])["contents"], serde_json::json!([]));
+        // A group needs a path before it, and takes no rename.
+        assert!(!super::parse("import {a, b};").ok());
+        assert!(!super::parse("import a::{b} as c;").ok());
+        assert!(!super::parse("import a::{b c};").ok());
     }
 
     #[test]
@@ -698,7 +806,7 @@ mod tests {
         assert_eq!(y[2], true);
         assert_eq!(y[3], "Private");
 
-        let json = json_of("struct P(pub i64, bool)");
+        let json = json_of("struct P(pub i64, bool);");
         let unnamed = &unwrap_span(&json[0])["contents"]["recordFields"];
         assert_eq!(unnamed["tag"], "Unnamed");
         assert_eq!(unnamed["contents"][0]["spanValue"][2], "Public");
@@ -718,7 +826,7 @@ mod tests {
         assert_eq!(second[0], "pub");
         assert_eq!(second[3], "Public");
 
-        let json = json_of("struct T(pub, pub i64)");
+        let json = json_of("struct T(pub, pub i64);");
         let unnamed = &unwrap_span(&json[0])["contents"]["recordFields"]["contents"];
         let first = &unnamed[0]["spanValue"];
         let second = &unnamed[1]["spanValue"];
@@ -1192,12 +1300,10 @@ mod tests {
     /// cstree's builder cache took a new node of up to three children to be
     /// an earlier one when kind, text length and a 32-bit hash of the
     /// children agreed, and each token text's interner key enters that hash.
-    /// Here the variable `vvvvvv` gets key 149353 and the literal `424242`
-    /// key 187378 (the comments only use up keys), and the `CtorArg` nodes
-    /// of `T::One{vvvvvv}` and `T::One{424242}` hash alike: the literal was
-    /// parsed as the variable, which is in scope in `second`, so `second`
-    /// returned its argument with no diagnostic. Assert the cache-key collision
-    /// too, so a hashing or interning change cannot silently weaken coverage.
+    /// The comments set the interner keys of `vvvvvv` and `424242` to 54004
+    /// and 144213. The two argument lists then have the same cache key.
+    /// A false cache hit makes `second` return its parameter instead of 424242.
+    /// Check the collision so a hash change cannot weaken the test.
     #[test]
     fn small_nodes_with_equal_hashes_stay_distinct() {
         let mut lines = vec![
@@ -1212,12 +1318,12 @@ mod tests {
             "}".to_owned(),
             String::new(),
         ];
-        lines.extend((0..149_330).map(|i| format!("// a{i}")));
-        lines.push("fn first(vvvvvv: u64) -> u64 { get(T::One{vvvvvv}) }".to_owned());
+        lines.extend((0..53_980).map(|i| format!("// a{i}")));
+        lines.push("fn first(vvvvvv: u64) -> u64 { get(T::One(vvvvvv)) }".to_owned());
         lines.push(String::new());
-        lines.extend((0..38_022).map(|i| format!("// b{i}")));
+        lines.extend((0..90_206).map(|i| format!("// b{i}")));
         lines.push("// second(n) returns 424242; with the bug it returns n.".to_owned());
-        lines.push("fn second(vvvvvv: u64) -> u64 { get(T::One{424242}) }".to_owned());
+        lines.push("fn second(vvvvvv: u64) -> u64 { get(T::One(424242)) }".to_owned());
         let source = lines.join("\n");
         let parse = parse(&source);
         assert!(parse.ok(), "errors: {:#?}", parse.errors);
@@ -1247,10 +1353,14 @@ mod tests {
         let args: Vec<_> = parse
             .root
             .descendants()
-            .filter(|n| n.kind() == SyntaxKind::CtorArg)
+            .filter(|n| {
+                n.kind() == SyntaxKind::ArgList
+                    && n.children()
+                        .any(|c| matches!(c.kind(), SyntaxKind::VarExpr | SyntaxKind::LiteralExpr))
+            })
             .collect();
         assert_eq!(args.len(), 2);
-        assert!(args[0].text() == "vvvvvv" && args[1].text() == "424242");
+        assert!(args[0].text() == "(vvvvvv)" && args[1].text() == "(424242)");
         let headers: Vec<_> = args
             .iter()
             .map(|arg| {
