@@ -2,7 +2,7 @@
 // RUN: %std_rene_build/release/format%exe_ext | %FileCheck %s
 // CHECK: format tests passed
 
-import std::format::{Format, Display, Options, BreakSpec, Chunk, Field, Fields, PrintSuccess};
+import std::format::{Format, Display, Options, OptimalOptions, CostPolicy, BreakSpec, Chunk, Field, Fields, PrintSuccess};
 import std::console::{Ansi, Color};
 import std::collections::pure::list::List;
 import std::string::{String, RawString};
@@ -195,6 +195,7 @@ fn deep() {
     let a = left.render(Options::default()).to_string();
     let b = right.render(Options::default()).to_string();
     check(a.len() == 10000);
+    check(left.render_optimal(Options::default()).to_string() == a);
     check(a == b);
 }
 
@@ -275,9 +276,57 @@ fn ansi() {
     escapes(Ansi::Reset, "\u{1b}[0m");
 }
 
+fn optimal() {
+    let layout = Options { width: 20, indent: 4 };
+    let options = OptimalOptions::from_options(layout);
+    let call = "call(alpha,".fmt().append(Format::Line.append("beta)".fmt()).nest(4))
+        .group().append(".finish()".fmt());
+    expect(call, 20, "call(alpha, beta).finish()");
+    let result = call.render_optimal_with(options);
+    check(result.text.to_plain_string().eq_str("call(alpha,\n    beta).finish()"));
+    check(result.cost.overflow == 0 && result.cost.breaks == 1 && result.cost.raggedness == 81);
+    check(match result.status { Optimal => true, _ => false });
+
+    let body = "a".fmt().append(Format::Hardline).append("b".fmt());
+    let aligned = "λ: ".fmt().append(body.hang(2)).append(Format::Hardline).append("c".fmt());
+    expect(aligned, 1, "λ: a\n     b\nc");
+    check(aligned.render_optimal(layout).to_string().eq_str("λ: a\n     b\nc"));
+    let alternative = "a b".fmt().penalty(2).choice(body);
+    expect(alternative, 1, "a b");
+    check(alternative.render_optimal(layout).to_string().eq_str("a\nb"));
+    let compact = alternative.render_optimal_with(OptimalOptions {
+        layout: layout, computation_width: 30, cost: CostPolicy::Compact
+    });
+    check(compact.text.to_string().eq_str("a b") && compact.cost.penalty == 2);
+    let balanced = "a\nbc".fmt().choice("ab\nc".fmt()).render_optimal_with(OptimalOptions {
+        layout: layout, computation_width: 30, cost: CostPolicy::Balanced
+    });
+    check(balanced.text.to_string().eq_str("ab\nc") && balanced.cost.raggedness == 324);
+    let limited = "123456".fmt().render_optimal_with(OptimalOptions {
+        layout: Options { width: 3, indent: 0 }, computation_width: 4, cost: CostPolicy::Default
+    });
+    check(limited.text.to_string().eq_str("123456") && limited.cost.overflow == 9);
+    check(match limited.status { BestEffort => true, _ => false });
+
+    let narrow = Options { width: 4, indent: 2 };
+    let tuple = Format::Tuple(two("x".fmt(), "y".fmt()));
+    check(tuple.render_optimal(narrow).to_string().eq_str("(\n  x,\n  y,\n)"));
+    let words = "a".fmt().append(Format::Line).append("b".fmt())
+        .append(Format::Line).append("cc".fmt());
+    check(words.fill().render_optimal(narrow).to_string().eq_str("a b\ncc"));
+    check(words.group().render_optimal(narrow).to_string().eq_str("a\nb\ncc"));
+    let styled = "猫".fmt().ansi(Ansi::Bold).append(Format::Line).group();
+    let output = styled.render_optimal_with(OptimalOptions::default());
+    check(output.text.to_string().eq_str("\u{1b}[1m猫\u{1b}[0m"));
+    check(output.cost.breaks == 0 && output.cost.overflow == 0);
+    let empty = Format::Empty.render_optimal(Options { width: 0, indent: 0 });
+    check(empty.to_plain_string().eq_str(""));
+}
+
 #[main]
 pub fn main() {
     basic();
+    optimal();
     groups();
     records();
     strings_and_traits();

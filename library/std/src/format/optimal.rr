@@ -1,0 +1,308 @@
+//! Each scope shares results for equal inputs. On exit, combine the
+//! results with the prefixes that led to each input.
+
+import std::collections::pure::list::List;
+import std::format::{Format, tokenize, BreakSpec, BreakWidths, CostPolicy, LayoutCost,
+    LayoutResult, LayoutStatus, OptimalOptions, Token, add_indent, break_indent,
+    capped_add, max_column, only_spaces, print_tokens};
+
+fn limit() -> u64 { 18446744073709551615 }
+fn plus(a: u64, b: u64) -> u64 { capped_add(a, b, limit()) }
+fn square(n: u64) -> u64 {
+    if n > 4294967295 { limit() } else { n * n }
+}
+
+impl LayoutCost {
+    fn zero() -> Self {
+        LayoutCost { overflow: 0, penalty: 0, breaks: 0, raggedness: 0 }
+    }
+
+    fn add(self: Self, other: Self) -> Self {
+        LayoutCost {
+            overflow: plus(self.overflow, other.overflow),
+            penalty: plus(self.penalty, other.penalty),
+            breaks: plus(self.breaks, other.breaks),
+            raggedness: plus(self.raggedness, other.raggedness)
+        }
+    }
+
+    fn finish_line(self: Self, length: u64, width: u64, last: bool) -> Self {
+        let overflow = if length > width { square(length - width) } else { 0 };
+        let slack = if !last && length < width { square(width - length) } else { 0 };
+        LayoutCost {
+            overflow: plus(self.overflow, overflow),
+            penalty: self.penalty,
+            breaks: if last { self.breaks } else { plus(self.breaks, 1) },
+            raggedness: plus(self.raggedness, slack)
+        }
+    }
+
+    fn better(self: Self, other: Self, policy: CostPolicy) -> bool {
+        match policy {
+            _ if self.overflow != other.overflow => self.overflow < other.overflow,
+            Compact if self.breaks != other.breaks => self.breaks < other.breaks,
+            _ if self.penalty != other.penalty => self.penalty < other.penalty,
+            _ if self.breaks != other.breaks => self.breaks < other.breaks,
+            Balanced => self.raggedness < other.raggedness,
+            _ => false
+        }
+    }
+}
+
+// Layout spaces count towards alignment. A line that ends here drops them.
+struct [value] Position { column: u64, visible: u64 }
+
+impl Position {
+    fn advance(self: Self, width: u64, spaces: bool) -> Self {
+        let column = capped_add(self.column, width, max_column());
+        Position { column: column, visible: if spaces || width == 0 { self.visible } else { column } }
+    }
+}
+
+struct [value] Input {
+    position: Position,
+    indent: u64,
+    flat: bool,
+    fill: bool
+}
+
+impl Input {
+    fn same(self: Self, other: Self) -> bool {
+        self.flat == other.flat && self.fill == other.fill && self.indent == other.indent
+            && self.position.column == other.position.column
+            && self.position.visible == other.position.visible
+    }
+}
+
+// Share prefixes and nested results. Only the winning plan produces output chunks.
+enum Plan { Empty, Emit(Token), Then(Plan, Plan) }
+
+impl Plan {
+    fn then(self: Self, next: Self) -> Self {
+        match self {
+            Empty => next,
+            _ => match next { Empty => self, _ => Plan::Then(self, next) }
+        }
+    }
+
+    fn tokens(self: Self) -> List<Token> {
+        let (_, result) = while [todo = List::Cons(self, List::Nil), out = List::Nil] (!todo.is_nil()) {
+            match todo {
+                Nil => (todo, out),
+                Cons(plan, tail) => match plan {
+                    Empty => (tail, out),
+                    Emit(token) => (tail, List::Cons(token, out)),
+                    Then(left, right) => (List::Cons(right, List::Cons(left, tail)), out)
+                }
+            }
+        };
+        result
+    }
+}
+
+struct Path {
+    input: Input,
+    end: Position,
+    cost: LayoutCost,
+    plan: Plan,
+    outside: bool
+}
+
+impl Path {
+    fn start(input: Input) -> Self {
+        Path { input: input, end: input.position, cost: LayoutCost::zero(),
+               plan: Plan::Empty, outside: false }
+    }
+
+    fn emit(self: Self, token: Token, end: Position, cost: LayoutCost, bound: u64) -> Self {
+        Path { input: self.input, end: end, cost: cost, plan: self.plan.then(Plan::Emit(token)),
+               outside: self.outside || end.visible > bound }
+    }
+
+    fn line(self: Self, token: Token, before: u64, after: u64, offset: i64,
+            options: OptimalOptions) -> Self {
+        let length = self.end.advance(before, false).visible;
+        let indent = break_indent(self.input.indent, offset);
+        let start = Position { column: indent, visible: 0 };
+        let end = start.advance(after, false);
+        let cost = self.cost.finish_line(length, options.layout.width, false);
+        Path { input: self.input, end: end, cost: cost, plan: self.plan.then(Plan::Emit(token)),
+               outside: self.outside || length > options.computation_width
+                   || end.visible > options.computation_width }
+    }
+
+    fn flat_break(self: Self, spec: BreakSpec, widths: BreakWidths, bound: u64) -> Self {
+        self.emit(Token::Resolved(spec, widths, true),
+            self.end.advance(widths.flat, only_spaces(spec.flat)), self.cost, bound)
+    }
+
+    fn total(self: Self, width: u64) -> LayoutCost {
+        self.cost.finish_line(self.end.visible, width, true)
+    }
+
+    // A shorter line can have more slack. Balanced can merge only equal positions.
+    fn dominates(self: Self, other: Self, options: OptimalOptions) -> bool {
+        if !self.input.same(other.input) || self.outside != other.outside { false }
+        else { if self.outside {
+            !other.total(options.layout.width).better(self.total(options.layout.width), options.cost)
+        } else {
+            let shorter = match options.cost {
+                Balanced => self.end.column == other.end.column && self.end.visible == other.end.visible,
+                _ => self.end.column <= other.end.column && self.end.visible <= other.end.visible
+            };
+            shorter && !other.cost.better(self.cost, options.cost)
+        } }
+    }
+}
+
+fn insert(paths: List<Path>, next: Path, options: OptimalOptions) -> List<Path> {
+    if paths.any(|p: Path| p.dominates(next, options)) { paths } else {
+        List::Cons(next, paths.filter(|p: Path| !next.dominates(p, options)))
+    }
+}
+
+fn step(paths: List<Path>, token: Token, options: OptimalOptions) -> List<Path> {
+    let bound = options.computation_width;
+    paths.fold_left(List::Nil, |out: List<Path>, p: Path| match token {
+        Break(spec, widths, _) => {
+            let flat = if p.input.flat || p.input.fill {
+                insert(out, p.flat_break(spec, widths, bound), options)
+            } else { out };
+            if p.input.flat { flat } else {
+                insert(flat, p.line(Token::Resolved(spec, widths, false),
+                    widths.before, widths.after, spec.offset, options), options)
+            }
+        },
+        Hardline => if p.input.flat { out } else {
+            insert(out, p.line(token, 0, 0, 0, options), options)
+        },
+        Penalty(n) => {
+            let cost = p.cost.add(LayoutCost { overflow: 0, penalty: n, breaks: 0, raggedness: 0 });
+            insert(out, Path { input: p.input, end: p.end, cost: cost,
+                plan: p.plan, outside: p.outside }, options)
+        },
+        _ => {
+            let width = match token {
+                Token::Text(_, _, _, n) => n,
+                Character(_) => 1,
+                _ => 0
+            };
+            insert(out, p.emit(token, p.end.advance(width, false), p.cost, bound), options)
+        }
+    })
+}
+
+// A flat parent forces all nested groups flat. A broken consistent
+// group forces only its own optional breaks.
+fn inputs(p: Path, token: Token) -> List<Input> {
+    let parent = p.input;
+    match token {
+        Begin(mode, _) => {
+            let flat = Input { position: p.end, indent: parent.indent, flat: true, fill: false };
+            let fill = match mode { Fill => true, Consistent => false };
+            let open = Input { position: p.end, indent: parent.indent, flat: false, fill: fill };
+            if parent.flat { List::Cons(flat, List::Nil) } else {
+                if fill { List::Cons(open, List::Nil) }
+                else { List::Cons(flat, List::Cons(open, List::Nil)) }
+            }
+        },
+        _ => {
+            let indent = match token {
+                Nest(n) => add_indent(parent.indent, n),
+                _ => p.end.column
+            };
+            List::Cons(Input { position: p.end, indent: indent,
+                flat: parent.flat, fill: parent.fill }, List::Nil)
+        }
+    }
+}
+
+fn enter(paths: List<Path>, token: Token) -> List<Path> {
+    paths.fold_left(List::Nil, |starts: List<Path>, p: Path|
+        inputs(p, token).fold_left(starts, |out: List<Path>, input: Input|
+            if out.any(|q: Path| q.input.same(input)) { out }
+            else { List::Cons(Path::start(input), out) }
+        )
+    )
+}
+
+fn leave(parents: List<Path>, children: List<Path>, token: Token,
+         options: OptimalOptions) -> List<Path> {
+    parents.fold_left(List::Nil, |out: List<Path>, p: Path| {
+        let starts = inputs(p, token);
+        children.fold_left(out, |acc: List<Path>, child: Path|
+            if starts.any(|start: Input| start.same(child.input)) {
+                let plan = match token {
+                    Begin(_, _) => child.plan,
+                    _ => Plan::Emit(token).then(child.plan).then(Plan::Emit(Token::Unnest))
+                };
+                insert(acc, Path {
+                    input: p.input, end: child.end, cost: p.cost.add(child.cost),
+                    plan: p.plan.then(plan), outside: p.outside || child.outside
+                }, options)
+            } else { acc }
+        )
+    })
+}
+
+enum Frame {
+    Scope(Token, List<Path>),
+    Left(List<Path>),
+    Right(List<Path>)
+}
+
+fn search(tokens: List<Token>, options: OptimalOptions) -> List<Path> {
+    let input = Input { position: Position { column: 0, visible: 0 },
+        indent: 0, flat: false, fill: true };
+    let (_, result, _) = while [rest = tokens, paths = List::Cons(Path::start(input), List::Nil),
+        stack = List::Nil] (!rest.is_nil()) {
+        match rest {
+            Nil => (rest, paths, stack),
+            Cons(token, tail) => match token {
+                Choice => (tail, paths, List::Cons(Frame::Left(paths), stack)),
+                Alternative => match stack {
+                    Cons(Left(original), frames) =>
+                        (tail, original, List::Cons(Frame::Right(paths), frames)),
+                    _ => core::intrinsic::panic::panic()
+                },
+                EndChoice => match stack {
+                    Cons(Right(left), frames) => (tail, paths.fold_left(left,
+                        |out: List<Path>, p: Path| insert(out, p, options)), frames),
+                    _ => core::intrinsic::panic::panic()
+                },
+                Begin(_, _) => (tail, enter(paths, token), List::Cons(Frame::Scope(token, paths), stack)),
+                Nest(_) => (tail, enter(paths, token), List::Cons(Frame::Scope(token, paths), stack)),
+                Align => (tail, enter(paths, token), List::Cons(Frame::Scope(token, paths), stack)),
+                End => match stack {
+                    Cons(Scope(start, parents), frames) =>
+                        (tail, leave(parents, paths, start, options), frames),
+                    _ => core::intrinsic::panic::panic()
+                },
+                Unnest => match stack {
+                    Cons(Scope(start, parents), frames) =>
+                        (tail, leave(parents, paths, start, options), frames),
+                    _ => core::intrinsic::panic::panic()
+                },
+                _ => (tail, step(paths, token, options), stack)
+            }
+        }
+    };
+    result
+}
+
+// Each discarded over-limit path has a line at least one column past
+// the bound. Its overflow gives a lower bound on the final cost.
+pub fn resolve(document: Format, options: OptimalOptions) -> LayoutResult {
+    let tokens = tokenize(document, options.layout.indent, true).reverse();
+    let paths = search(tokens, options);
+    let width = options.layout.width;
+    let best = paths.tail().fold_left(paths.head().unwrap_or_panic(), |a: Path, b: Path|
+        if b.total(width).better(a.total(width), options.cost) { b } else { a });
+    let cost = best.total(width);
+    let bound = options.computation_width;
+    let proven = !paths.any(|p: Path| p.outside)
+        || (bound >= width && cost.overflow < square(bound + 1 - width));
+    let status = if proven && cost.overflow < limit() && cost.penalty < limit()
+        && cost.raggedness < limit() { LayoutStatus::Optimal } else { LayoutStatus::BestEffort };
+    LayoutResult { text: print_tokens(best.plan.tokens(), width), cost: cost, status: status }
+}
