@@ -2,7 +2,7 @@
 // RUN: %std_rene_build/release/format%exe_ext | %FileCheck %s
 // CHECK: format tests passed
 
-import std::format::{Format, Display, Options, BreakSpec, Chunk, Field, Fields, PrintSuccess};
+import std::format::{Format, Display, Options, OptimalOptions, CostPolicy, BreakSpec, Chunk, Field, Fields, PrintSuccess};
 import std::console::{Ansi, Color};
 import std::collections::pure::list::List;
 import std::string::{String, RawString};
@@ -129,9 +129,9 @@ fn strings_and_traits() {
     expect(true.fmt(), 80, "true");
     expect(false.fmt(), 80, "false");
     expect('λ'.fmt(), 80, "λ");
-    expect((18446744073709551615 as u64).fmt(), 80, "18446744073709551615");
-    expect(((0 as i64) - 9223372036854775807 - 1).fmt(), 80, "-9223372036854775808");
-    expect(((0 as i8) - 127 - 1).fmt(), 80, "-128");
+    expect((0xffff_ffff_ffff_ffff as u64).fmt(), 80, "18446744073709551615");
+    expect(((-0x8000_0000_0000_0000) as i64).fmt(), 80, "-9223372036854775808");
+    expect(((-0x80) as i8).fmt(), 80, "-128");
     expect((0 as u32).fmt(), 80, "0");
     expect(Option::Some((12 as i16)).fmt(), 80, "Some(12)");
     let values: List<i32> = List::Cons(1, List::Cons(2, List::Nil));
@@ -172,10 +172,10 @@ fn combinators() {
     expect(generic("x".fmt().group()), 80, "x");
     let none: Option<i32> = Option::None;
     expect(none.fmt(), 80, "None");
-    expect((255 as u8).fmt(), 80, "255");
-    expect((65535 as u16).fmt(), 80, "65535");
-    expect(((0 as i16) - 32767 - 1).fmt(), 80, "-32768");
-    expect(((0 as i32) - 2147483647 - 1).fmt(), 80, "-2147483648");
+    expect((0xff as u8).fmt(), 80, "255");
+    expect((0xffff as u16).fmt(), 80, "65535");
+    expect(((-0x8000) as i16).fmt(), 80, "-32768");
+    expect(((-0x8000_0000) as i32).fmt(), 80, "-2147483648");
     let chunks = "ab".fmt().append(Format::Hardline).render(Options::default()).chunks();
     check(chunks.len() == 2);
     match chunks.head().unwrap_or_panic() {
@@ -184,17 +184,22 @@ fn combinators() {
     };
 }
 
+fn stress_depth() -> u64 { 10_000 }
+
 fn deep() {
-    let (_, doc) = while [i = (0 as i32), doc = "x".fmt()] (i < 10000) {
+    let (_, doc) = while [i = (0 as u64), doc = "x".fmt()] (i < stress_depth()) {
         (i + 1, doc.group().nest(0))
     };
     expect(doc, 1, "x");
-    let (_, left, right) = while [i = (0 as i32), left = Format::Empty, right = Format::Empty] (i < 10000) {
+    check(doc.render_optimal(Options::default()).to_string().eq_str("x"));
+    let (_, left, right) = while [i = (0 as u64), left = Format::Empty, right = Format::Empty]
+        (i < stress_depth()) {
         (i + 1, left.append("x".fmt()), "x".fmt().append(right))
     };
     let a = left.render(Options::default()).to_string();
     let b = right.render(Options::default()).to_string();
-    check(a.len() == 10000);
+    check(a.len() == stress_depth());
+    check(left.render_optimal(Options::default()).to_string() == a);
     check(a == b);
 }
 
@@ -226,12 +231,17 @@ fn ansi() {
         "\u{1b}[31ma\u{1b}[0m\n");
     expect("a".fmt().append(Format::Line.ansi(blue)).append("b".fmt()).ansi(red), 80,
         "\u{1b}[31ma\u{1b}[34m \u{1b}[0m\u{1b}[31mb\u{1b}[0m");
-    let (_, deep) = while [i = (0 as i32), doc = "x".fmt()] (i < 10000) {
+    let (_, deep) = while [i = (0 as u64), doc = "x".fmt()] (i < stress_depth()) {
         (i + 1, doc.ansi(red))
     };
     let rendered = deep.render(Options::default());
-    check(rendered.to_plain_string().eq_str("x"));
-    check(rendered.to_string().len() == 10000 * 5 + 9999 * 9 + 4 + 1);
+    let plain = rendered.to_plain_string();
+    check(plain.eq_str("x"));
+    let set_red = core::intrinsic::str::len(red.escape());
+    let reset = core::intrinsic::str::len(Ansi::Reset.escape());
+    let restores = stress_depth() - 1;
+    check(rendered.to_string().len() == (stress_depth() + restores) * set_red
+        + stress_depth() * reset + plain.len());
     escapes(Ansi::Foreground(Color::Black), "\u{1b}[30m");
     escapes(Ansi::Foreground(Color::Red), "\u{1b}[31m");
     escapes(Ansi::Foreground(Color::Green), "\u{1b}[32m");
@@ -275,9 +285,103 @@ fn ansi() {
     escapes(Ansi::Reset, "\u{1b}[0m");
 }
 
+fn optimal() {
+    let layout = Options { width: 20, indent: 4 };
+    let options = OptimalOptions::from_options(layout);
+    let call = "call(alpha,".fmt().append(Format::Line.append("beta)".fmt()).nest(4))
+        .group().append(".finish()".fmt());
+    expect(call, 20, "call(alpha, beta).finish()");
+    let result = call.render_optimal_with(options);
+    check(result.text.to_plain_string().eq_str("call(alpha,\n    beta).finish()"));
+    check(result.cost.overflow == 0 && result.cost.breaks == 1 && result.cost.raggedness == 81);
+    check(match result.status { Optimal => true, _ => false });
+
+    let body = "a".fmt().append(Format::Hardline).append("b".fmt());
+    let aligned = "λ: ".fmt().append(body.hang(2)).append(Format::Hardline).append("c".fmt());
+    expect(aligned, 1, "λ: a\n     b\nc");
+    check(aligned.render_optimal(layout).to_string().eq_str("λ: a\n     b\nc"));
+    let alternative = "a b".fmt().penalty(2).choice(body);
+    expect(alternative, 1, "a b");
+    check(alternative.render_optimal(layout).to_string().eq_str("a\nb"));
+    let compact = alternative.render_optimal_with(OptimalOptions {
+        layout: layout, computation_width: 30, cost: CostPolicy::Compact
+    });
+    check(compact.text.to_string().eq_str("a b") && compact.cost.penalty == 2);
+    let balanced = "a\nbc".fmt().choice("ab\nc".fmt()).render_optimal_with(OptimalOptions {
+        layout: layout, computation_width: 30, cost: CostPolicy::Balanced
+    });
+    check(balanced.text.to_string().eq_str("ab\nc") && balanced.cost.raggedness == 324);
+    let limited = "123456".fmt().render_optimal_with(OptimalOptions {
+        layout: Options { width: 3, indent: 0 }, computation_width: 4, cost: CostPolicy::Default
+    });
+    check(limited.text.to_string().eq_str("123456") && limited.cost.overflow == 9);
+    check(match limited.status { BestEffort => true, _ => false });
+
+    let narrow = Options { width: 4, indent: 2 };
+    let tuple = Format::Tuple(two("x".fmt(), "y".fmt()));
+    check(tuple.render_optimal(narrow).to_string().eq_str("(\n  x,\n  y,\n)"));
+    let words = "a".fmt().append(Format::Line).append("b".fmt())
+        .append(Format::Line).append("cc".fmt());
+    check(words.fill().render_optimal(narrow).to_string().eq_str("a b\ncc"));
+    check(words.group().render_optimal(narrow).to_string().eq_str("a\nb\ncc"));
+    let styled = "猫".fmt().ansi(Ansi::Bold).append(Format::Line).group();
+    let output = styled.render_optimal_with(OptimalOptions::default());
+    check(output.text.to_string().eq_str("\u{1b}[1m猫\u{1b}[0m"));
+    check(output.cost.breaks == 0 && output.cost.overflow == 0);
+    check(output.text.to_plain_string().eq_str("猫"));
+    let point = generic(Point { x: 10, y: 20 });
+    check(point.render_optimal(layout).to_string().eq_str("Point {\n    x: 10,\n    y: 20,\n}"));
+    let punctuation = Format::Character('λ').append(Format::Break(BreakSpec {
+        flat: " => ", before: " {", after: "> ", offset: -2
+    })).append("right".fmt()).nest(4).group();
+    check(punctuation.render_optimal(Options { width: 9, indent: 4 })
+        .to_string().eq_str("λ {\n  > right"));
+    let empty = Format::Empty.render_optimal(Options { width: 0, indent: 0 });
+    check(empty.to_plain_string().eq_str(""));
+}
+
+fn search_limits() {
+    let options = OptimalOptions {
+        layout: Options { width: 2, indent: 0 }, computation_width: 3, cost: CostPolicy::Default
+    };
+    let fallback = "xxxxx".fmt().choice("xxxx".fmt()).render_optimal_with(options);
+    check(fallback.text.to_string().eq_str("xxxx") && fallback.cost.overflow == 4);
+    check(match fallback.status { BestEffort => true, _ => false });
+    let exact = "xxxx".fmt().choice("ok".fmt()).render_optimal_with(options);
+    check(exact.text.to_string().eq_str("ok"));
+    check(match exact.status { Optimal => true, _ => false });
+    let (_, spaces) = while [i = (0 as u64), doc = Format::Empty] (i < stress_depth()) {
+        (i + 1, doc.append(Format::Line))
+    };
+    let trimmed = spaces.render_optimal_with(OptimalOptions {
+        layout: options.layout, computation_width: 3, cost: CostPolicy::Balanced
+    });
+    check(trimmed.text.to_string().eq_str("") && trimmed.cost.breaks == 0);
+    let max: u64 = 0xffff_ffff_ffff_ffff;
+    let saturated = "x".fmt().penalty(max).penalty(1).render_optimal_with(options);
+    check(saturated.cost.penalty == max);
+    check(match saturated.status { BestEffort => true, _ => false });
+    let largest_root: u64 = 0xffff_ffff;
+    let square = Format::Hardline.render_optimal_with(OptimalOptions {
+        layout: Options { width: largest_root, indent: 0 },
+        computation_width: largest_root, cost: CostPolicy::Balanced
+    });
+    check(square.cost.raggedness == largest_root * largest_root);
+    check(match square.status { Optimal => true, _ => false });
+    let first_overflowing_root = largest_root + 1;
+    let wide = Format::Hardline.render_optimal_with(OptimalOptions {
+        layout: Options { width: first_overflowing_root, indent: 0 },
+        computation_width: first_overflowing_root, cost: CostPolicy::Balanced
+    });
+    check(wide.cost.raggedness == max && wide.cost.breaks == 1);
+    check(match wide.status { BestEffort => true, _ => false });
+}
+
 #[main]
 pub fn main() {
     basic();
+    optimal();
+    search_limits();
     groups();
     records();
     strings_and_traits();

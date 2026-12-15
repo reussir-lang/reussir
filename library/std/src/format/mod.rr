@@ -11,9 +11,9 @@
 //! let result = doc.dump_stdout(Options::default());
 //! ```
 //!
-//! Layout uses an iterative batch scan/print algorithm with linear token
-//! storage. It never backtracks through document alternatives. See Oppen,
-//! "Pretty Printing" (1979), and prettyplease's conditional break tokens.
+//! `render` uses an iterative scan and print algorithm with linear token
+//! storage. `render_optimal` considers alternatives across the whole document.
+//! Both renderers use the same text, indentation and ANSI output rules.
 
 import std::collections::pure::list::List;
 import std::string::{String, RawString};
@@ -21,6 +21,8 @@ import std::option::Option;
 import std::result::Result;
 import std::console::{Ansi, Color, ColorChoice, Stream};
 import std::text::Text;
+
+mod optimal;
 
 /// How optional breaks owned by a group are chosen.
 pub enum [value] BreakMode { Consistent, Fill }
@@ -34,6 +36,48 @@ pub struct [value] Options {
 
 impl Options {
     pub fn default() -> Self { Options { width: 80, indent: 4 } }
+}
+
+/// All policies minimize the sum of squared line overflows first.
+/// Default then minimizes penalties and breaks. Compact prefers fewer breaks
+/// before penalties. Balanced also minimizes squared slack on nonfinal lines
+/// after penalties and breaks.
+pub enum [value] CostPolicy { Default, Compact, Balanced }
+
+pub struct [value] OptimalOptions {
+    pub layout: Options,
+    /// The search can discard alternatives beyond this column.
+    pub computation_width: u64,
+    pub cost: CostPolicy
+}
+
+impl OptimalOptions {
+    pub fn default() -> Self { OptimalOptions::from_options(Options::default()) }
+
+    pub fn from_options(layout: Options) -> Self {
+        OptimalOptions {
+            layout: layout,
+            computation_width: capped_add(layout.width, layout.width / 2, max_column()),
+            cost: CostPolicy::Default
+        }
+    }
+}
+
+/// Cost components saturate at the largest u64.
+pub struct [value] LayoutCost {
+    pub overflow: u64,
+    pub penalty: u64,
+    pub breaks: u64,
+    pub raggedness: u64
+}
+
+/// BestEffort indicates that the search cannot prove optimality.
+pub enum [value] LayoutStatus { Optimal, BestEffort }
+
+pub struct LayoutResult {
+    pub text: RenderedText,
+    pub cost: LayoutCost,
+    pub status: LayoutStatus
 }
 
 /// Conditional text around one optional line break. Fragments are single-line.
@@ -63,6 +107,9 @@ pub enum Format {
     Hardline,
     Append(Format, Format),
     Nest(u64, Format),
+    Choice(Format, Format),
+    Align(Format),
+    Penalty(u64, Format),
     Group(BreakMode, Format),
     Break(BreakSpec),
     Tuple(List<Format>),
@@ -95,6 +142,13 @@ impl Format {
         }
     }
     pub fn nest(self: Self, amount: u64) -> Self { Format::Nest(amount, self) }
+    /// Supply equivalent alternatives. The fast renderer always takes the first.
+    pub fn choice(self: Self, other: Self) -> Self { Format::Choice(self, other) }
+    /// Use the current column as the indentation of the enclosed document.
+    pub fn align(self: Self) -> Self { Format::Align(self) }
+    pub fn hang(self: Self, amount: u64) -> Self { self.nest(amount).align() }
+    /// Charge the cost once if the optimal renderer selects this document.
+    pub fn penalty(self: Self, cost: u64) -> Self { Format::Penalty(cost, self) }
     pub fn group(self: Self) -> Self { Format::Group(BreakMode::Consistent, self) }
     pub fn fill(self: Self) -> Self { Format::Group(BreakMode::Fill, self) }
     pub fn ansi(self: Self, style: Ansi) -> Self { Format::Ansi(style, self) }
@@ -106,10 +160,25 @@ impl Format {
             core::intrinsic::panic::panic()
         } else {
             let cap = options.width + 1;
-            let tokens = measure(tokenize(self, options.indent), cap);
+            let tokens = measure(tokenize(self, options.indent, false), cap);
             print_tokens(tokens, options.width)
         }
     }
+    /// Minimize overflow, penalties and breaks. The search limit is 1.5 times the width.
+    pub fn render_optimal(self: Self, options: Options) -> RenderedText {
+        self.render_optimal_with(OptimalOptions::from_options(options)).text
+    }
+
+    /// Select a cost policy and search limit. Inspect the status for the optimality guarantee.
+    pub fn render_optimal_with(self: Self, options: OptimalOptions) -> LayoutResult {
+        if options.layout.width > max_column() || options.layout.indent > max_column()
+            || options.computation_width > max_column() {
+            core::intrinsic::panic::panic()
+        } else {
+            std::format::optimal::resolve(self, options)
+        }
+    }
+
     /// Writes exactly this format, without adding a final newline, then flushes.
     /// ANSI is enabled when the destination stream is a terminal; the
     /// `_with_color` variants override detection. Stderr variants mirror these.
@@ -243,7 +312,13 @@ enum Token {
     Begin(BreakMode, u64),
     End,
     Nest(u64),
+    Align,
     Unnest,
+    Choice,
+    Alternative,
+    EndChoice,
+    Penalty(u64),
+    Resolved(BreakSpec, BreakWidths, bool),
     PushAnsi(Ansi),
     PopAnsi
 }
@@ -265,7 +340,7 @@ fn text_tokens(text: Text, out: List<Token>) -> List<Token> {
     }
 }
 
-fn tokenize(document: Format, indent: u64) -> List<Token> {
+fn tokenize(document: Format, indent: u64, search: bool) -> List<Token> {
     let (_, result) = while [work = List::Cons(Task::Visit(document), List::Nil),
                             out = List::Nil] (!work.is_nil()) {
         match work {
@@ -283,6 +358,18 @@ fn tokenize(document: Format, indent: u64) -> List<Token> {
                     Break(spec) => (rest, List::Cons(break_token(spec), out)),
                     Append(left, right) => (List::Cons(Task::Visit(left),
                         List::Cons(Task::Visit(right), rest)), out),
+                    Choice(left, right) => if search {
+                        (List::Cons(Task::Visit(left),
+                            List::Cons(Task::Emit(Token::Alternative),
+                            List::Cons(Task::Visit(right),
+                            List::Cons(Task::Emit(Token::EndChoice), rest)))),
+                            List::Cons(Token::Choice, out))
+                    } else { (List::Cons(Task::Visit(left), rest), out) },
+                    Penalty(cost, body) => (List::Cons(Task::Visit(body), rest),
+                        if search { List::Cons(Token::Penalty(cost), out) } else { out }),
+                    Align(body) => (List::Cons(Task::Visit(body),
+                        List::Cons(Task::Emit(Token::Unnest), rest)),
+                        List::Cons(Token::Align, out)),
                     Nest(n, body) => (List::Cons(Task::Visit(body),
                         List::Cons(Task::Emit(Token::Unnest), rest)),
                         List::Cons(Token::Nest(n), out)),
@@ -462,12 +549,27 @@ struct Printer {
 
 // Largest accepted width or indentation (i64::MAX - 1), so `width + 1` and
 // signed break offsets cannot overflow.
-fn max_column() -> u64 { 9223372036854775806 }
+fn max_column() -> u64 { 0x7fff_ffff_ffff_ffff - 1 }
 
 fn add_indent(a: u64, b: u64) -> u64 {
     if a > max_column() || b > max_column() - a {
         core::intrinsic::panic::panic()
     } else { a + b }
+}
+
+fn break_indent(indent: u64, offset: i64) -> u64 {
+    if offset < 0 {
+        let magnitude = (0 as u64) - (offset as u64);
+        if magnitude >= indent { 0 } else { indent - magnitude }
+    } else { add_indent(indent, offset as u64) }
+}
+
+fn only_spaces(text: str) -> bool {
+    let n = core::intrinsic::str::len(text);
+    let (_, spaces) = while [i = (0 as u64), spaces = true] (i < n) {
+        (i + 1, spaces && core::intrinsic::str::byte_at(text, i) == (' ' as u8))
+    };
+    spaces
 }
 
 impl Printer {
@@ -490,20 +592,17 @@ impl Printer {
     fn text_range(self: Self, text: Text, start: u64, end: u64, width: u64) -> Self {
         if start == end { self } else {
             Printer { out: List::Cons(Chunk::Text(text, start, end), self.flush_pending(true)),
-                column: capped_add(self.column, width, self.width + 1),
+                column: capped_add(self.column, width, max_column()),
                 indent: self.indent, pending: List::Nil, width: self.width }
         }
     }
     fn scalar(self: Self, ch: char) -> Self {
         Printer { out: List::Cons(Chunk::Character(ch), self.flush_pending(true)),
-            column: capped_add(self.column, 1, self.width + 1),
+            column: capped_add(self.column, 1, max_column()),
             indent: self.indent, pending: List::Nil, width: self.width }
     }
     fn newline(self: Self, offset: i64) -> Self {
-        let indent = if offset < 0 {
-            let magnitude = ((0 as u64) - (offset as u64));
-            if magnitude >= self.indent { 0 } else { self.indent - magnitude }
-        } else { add_indent(self.indent, offset as u64) };
+        let indent = break_indent(self.indent, offset);
         Printer { out: List::Cons(Chunk::Newline, self.flush_pending(false)),
             column: indent, indent: self.indent,
             pending: if indent == 0 { List::Nil } else { List::Cons(Chunk::Spaces(indent), List::Nil) },
@@ -515,15 +614,19 @@ impl Printer {
     }
     fn flat_break(self: Self, text: str, width: u64) -> Self {
         let n = core::intrinsic::str::len(text);
-        let (_, spaces) = while [i = (0 as u64), spaces = true] (i < n) {
-            (i + 1, spaces && core::intrinsic::str::byte_at(text, i) == 32)
-        };
-        if spaces {
-            Printer { out: self.out, column: capped_add(self.column, n, self.width + 1),
+        if only_spaces(text) {
+            Printer { out: self.out, column: capped_add(self.column, n, max_column()),
                 indent: self.indent,
                 pending: if n == 0 { self.pending } else { List::Cons(Chunk::Spaces(n), self.pending) },
                 width: self.width }
         } else { self.text(Text::Literal(text), width) }
+    }
+    fn emit_break(self: Self, spec: BreakSpec, widths: BreakWidths, flat: bool) -> Self {
+        if flat { self.flat_break(spec.flat, widths.flat) } else {
+            self.text(Text::Literal(spec.before), widths.before)
+                .newline(spec.offset)
+                .text(Text::Literal(spec.after), widths.after)
+        }
     }
     fn fits(self: Self, n: u64) -> bool {
         self.column <= self.width && n <= self.width - self.column
@@ -546,6 +649,7 @@ fn print_tokens(tokens: List<Token>, width: u64) -> RenderedText {
                 PopAnsi => (tail, p.control(Chunk::PopAnsi), groups, indents),
                 Nest(n) => (tail, p.with_indent(add_indent(p.indent, n)), groups,
                             List::Cons(p.indent, indents)),
+                Align => (tail, p.with_indent(p.column), groups, List::Cons(p.indent, indents)),
                 Unnest => match indents {
                     Nil => core::intrinsic::panic::panic(),
                     Cons(n, ns) => (tail, p.with_indent(n), groups, ns)
@@ -561,13 +665,11 @@ fn print_tokens(tokens: List<Token>, width: u64) -> RenderedText {
                         Consistent => false,
                         Fill => p.fits(n)
                     };
-                    let next = if flat { p.flat_break(spec.flat, widths.flat) } else {
-                        p.text(Text::Literal(spec.before), widths.before)
-                            .newline(spec.offset)
-                            .text(Text::Literal(spec.after), widths.after)
-                    };
-                    (tail, next, groups, indents)
-                }
+                    (tail, p.emit_break(spec, widths, flat), groups, indents)
+                },
+                Resolved(spec, widths, flat) =>
+                    (tail, p.emit_break(spec, widths, flat), groups, indents),
+                _ => core::intrinsic::panic::panic()
             }
         }
     };
@@ -576,10 +678,11 @@ fn print_tokens(tokens: List<Token>, width: u64) -> RenderedText {
 
 // Decodes the status from `reussir_rt::print`; keep the codes in sync.
 fn print_result(code: i32) -> Result<PrintSuccess, PrintError> {
+    let flush_flag: i32 = 0x100;
     if code == 0 { Result::Ok(PrintSuccess::Complete) } else {
         Result::Err(PrintError {
-            operation: if code >= 256 { PrintOperation::Flush } else { PrintOperation::Write },
-            kind: match code % 256 {
+            operation: if code >= flush_flag { PrintOperation::Flush } else { PrintOperation::Write },
+            kind: match code % flush_flag {
                 1 => PrintErrorKind::BrokenPipe,
                 2 => PrintErrorKind::PermissionDenied,
                 3 => PrintErrorKind::WriteZero,
