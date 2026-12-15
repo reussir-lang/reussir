@@ -1,3 +1,4 @@
+// UNSUPPORTED: windows
 // RUN: %rene build --manifest-path %S/rene.ncl --build-dir %std_rene_build --profile fuzz --bin format_fuzz %rrc_linker
 // RUN: env REUSSIR_FUZZ_LIST=1 %std_rene_build/fuzz/format_fuzz%exe_ext -runs=0 | %FileCheck %s
 // RUN: %std_rene_build/fuzz/format_fuzz%exe_ext -runs=512 -seed=12345 -artifact_prefix=%t.
@@ -16,7 +17,7 @@ import test::tree::TestTree;
 
 // Each byte adds at most one binary decision. Keep exhaustive enumeration small.
 fn document(ops: List<u8>) -> Format {
-    ops.fold_left(Format::Empty, |doc: Format, op: u8| match op % 20 {
+    ops.fold_left(Format::Empty, |doc: Format, op: u8| match op % 24 {
         0 => doc.append("xx".fmt()),
         1 => doc.append(Format::Line),
         2 => doc.append(Format::Softline),
@@ -40,6 +41,12 @@ fn document(ops: List<u8>) -> Format {
         16 => doc.append("a\nb".fmt()),
         17 => "first".fmt().penalty(1).choice(doc),
         18 => doc.append(" ".fmt()),
+        19 => doc.append(Format::Break(BreakSpec {
+            flat: "  ", before: "!", after: "", offset: -3
+        })),
+        20 => doc.append(Format::Character('\n')),
+        21 => doc.append("cat".fmt().choice("a".fmt().penalty(2))),
+        22 => doc.append(Format::Hardline).append("tail".fmt()),
         _ => doc.append(Format::Line.append("z".fmt()).group())
     })
 }
@@ -96,9 +103,13 @@ fn excess(a: u64, b: u64) -> u64 {
 enum [value] Mode { Flat, Broken, Fill }
 
 fn split(out: Output, spec: BreakSpec, indent: u64, mode: Mode) -> List<Output> {
-    let flat = if spec.flat == " " {
-        Output { text: out.text, column: out.column, spaces: out.spaces + 1, penalty: out.penalty }
-    } else { out.write(Text::Literal(spec.flat), indent) };
+    let text = Text::Literal(spec.flat);
+    let (_, spaces) = while [i = (0 as u64), only = true] (i < text.len()) {
+        (i + 1, only && text.byte_at(i) == 32)
+    };
+    let flat = if spaces {
+        Output { text: out.text, column: out.column, spaces: out.spaces + text.len(), penalty: out.penalty }
+    } else { out.write(text, indent) };
     let level = (indent as i64) + spec.offset;
     let broken = out.write(Text::Literal(spec.before), indent)
         .newline(if level < 0 { 0 } else { level as u64 }).write(Text::Literal(spec.after), indent);
@@ -119,9 +130,11 @@ fn enumerate(doc: Format, out: Output, indent: u64, mode: Mode) -> List<Output> 
         Empty => List::Cons(out, List::Nil),
         Format::Text(t) => {
             let next = out.write(t, indent);
-            if flat && t.eq_str("a\nb") { List::Nil } else { List::Cons(next, List::Nil) }
+            if flat && t.view().find_byte(10).is_some() { List::Nil } else { List::Cons(next, List::Nil) }
         },
-        Character(ch) => List::Cons(out.put(ch, indent), List::Nil),
+        Character(ch) => if flat && ch == '\n' { List::Nil } else {
+            List::Cons(out.put(ch, indent), List::Nil)
+        },
         Hardline => if flat { List::Nil } else { List::Cons(out.newline(indent), List::Nil) },
         Line => split(out, BreakSpec { flat: " ", before: "", after: "", offset: 0 }, indent, mode),
         Softline => split(out, BreakSpec { flat: "", before: "", after: "", offset: 0 }, indent, mode),
