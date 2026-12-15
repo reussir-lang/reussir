@@ -105,7 +105,7 @@ enum [value] Mode { Flat, Broken, Fill }
 fn split(out: Output, spec: BreakSpec, indent: u64, mode: Mode) -> List<Output> {
     let text = Text::Literal(spec.flat);
     let (_, spaces) = while [i = (0 as u64), only = true] (i < text.len()) {
-        (i + 1, only && text.byte_at(i) == 32)
+        (i + 1, only && text.byte_at(i) == (' ' as u8))
     };
     let flat = if spaces {
         Output { text: out.text, column: out.column, spaces: out.spaces + text.len(), penalty: out.penalty }
@@ -130,7 +130,7 @@ fn enumerate(doc: Format, out: Output, indent: u64, mode: Mode) -> List<Output> 
         Empty => List::Cons(out, List::Nil),
         Format::Text(t) => {
             let next = out.write(t, indent);
-            if flat && t.view().find_byte(10).is_some() { List::Nil } else { List::Cons(next, List::Nil) }
+            if flat && t.view().find_byte('\n' as u8).is_some() { List::Nil } else { List::Cons(next, List::Nil) }
         },
         Character(ch) => if flat && ch == '\n' { List::Nil } else {
             List::Cons(out.put(ch, indent), List::Nil)
@@ -158,27 +158,38 @@ fn enumerate(doc: Format, out: Output, indent: u64, mode: Mode) -> List<Output> 
     }
 }
 
-// The generator bounds the number of breaks and the sum of penalties below 64.
-// Its squared slack fits in the low 16 bits.
-fn rank(cost: LayoutCost, policy: CostPolicy) -> u64 {
-    let low = match policy {
-        Compact => cost.breaks * 64 + cost.penalty,
-        _ => cost.penalty * 64 + cost.breaks
-    };
-    let slack = match policy { Balanced => cost.raggedness, _ => 0 };
-    (cost.overflow * 4096 + low) * 65536 + slack
+fn priorities(cost: LayoutCost, policy: CostPolicy) -> (u64, u64, u64) {
+    match policy {
+        Default => (cost.penalty, cost.breaks, 0),
+        Compact => (cost.breaks, cost.penalty, 0),
+        Balanced => (cost.penalty, cost.breaks, cost.raggedness)
+    }
+}
+
+fn no_better(candidate: LayoutCost, chosen: LayoutCost, policy: CostPolicy) -> bool {
+    let (first, second, last) = priorities(candidate, policy);
+    let (a, b, c) = priorities(chosen, policy);
+    match candidate.overflow {
+        n if n != chosen.overflow => n > chosen.overflow,
+        _ if first != a => first > a,
+        _ if second != b => second > b,
+        _ => last >= c
+    }
 }
 
 fn check(input: (u8, u8, List<u8>), bounded: bool) -> Outcome {
     let (page, selector, ops) = input;
     let width = (page % 16) as u64;
-    let policy = match selector % 3 {
+    let policy_count: u8 = 3;
+    let policy = match selector % policy_count {
         0 => CostPolicy::Default, 1 => CostPolicy::Compact, _ => CostPolicy::Balanced
     };
+    // Eight operations cannot reach column 256. Smaller limits exercise fallback.
+    let limit = if bounded { ((selector / policy_count) % 12) as u64 } else { 256 };
     let doc = document(ops);
     let result = doc.render_optimal_with(OptimalOptions {
         layout: Options { width: width, indent: 2 },
-        computation_width: if bounded { ((selector / 3) % 12) as u64 } else { 256 },
+        computation_width: limit,
         cost: policy
     });
     let initial = Output { text: String::new(), column: 0, spaces: 0, penalty: 0 };
@@ -192,7 +203,7 @@ fn check(input: (u8, u8, List<u8>), bounded: bool) -> Outcome {
     });
     expect(feasible, "output and cost must describe a legal layout").and_then(|| match result.status {
         BestEffort => expect(bounded, "unrestricted search must prove optimality"),
-        Optimal => expect(layouts.all(|x: Output| rank(x.score(width), policy) >= rank(cost, policy)),
+        Optimal => expect(layouts.all(|x: Output| no_better(x.score(width), cost, policy)),
                           "a legal layout has lower cost")
     })
 }
