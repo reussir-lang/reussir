@@ -100,35 +100,53 @@ impl Plan {
     }
 }
 
+// Keep one fallback per input for each way to cross the limit.
+// Pending spaces can disappear at a break. They give no overflow guarantee.
+enum [value] Range { Inside, Visible, Pending }
+
+impl Range {
+    fn extend(self: Self, end: Position, bound: u64) -> Self {
+        match self {
+            Inside if end.visible > bound => Range::Visible,
+            Inside if end.column > bound => Range::Pending,
+            _ => self
+        }
+    }
+
+    fn join(self: Self, child: Self) -> Self {
+        match self { Inside => child, _ => self }
+    }
+}
+
 struct Path {
     input: Input,
     end: Position,
     cost: LayoutCost,
     plan: Plan,
-    outside: bool
+    range: Range
 }
 
 impl Path {
     fn start(input: Input) -> Self {
         Path { input: input, end: input.position, cost: LayoutCost::zero(),
-               plan: Plan::Empty, outside: false }
+               plan: Plan::Empty, range: Range::Inside }
     }
 
     fn emit(self: Self, token: Token, end: Position, cost: LayoutCost, bound: u64) -> Self {
         Path { input: self.input, end: end, cost: cost, plan: self.plan.then(Plan::Emit(token)),
-               outside: self.outside || end.visible > bound }
+               range: self.range.extend(end, bound) }
     }
 
     fn line(self: Self, token: Token, before: u64, after: u64, offset: i64,
             options: OptimalOptions) -> Self {
-        let length = self.end.advance(before, false).visible;
+        let line = self.end.advance(before, false);
         let indent = break_indent(self.input.indent, offset);
         let start = Position { column: indent, visible: 0 };
         let end = start.advance(after, false);
-        let cost = self.cost.finish_line(length, options.layout.width, false);
+        let cost = self.cost.finish_line(line.visible, options.layout.width, false);
+        let bound = options.computation_width;
         Path { input: self.input, end: end, cost: cost, plan: self.plan.then(Plan::Emit(token)),
-               outside: self.outside || length > options.computation_width
-                   || end.visible > options.computation_width }
+               range: self.range.extend(line, bound).extend(end, bound) }
     }
 
     fn flat_break(self: Self, spec: BreakSpec, widths: BreakWidths, bound: u64) -> Self {
@@ -142,22 +160,32 @@ impl Path {
 
     // A shorter line can have more slack. Balanced can merge only equal positions.
     fn dominates(self: Self, other: Self, options: OptimalOptions) -> bool {
-        if !self.input.same(other.input) || self.outside != other.outside { false }
-        else { if self.outside {
-            !other.total(options.layout.width).better(self.total(options.layout.width), options.cost)
-        } else {
-            let shorter = match options.cost {
-                Balanced => self.end.column == other.end.column && self.end.visible == other.end.visible,
-                _ => self.end.column <= other.end.column && self.end.visible <= other.end.visible
-            };
-            shorter && !other.cost.better(self.cost, options.cost)
-        } }
+        match (self.range, other.range) {
+            _ if !self.input.same(other.input) => false,
+            (Inside, Inside) => {
+                let shorter = match options.cost {
+                    Balanced => self.end.column == other.end.column && self.end.visible == other.end.visible,
+                    _ => self.end.column <= other.end.column && self.end.visible <= other.end.visible
+                };
+                shorter && !other.cost.better(self.cost, options.cost)
+            },
+            (Visible, Visible) => self.preferred(other, options),
+            (Pending, Pending) => self.preferred(other, options),
+            _ => false
+        }
+    }
+
+    fn preferred(self: Self, other: Self, options: OptimalOptions) -> bool {
+        !other.total(options.layout.width).better(self.total(options.layout.width), options.cost)
     }
 }
 
 fn insert(paths: List<Path>, next: Path, options: OptimalOptions) -> List<Path> {
-    if paths.any(|p: Path| p.dominates(next, options)) { paths } else {
-        List::Cons(next, paths.filter(|p: Path| !next.dominates(p, options)))
+    match paths {
+        Nil => List::Cons(next, List::Nil),
+        Cons(p, _) if p.dominates(next, options) => paths,
+        Cons(p, tail) if next.dominates(p, options) => insert(tail, next, options),
+        Cons(p, tail) => List::Cons(p, insert(tail, next, options))
     }
 }
 
@@ -179,7 +207,7 @@ fn step(paths: List<Path>, token: Token, options: OptimalOptions) -> List<Path> 
         Penalty(n) => {
             let cost = p.cost.add(LayoutCost { overflow: 0, penalty: n, breaks: 0, raggedness: 0 });
             insert(out, Path { input: p.input, end: p.end, cost: cost,
-                plan: p.plan, outside: p.outside }, options)
+                plan: p.plan, range: p.range }, options)
         },
         _ => {
             let width = match token {
@@ -194,16 +222,29 @@ fn step(paths: List<Path>, token: Token, options: OptimalOptions) -> List<Path> 
 
 // A flat parent forces all nested groups flat. A broken consistent
 // group forces only its own optional breaks.
-fn inputs(p: Path, token: Token) -> List<Input> {
+struct [value] Starts {
+    first: Input,
+    also_flat: bool
+}
+
+impl Starts {
+    fn flat(self: Self) -> Input {
+        Input { position: self.first.position, indent: self.first.indent, flat: true, fill: false }
+    }
+
+    fn accepts(self: Self, input: Input) -> bool {
+        self.first.same(input) || (self.also_flat && self.flat().same(input))
+    }
+}
+
+fn inputs(p: Path, token: Token) -> Starts {
     let parent = p.input;
     match token {
         Begin(mode, _) => {
-            let flat = Input { position: p.end, indent: parent.indent, flat: true, fill: false };
-            let fill = match mode { Fill => true, Consistent => false };
-            let open = Input { position: p.end, indent: parent.indent, flat: false, fill: fill };
-            if parent.flat { List::Cons(flat, List::Nil) } else {
-                if fill { List::Cons(open, List::Nil) }
-                else { List::Cons(flat, List::Cons(open, List::Nil)) }
+            let fill = !parent.flat && match mode { Fill => true, Consistent => false };
+            Starts {
+                first: Input { position: p.end, indent: parent.indent, flat: parent.flat, fill: fill },
+                also_flat: !parent.flat && !fill
             }
         },
         _ => {
@@ -211,19 +252,25 @@ fn inputs(p: Path, token: Token) -> List<Input> {
                 Nest(n) => add_indent(parent.indent, n),
                 _ => p.end.column
             };
-            List::Cons(Input { position: p.end, indent: indent,
-                flat: parent.flat, fill: parent.fill }, List::Nil)
+            Starts {
+                first: Input { position: p.end, indent: indent, flat: parent.flat, fill: parent.fill },
+                also_flat: false
+            }
         }
     }
 }
 
+fn add_input(paths: List<Path>, input: Input) -> List<Path> {
+    if paths.any(|p: Path| p.input.same(input)) { paths }
+    else { List::Cons(Path::start(input), paths) }
+}
+
 fn enter(paths: List<Path>, token: Token) -> List<Path> {
-    paths.fold_left(List::Nil, |starts: List<Path>, p: Path|
-        inputs(p, token).fold_left(starts, |out: List<Path>, input: Input|
-            if out.any(|q: Path| q.input.same(input)) { out }
-            else { List::Cons(Path::start(input), out) }
-        )
-    )
+    paths.fold_left(List::Nil, |out: List<Path>, p: Path| {
+        let starts = inputs(p, token);
+        let next = add_input(out, starts.first);
+        if starts.also_flat { add_input(next, starts.flat()) } else { next }
+    })
 }
 
 fn leave(parents: List<Path>, children: List<Path>, token: Token,
@@ -231,14 +278,14 @@ fn leave(parents: List<Path>, children: List<Path>, token: Token,
     parents.fold_left(List::Nil, |out: List<Path>, p: Path| {
         let starts = inputs(p, token);
         children.fold_left(out, |acc: List<Path>, child: Path|
-            if starts.any(|start: Input| start.same(child.input)) {
+            if starts.accepts(child.input) {
                 let plan = match token {
                     Begin(_, _) => child.plan,
                     _ => Plan::Emit(token).then(child.plan).then(Plan::Emit(Token::Unnest))
                 };
                 insert(acc, Path {
                     input: p.input, end: child.end, cost: p.cost.add(child.cost),
-                    plan: p.plan.then(plan), outside: p.outside || child.outside
+                    plan: p.plan.then(plan), range: p.range.join(child.range)
                 }, options)
             } else { acc }
         )
@@ -290,8 +337,7 @@ fn search(tokens: List<Token>, options: OptimalOptions) -> List<Path> {
     result
 }
 
-// Each discarded over-limit path has a line at least one column past
-// the bound. Its overflow gives a lower bound on the final cost.
+// A visible column past the limit gives a lower bound on squared overflow.
 pub fn resolve(document: Format, options: OptimalOptions) -> LayoutResult {
     let tokens = tokenize(document, options.layout.indent, true).reverse();
     let paths = search(tokens, options);
@@ -300,8 +346,11 @@ pub fn resolve(document: Format, options: OptimalOptions) -> LayoutResult {
         if b.total(width).better(a.total(width), options.cost) { b } else { a });
     let cost = best.total(width);
     let bound = options.computation_width;
-    let proven = !paths.any(|p: Path| p.outside)
-        || (bound >= width && cost.overflow < square(bound + 1 - width));
+    let proven = paths.all(|p: Path| match p.range {
+        Inside => true,
+        Visible => bound >= width && cost.overflow < square(bound + 1 - width),
+        Pending => false
+    });
     let status = if proven && cost.overflow < limit() && cost.penalty < limit()
         && cost.raggedness < limit() { LayoutStatus::Optimal } else { LayoutStatus::BestEffort };
     LayoutResult { text: print_tokens(best.plan.tokens(), width), cost: cost, status: status }

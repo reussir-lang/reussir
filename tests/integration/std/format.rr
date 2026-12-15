@@ -189,6 +189,7 @@ fn deep() {
         (i + 1, doc.group().nest(0))
     };
     expect(doc, 1, "x");
+    check(doc.render_optimal(Options::default()).to_string().eq_str("x"));
     let (_, left, right) = while [i = (0 as i32), left = Format::Empty, right = Format::Empty] (i < 10000) {
         (i + 1, left.append("x".fmt()), "x".fmt().append(right))
     };
@@ -319,14 +320,52 @@ fn optimal() {
     let output = styled.render_optimal_with(OptimalOptions::default());
     check(output.text.to_string().eq_str("\u{1b}[1m猫\u{1b}[0m"));
     check(output.cost.breaks == 0 && output.cost.overflow == 0);
+    check(output.text.to_plain_string().eq_str("猫"));
+    let point = generic(Point { x: 10, y: 20 });
+    check(point.render_optimal(layout).to_string().eq_str("Point {\n    x: 10,\n    y: 20,\n}"));
+    let punctuation = Format::Character('λ').append(Format::Break(BreakSpec {
+        flat: " => ", before: " {", after: "> ", offset: -2
+    })).append("right".fmt()).nest(4).group();
+    check(punctuation.render_optimal(Options { width: 9, indent: 4 })
+        .to_string().eq_str("λ {\n  > right"));
     let empty = Format::Empty.render_optimal(Options { width: 0, indent: 0 });
     check(empty.to_plain_string().eq_str(""));
+}
+
+fn search_limits() {
+    let options = OptimalOptions {
+        layout: Options { width: 2, indent: 0 }, computation_width: 3, cost: CostPolicy::Default
+    };
+    let fallback = "xxxxx".fmt().choice("xxxx".fmt()).render_optimal_with(options);
+    check(fallback.text.to_string().eq_str("xxxx") && fallback.cost.overflow == 4);
+    check(match fallback.status { BestEffort => true, _ => false });
+    let exact = "xxxx".fmt().choice("ok".fmt()).render_optimal_with(options);
+    check(exact.text.to_string().eq_str("ok"));
+    check(match exact.status { Optimal => true, _ => false });
+    let (_, spaces) = while [i = (0 as i32), doc = Format::Empty] (i < 10000) {
+        (i + 1, doc.append(Format::Line))
+    };
+    let trimmed = spaces.render_optimal_with(OptimalOptions {
+        layout: options.layout, computation_width: 3, cost: CostPolicy::Balanced
+    });
+    check(trimmed.text.to_string().eq_str("") && trimmed.cost.breaks == 0);
+    let max: u64 = 18446744073709551615;
+    let saturated = "x".fmt().penalty(max).penalty(1).render_optimal_with(options);
+    check(saturated.cost.penalty == max);
+    check(match saturated.status { BestEffort => true, _ => false });
+    let wide = Format::Hardline.render_optimal_with(OptimalOptions {
+        layout: Options { width: 4294967296, indent: 0 },
+        computation_width: 4294967296, cost: CostPolicy::Balanced
+    });
+    check(wide.cost.raggedness == max && wide.cost.breaks == 1);
+    check(match wide.status { BestEffort => true, _ => false });
 }
 
 #[main]
 pub fn main() {
     basic();
     optimal();
+    search_limits();
     groups();
     records();
     strings_and_traits();

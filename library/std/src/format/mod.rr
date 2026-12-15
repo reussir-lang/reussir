@@ -164,10 +164,12 @@ impl Format {
             print_tokens(tokens, options.width)
         }
     }
+    /// Minimize overflow, penalties and breaks. The search limit is 1.5 times the width.
     pub fn render_optimal(self: Self, options: Options) -> RenderedText {
         self.render_optimal_with(OptimalOptions::from_options(options)).text
     }
 
+    /// Select a cost policy and search limit. Inspect the status for the optimality guarantee.
     pub fn render_optimal_with(self: Self, options: OptimalOptions) -> LayoutResult {
         if options.layout.width > max_column() || options.layout.indent > max_column()
             || options.computation_width > max_column() {
