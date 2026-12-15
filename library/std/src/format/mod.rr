@@ -549,7 +549,7 @@ struct Printer {
 
 // Largest accepted width or indentation (i64::MAX - 1), so `width + 1` and
 // signed break offsets cannot overflow.
-fn max_column() -> u64 { 9223372036854775806 }
+fn max_column() -> u64 { 0x7fff_ffff_ffff_ffff - 1 }
 
 fn add_indent(a: u64, b: u64) -> u64 {
     if a > max_column() || b > max_column() - a {
@@ -567,7 +567,7 @@ fn break_indent(indent: u64, offset: i64) -> u64 {
 fn only_spaces(text: str) -> bool {
     let n = core::intrinsic::str::len(text);
     let (_, spaces) = while [i = (0 as u64), spaces = true] (i < n) {
-        (i + 1, spaces && core::intrinsic::str::byte_at(text, i) == 32)
+        (i + 1, spaces && core::intrinsic::str::byte_at(text, i) == (' ' as u8))
     };
     spaces
 }
@@ -678,10 +678,11 @@ fn print_tokens(tokens: List<Token>, width: u64) -> RenderedText {
 
 // Decodes the status from `reussir_rt::print`; keep the codes in sync.
 fn print_result(code: i32) -> Result<PrintSuccess, PrintError> {
+    let flush_flag: i32 = 0x100;
     if code == 0 { Result::Ok(PrintSuccess::Complete) } else {
         Result::Err(PrintError {
-            operation: if code >= 256 { PrintOperation::Flush } else { PrintOperation::Write },
-            kind: match code % 256 {
+            operation: if code >= flush_flag { PrintOperation::Flush } else { PrintOperation::Write },
+            kind: match code % flush_flag {
                 1 => PrintErrorKind::BrokenPipe,
                 2 => PrintErrorKind::PermissionDenied,
                 3 => PrintErrorKind::WriteZero,

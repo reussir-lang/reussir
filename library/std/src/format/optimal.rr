@@ -6,10 +6,11 @@ import std::format::{Format, tokenize, BreakSpec, BreakWidths, CostPolicy, Layou
     LayoutResult, LayoutStatus, OptimalOptions, Token, add_indent, break_indent,
     capped_add, max_column, only_spaces, print_tokens};
 
-fn limit() -> u64 { 18446744073709551615 }
-fn plus(a: u64, b: u64) -> u64 { capped_add(a, b, limit()) }
+fn max_cost() -> u64 { 0xffff_ffff_ffff_ffff }
+fn plus(a: u64, b: u64) -> u64 { capped_add(a, b, max_cost()) }
 fn square(n: u64) -> u64 {
-    if n > 4294967295 { limit() } else { n * n }
+    let max_root: u64 = 0xffff_ffff;
+    if n > max_root { max_cost() } else { n * n }
 }
 
 impl LayoutCost {
@@ -352,7 +353,7 @@ pub fn resolve(document: Format, options: OptimalOptions) -> LayoutResult {
         Visible => bound >= width && cost.overflow < square(bound + 1 - width),
         Pending => false
     });
-    let status = if proven && cost.overflow < limit() && cost.penalty < limit()
-        && cost.raggedness < limit() { LayoutStatus::Optimal } else { LayoutStatus::BestEffort };
+    let status = if proven && cost.overflow < max_cost() && cost.penalty < max_cost()
+        && cost.raggedness < max_cost() { LayoutStatus::Optimal } else { LayoutStatus::BestEffort };
     LayoutResult { text: print_tokens(best.plan.tokens(), width), cost: cost, status: status }
 }
