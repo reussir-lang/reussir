@@ -22,6 +22,7 @@
     fingertree = { kind = 'executable, path = "fingertree.rr", fuzzer = true },
     format = { kind = 'executable, path = "format.rr" },
     format_cases = { kind = 'executable, path = "format_cases.rr" },
+    format_fuzz = { kind = 'executable, path = "format_fuzz.rr", fuzzer = true },
     hash = { kind = 'executable, path = "hash.rr", fuzzer = true },
     hashmap = { kind = 'executable, path = "hashmap.rr", fuzzer = true },
     hashset = { kind = 'executable, path = "hashset.rr", fuzzer = true },
