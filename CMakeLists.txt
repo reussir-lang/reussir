@@ -102,6 +102,7 @@ include(cmake/ReussirFeatures.cmake)
 reussir_feature(tpde "${REUSSIR_HAS_TPDE}" "TPDE baseline code generation for the JIT")
 reussir_feature(openxla "${REUSSIR_ENABLE_OPENXLA}" "StableHLO kernels and PJRT device arrays")
 reussir_feature(rcgmp "${REUSSIR_ENABLE_RCGMP}" "Arbitrary-precision integers backed by GMP")
+reussir_feature(snmalloc "${REUSSIR_USE_SNMALLOC}" "snmalloc size classes for token reuse")
 reussir_write_features(${MLIR_TABLEGEN_OUTPUT_DIR}/Reussir/Features.def)
 
 include_directories(

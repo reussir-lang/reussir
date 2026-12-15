@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 
 #include <llvm/Support/MathExtras.h>
@@ -29,11 +30,12 @@ namespace reussir {
 
 // Token reuse uses these models only to rank donors. The runtime always
 // checks the actual block when it executes token.realloc.
-enum class AllocatorBinModel { Mimalloc, Snmalloc };
+enum class AllocatorBinModel : std::uint8_t { Mimalloc, Snmalloc };
 
-inline constexpr std::size_t kAllocatorBinModelMax = 64 * 1024;
+inline constexpr std::size_t kAllocatorBinModelMax = 64U * 1024;
 
-// The small entry point must also work with mi_malloc_small.
+// mi_malloc_small requires a natural alignment and a size of at most
+// 128 words. Keep this 64-bit limit independent of the pairing model.
 inline constexpr std::size_t kSmallAllocationLimit = 1024;
 
 constexpr std::optional<std::size_t>
