@@ -32,7 +32,7 @@ namespace reussir {
 // checks the actual block when it executes token.realloc.
 enum class AllocatorBinModel : std::uint8_t { Mimalloc, Snmalloc };
 
-inline constexpr std::size_t kAllocatorBinModelMax = 64U * 1024;
+inline constexpr std::size_t kAllocatorBinModelMax = 64UZ * 1024;
 
 // mi_malloc_small requires a natural alignment and a size of at most
 // 128 words. Keep this 64-bit limit independent of the pairing model.
@@ -63,15 +63,19 @@ allocatorBinSize(AllocatorBinModel model, std::size_t align, std::size_t size) {
   return llvm::alignTo(size, step);
 }
 
-constexpr bool sameAllocatorBin(AllocatorBinModel model, std::size_t oldAlign,
-                                std::size_t oldSize, std::size_t newAlign,
-                                std::size_t newSize) {
-  if (oldAlign != newAlign)
+struct AllocationLayout {
+  std::size_t align;
+  std::size_t size;
+};
+
+constexpr bool sameAllocatorBin(AllocatorBinModel model, AllocationLayout donor,
+                                AllocationLayout recipient) {
+  if (donor.align != recipient.align)
     return false;
-  const auto bin = allocatorBinSize(model, oldAlign, oldSize);
+  const auto bin = allocatorBinSize(model, donor.align, donor.size);
   // realloc_dead moves a block when the new size is less than half its size.
-  return bin && newSize >= *bin / 2 &&
-         bin == allocatorBinSize(model, newAlign, newSize);
+  return bin && recipient.size >= *bin / 2 &&
+         bin == allocatorBinSize(model, recipient.align, recipient.size);
 }
 
 } // namespace reussir

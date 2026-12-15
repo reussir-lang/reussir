@@ -194,10 +194,6 @@ int scoreTokenForAcceptor(TokenType producedType,
   if (producedType.isDynamicSize() || consumer.getTokenType().isDynamicSize())
     return 0;
   TokenType consumerType = consumer.getTokenType();
-  size_t oldSize = producedType.getSize();
-  size_t newSize = consumerType.getSize();
-  size_t oldAlign = producedType.getAlign();
-  size_t newAlign = consumerType.getAlign();
   // A fixed-size same-bin donor also reallocs, but is preferred over a
   // dynamic one — score it one tier above.
 #ifdef REUSSIR_USE_SNMALLOC
@@ -205,7 +201,10 @@ int scoreTokenForAcceptor(TokenType producedType,
 #else
   constexpr auto model = AllocatorBinModel::Mimalloc;
 #endif
-  return sameAllocatorBin(model, oldAlign, oldSize, newAlign, newSize) ? 1 : -1;
+  const AllocationLayout donor{producedType.getAlign(), producedType.getSize()};
+  const AllocationLayout recipient{consumerType.getAlign(),
+                                   consumerType.getSize()};
+  return sameAllocatorBin(model, donor, recipient) ? 1 : -1;
 }
 
 // A call sits in tail position when nothing observable runs after it on any
