@@ -39,14 +39,13 @@ impl LayoutCost {
 
     fn better(self: Self, other: Self, policy: CostPolicy) -> bool {
         let compact = match policy { Compact => true, _ => false };
-        if self.overflow != other.overflow {
-            self.overflow < other.overflow
-        } else if self.breaks != other.breaks && (compact || self.penalty == other.penalty) {
-            self.breaks < other.breaks
-        } else if self.penalty != other.penalty {
-            self.penalty < other.penalty
-        } else {
-            match policy { Balanced => self.raggedness < other.raggedness, _ => false }
+        match policy {
+            _ if self.overflow != other.overflow => self.overflow < other.overflow,
+            _ if self.breaks != other.breaks && (compact || self.penalty == other.penalty) =>
+                self.breaks < other.breaks,
+            _ if self.penalty != other.penalty => self.penalty < other.penalty,
+            Balanced => self.raggedness < other.raggedness,
+            _ => false
         }
     }
 }
