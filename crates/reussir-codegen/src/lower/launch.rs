@@ -12,7 +12,7 @@ use reussir_backend::melior::ir::{
 };
 use reussir_backend::melior::{Context, dialect::func};
 use reussir_core::full::mir::{self, ExprKind};
-use reussir_core::semi::ty::{Ty, TyKind};
+use reussir_core::semi::ty::{IntTy, Ty, TyKind};
 use reussir_core::surface::Visibility;
 use rustc_hash::FxHashSet;
 
@@ -76,7 +76,7 @@ pub(super) fn outline<'c, 'p, 'tcx>(
     let TyKind::DevArray {
         elem: actual_elem,
         dims: actual_dims,
-        ..
+        placement,
     } = expr.ty.kind()
     else {
         return err("launch result must be a DevArray");
@@ -88,6 +88,19 @@ pub(super) fn outline<'c, 'p, 'tcx>(
     for (arg, param) in args.iter().zip(&function.params) {
         validate_argument(arg.ty, param.ty)?;
         buffer_types(tys, arg.ty, &mut input_buffers)?;
+    }
+    if let Some(cfg) = tys.record_of(*placement).and_then(|r| r.launch) {
+        for pos in cfg.constant_positions() {
+            let ok = function.params.get(pos as usize).is_some_and(|p| {
+                matches!(
+                    p.ty.kind(),
+                    TyKind::Int(IntTy::Signed(64) | IntTy::Unsigned(64))
+                )
+            });
+            if !ok {
+                return err("constant launch argument must be an i64 or u64 kernel parameter");
+            }
+        }
     }
     let output = ifrt_array(tys.devarray_inner_of(expr.ty)?)
         .ok_or_else(|| LoweringError::feature_disabled("openxla", "kernel launch"))?;
