@@ -6,6 +6,7 @@ fn main() {
     let header = header::find().expect(
         "set REUSSIR_PJRT_C_API_HEADER to pjrt_c_api.h, or REUSSIR_PJRT_PATH to its directory or an XLA checkout",
     );
+    assert!(header.is_file(), "missing {}", header.display());
     println!("cargo:rerun-if-changed={}", header.display());
     bindgen::Builder::default()
         .header(header.to_str().expect("PjRt header path must be UTF-8"))

@@ -3,6 +3,7 @@
 use std::{ptr, sync::Arc};
 
 use super::{Error, Executable, Result, call, non_null};
+use crate::pjrt::api::slice_ptr;
 use crate::pjrt::{api::Event, sys::*};
 
 impl Executable {
@@ -91,13 +92,22 @@ impl Executable {
         }
         let mut options = PJRT_ExecuteOptions {
             struct_size: PJRT_ExecuteOptions_STRUCT_SIZE as usize,
-            non_donatable_input_indices: non_donatable.as_ptr(),
+            non_donatable_input_indices: slice_ptr(non_donatable),
             num_non_donatable_input_indices: non_donatable.len(),
             ..Default::default()
         };
         let mut outputs = vec![vec![ptr::null_mut(); num_outputs]; num_devices];
-        let arguments: Vec<_> = device_inputs.iter().map(|row| row.as_ptr()).collect();
-        let results: Vec<_> = outputs.iter_mut().map(|row| row.as_mut_ptr()).collect();
+        let arguments: Vec<_> = device_inputs.iter().map(|r| slice_ptr(r)).collect();
+        let results: Vec<_> = outputs
+            .iter_mut()
+            .map(|r| {
+                if r.is_empty() {
+                    ptr::null_mut()
+                } else {
+                    r.as_mut_ptr()
+                }
+            })
+            .collect();
         let mut complete = vec![ptr::null_mut(); num_devices];
         let launched = call!(
             api,
