@@ -515,6 +515,14 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
                 )?
             }
             ExprKind::Cmp(left, op, right) => {
+                if left.ty != right.ty
+                    || !matches!(
+                        left.ty.kind(),
+                        TyKind::Int(_) | TyKind::Fp(_) | TyKind::Bool
+                    )
+                {
+                    return err("kernel comparison requires matching scalar operands");
+                }
                 let lhs = self.expr(block, env, left)?;
                 let rhs = self.expr(block, env, right)?;
                 if lhs.len() != 1 || rhs.len() != 1 {
@@ -681,8 +689,9 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
         };
         let comparison = match ty.kind() {
             TyKind::Fp(_) => "FLOAT",
-            TyKind::Int(IntTy::Unsigned(_)) => "UNSIGNED",
-            _ => "SIGNED",
+            TyKind::Int(IntTy::Unsigned(_)) | TyKind::Bool => "UNSIGNED",
+            TyKind::Int(IntTy::Signed(_)) => "SIGNED",
+            _ => return Err(self.error("kernel comparison requires scalar operands", span)),
         };
         let attrs = [
             (
