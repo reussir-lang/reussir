@@ -81,4 +81,30 @@ TEST(StablehloRefinement, ReportsScalarAndRefinedResultTypes) {
   EXPECT_EQ(collected.dimensions, (std::vector<std::vector<int64_t>>{{5}, {}}));
   EXPECT_EQ(collected.elementBits, (std::vector<uint32_t>{16, 1}));
 }
+
+TEST(StablehloRefinement, GuardsNullCallbacksAndRejectsPrivateMain) {
+  const std::string valid =
+      "module { func.func @main() -> tensor<i32> { %c = stablehlo.constant "
+      "dense<1> : tensor<i32> return %c : tensor<i32> } }";
+  const auto *bytes = reinterpret_cast<const uint8_t *>(valid.data());
+  EXPECT_EQ(reussir_stablehlo_refine_shapes(bytes, valid.size(), nullptr, 0,
+                                            nullptr, collectResultType, nullptr,
+                                            nullptr),
+            REUSSIR_STABLEHLO_INVALID_INPUT);
+  EXPECT_EQ(reussir_stablehlo_refine_shapes(bytes, valid.size(), nullptr, 0,
+                                            collectBytes, nullptr, nullptr,
+                                            nullptr),
+            REUSSIR_STABLEHLO_INVALID_INPUT);
+  EXPECT_EQ(reussir_stablehlo_apply_donation(bytes, valid.size(), nullptr, 0,
+                                             nullptr, 0, nullptr, 0, nullptr,
+                                             nullptr, nullptr),
+            REUSSIR_STABLEHLO_INVALID_INPUT);
+  const std::string priv =
+      "module { func.func private @main() -> tensor<i32> { %c = "
+      "stablehlo.constant dense<1> : tensor<i32> return %c : tensor<i32> } }";
+  EXPECT_EQ(reussir_stablehlo_refine_shapes(
+                reinterpret_cast<const uint8_t *>(priv.data()), priv.size(),
+                nullptr, 0, collectBytes, collectResultType, nullptr, nullptr),
+            REUSSIR_STABLEHLO_INVALID_INPUT);
+}
 #endif

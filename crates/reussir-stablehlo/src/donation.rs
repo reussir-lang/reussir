@@ -1,6 +1,6 @@
 //! Donation rewrite: prepare a program for one choice of donated arguments.
 
-use crate::{Error, Output, collect_bytes, collect_diagnostic, ffi};
+use crate::{Error, Output, collect_bytes, collect_diagnostic, ffi, slice_ptr};
 
 /// One donation choice for `@main`, in original argument numbering.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -24,13 +24,13 @@ pub fn apply_donation(program: &[u8], donation: &Donation) -> Result<Vec<u8>, Er
     // contiguous u32 values, and every callback copies what it receives.
     let status = unsafe {
         ffi::reussir_stablehlo_apply_donation(
-            program.as_ptr(),
+            slice_ptr(program),
             program.len(),
-            donation.mapping.as_ptr(),
+            slice_ptr(&donation.mapping),
             donation.mapping.len(),
-            donation.donors.as_ptr(),
+            slice_ptr(&donation.donors),
             donation.donors.len(),
-            donation.aliases.as_ptr().cast(),
+            slice_ptr(&donation.aliases).cast(),
             donation.aliases.len(),
             collect_bytes,
             collect_diagnostic,
@@ -84,5 +84,14 @@ mod tests {
         ] {
             assert!(apply_donation(ADD, &invalid).is_err(), "{invalid:?}");
         }
+    }
+
+    #[test]
+    fn strips_prior_donation_attrs_before_comparing() {
+        let annotated = b"module { func.func @main(%a: tensor<4xf32> {jax.buffer_donor = true, tf.aliasing_output = 0 : i32}, %b: tensor<4xf32>) -> tensor<4xf32> { %v = stablehlo.add %a, %b : tensor<4xf32> return %v : tensor<4xf32> } }";
+        let rewritten = apply_donation(annotated, &donation(&[0, 0], &[0], &[])).unwrap();
+        assert!(refine_shapes(&rewritten, &[Argument::Shape(vec![4])]).is_ok());
+        let sharded = b"module { func.func @main(%a: tensor<4xf32> {mhlo.sharding = \"{replicated}\"}, %b: tensor<4xf32>) -> tensor<4xf32> { %v = stablehlo.add %a, %b : tensor<4xf32> return %v : tensor<4xf32> } }";
+        assert!(apply_donation(sharded, &donation(&[0, 0], &[0], &[])).is_err());
     }
 }
