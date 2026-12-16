@@ -32,6 +32,7 @@ cc_library(
         "//xla/pjrt/proto:compile_options_proto_cc",
         "//xla/python/ifrt/ir/transforms:utils",
         "@llvm-project//mlir:IR",
+        "@shardy//shardy/dialect/sdy/ir:dialect",
     ],
 )
 

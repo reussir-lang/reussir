@@ -152,6 +152,10 @@ MlirType reussirClosureBoxTypeGet(MlirContext context, intptr_t nPayloads,
 MLIR_CAPI_EXPORTED MlirType reussirArrayTypeGetIfrtType(MlirType array);
 MLIR_CAPI_EXPORTED MlirAttribute reussirIfrtArrayGetDevices(MlirType array);
 MLIR_CAPI_EXPORTED MlirAttribute reussirIfrtArrayGetHloSharding(MlirType array);
+MLIR_CAPI_EXPORTED MlirAttribute reussirSdyMeshAttrGet(MlirContext context,
+                                                       int64_t numDevices);
+MLIR_CAPI_EXPORTED MlirAttribute
+reussirIfrtArrayGetSdySharding(MlirType array, MlirStringRef meshName);
 MLIR_CAPI_EXPORTED bool reussirIfrtArrayRequiresGlobalExtents(MlirType array);
 
 MLIR_CAPI_EXPORTED MlirType reussirArrayTypeGetWithTarget(intptr_t nDims,
