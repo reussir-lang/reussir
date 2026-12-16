@@ -25,9 +25,64 @@
 //! `ReussirGlobalAlloc::realloc` keeps the copying path — Rust's
 //! `GlobalAlloc::realloc` contract requires it.
 
+/// snmalloc backend (opt-in with the `snmalloc` feature). `sn_free` and
+/// `sn_rust_usable_size` find the block from the pointer.
+#[cfg(all(feature = "snmalloc", not(miri)))]
+mod backend {
+    use snmalloc_sys as ffi;
+
+    /// snmalloc has no separate aligned path. It rounds the size up to a
+    /// multiple of `align`, and each size class aligns its blocks to the
+    /// largest power of two that divides the class size.
+    #[inline]
+    pub unsafe fn alloc(align: usize, size: usize) -> *mut u8 {
+        unsafe { ffi::sn_rust_alloc(align, size).cast() }
+    }
+
+    /// The compiler passes a constant `size` at natural alignment, so the
+    /// size is already its own aligned size.
+    #[inline]
+    pub unsafe fn alloc_small(size: usize) -> *mut u8 {
+        unsafe { ffi::sn_malloc(size).cast() }
+    }
+
+    #[inline]
+    pub unsafe fn free(ptr: *mut u8) {
+        unsafe { ffi::sn_free(ptr.cast()) }
+    }
+
+    #[inline]
+    pub unsafe fn realloc(
+        ptr: *mut u8,
+        old_size: usize,
+        new_align: usize,
+        new_size: usize,
+    ) -> *mut u8 {
+        unsafe { ffi::sn_rust_realloc(ptr.cast(), new_align, old_size, new_size).cast() }
+    }
+
+    /// Resize a block whose contents are dead. The policy is the same as for
+    /// the mimalloc backend: keep a block that fits and is at most twice the
+    /// new size, otherwise free it and allocate.
+    #[inline]
+    pub unsafe fn realloc_dead(ptr: *mut u8, new_align: usize, new_size: usize) -> *mut u8 {
+        unsafe {
+            let usable = ffi::sn_rust_usable_size(ptr.cast());
+            if (ptr as usize).is_multiple_of(new_align)
+                && new_size <= usable
+                && new_size >= usable / 2
+            {
+                return ptr;
+            }
+            ffi::sn_free(ptr.cast());
+            alloc(new_align, new_size)
+        }
+    }
+}
+
 /// mimalloc backend (production). Its free/realloc recover the block size from
 /// the pointer, so no size is needed to free or grow.
-#[cfg(all(feature = "mimalloc", not(miri)))]
+#[cfg(all(feature = "mimalloc", not(feature = "snmalloc"), not(miri)))]
 mod backend {
     use libmimalloc_sys as ffi;
 
@@ -128,7 +183,7 @@ mod backend {
 /// `malloc`/`posix_memalign` (both released by the same `free`), while Windows
 /// uses the UCRT `_aligned_*` family (whose blocks must be released with
 /// `_aligned_free`). Either way the unsized free needs only the pointer.
-#[cfg(any(not(feature = "mimalloc"), miri))]
+#[cfg(any(not(any(feature = "mimalloc", feature = "snmalloc")), miri))]
 mod backend {
     // Unix: use malloc only when its size-dependent alignment suffices;
     // otherwise request alignment explicitly without padding the size.
@@ -321,6 +376,7 @@ const fn global_size(size: usize) -> usize {
     if cfg!(all(
         feature = "mimalloc",
         not(feature = "mimalloc-v3"),
+        not(feature = "snmalloc"),
         not(miri)
     )) {
         size.next_multiple_of(GLOBAL_MAX_ALIGN)
@@ -516,8 +572,8 @@ mod tests {
             // moves — no identity assert for it.
             let q = super::backend::realloc_dead(p, 8, 24);
             assert!(!q.is_null());
-            #[cfg(all(feature = "mimalloc", not(miri)))]
-            assert_eq!(q, p, "a fitting resize stays in place under mimalloc");
+            #[cfg(all(any(feature = "mimalloc", feature = "snmalloc"), not(miri)))]
+            assert_eq!(q, p, "a fitting resize stays in place");
             // Cross-bin grow: relocates without copying the dead contents.
             let r = super::backend::realloc_dead(q, 8, 4096);
             assert!(!r.is_null());
@@ -604,6 +660,7 @@ mod tests {
         let expected = if cfg!(all(
             feature = "mimalloc",
             not(feature = "mimalloc-v3"),
+            not(feature = "snmalloc"),
             not(miri)
         )) {
             [16, 16, 16, 32, 48, 64, 64, 80, (isize::MAX as usize) + 1]
@@ -614,7 +671,7 @@ mod tests {
     }
 
     /// A rejected growth must leave the old pointer and contents owned by us.
-    #[cfg(all(feature = "mimalloc", not(miri)))]
+    #[cfg(all(any(feature = "mimalloc", feature = "snmalloc"), not(miri)))]
     #[test]
     fn global_realloc_failure_preserves_allocation() {
         use std::alloc::{GlobalAlloc, Layout};
@@ -624,7 +681,7 @@ mod tests {
             let p = a.alloc(layout);
             assert!(!p.is_null());
             p.write_bytes(0xA5, layout.size());
-            // Valid for alignment 1, but exceeds mimalloc's allocation limit.
+            // Valid for alignment 1, but exceeds the allocator's limit.
             assert!(a.realloc(p, layout, isize::MAX as usize).is_null());
             assert!(
                 std::slice::from_raw_parts(p, layout.size())
@@ -638,7 +695,12 @@ mod tests {
     /// Check the selected backing bin, using the linked allocator's actual
     /// geometry (24-byte bins are not enabled in every build). Usable size
     /// alone does not prove that a pointer is a block start; check that below.
-    #[cfg(all(feature = "mimalloc", not(feature = "mimalloc-v3"), not(miri)))]
+    #[cfg(all(
+        feature = "mimalloc",
+        not(feature = "mimalloc-v3"),
+        not(feature = "snmalloc"),
+        not(miri)
+    ))]
     #[test]
     fn global_alloc_uses_rounded_bins() {
         use libmimalloc_sys as ffi;
@@ -664,7 +726,12 @@ mod tests {
 
     /// Compare actual returned pointers with the block starts reported by
     /// mimalloc, not usable sizes (an interior pointer can have the same size).
-    #[cfg(all(feature = "mimalloc", not(feature = "mimalloc-v3"), not(miri)))]
+    #[cfg(all(
+        feature = "mimalloc",
+        not(feature = "mimalloc-v3"),
+        not(feature = "snmalloc"),
+        not(miri)
+    ))]
     #[test]
     fn global_alloc_returns_block_starts() {
         use libmimalloc_sys as ffi;
@@ -721,6 +788,25 @@ mod tests {
         }
         assert!(visited);
         assert_eq!(missing, 0, "allocations not found at block starts");
+    }
+
+    /// Check the minimum block, the configured step and the transition to
+    /// four bins per power-of-two interval against the linked allocator.
+    #[cfg(all(feature = "snmalloc", not(miri)))]
+    #[test]
+    fn snmalloc_size_classes_match_bin_model() {
+        for (align, size) in (1..=65536usize).map(|n| (8, n)).chain([(16, 24), (64, 65)]) {
+            let aligned = size.next_multiple_of(align).max(2 * size_of::<usize>());
+            let step = (aligned.next_power_of_two() / 8).max(8);
+            let expected = aligned.next_multiple_of(step);
+            unsafe {
+                let p = super::backend::alloc(align, size);
+                assert!(!p.is_null());
+                let usable = snmalloc_sys::sn_rust_usable_size(p.cast());
+                super::backend::free(p);
+                assert_eq!(usable, expected, "align {align}, size {size}");
+            }
+        }
     }
 
     /// The unsized entry points: free and realloc recover the block from the

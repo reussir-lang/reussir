@@ -3644,6 +3644,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "snmalloc-sys",
  "stacker",
  "stumpalo",
  "tempfile",
@@ -4124,6 +4125,14 @@ name = "snap"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
+
+[[package]]
+name = "snmalloc-sys"
+version = "0.7.6"
+source = "git+https://github.com/microsoft/snmalloc.git?rev=e9fba3347e7136d3a3abd4f9987e461ad8bd2ced#e9fba3347e7136d3a3abd4f9987e461ad8bd2ced"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "socket2"

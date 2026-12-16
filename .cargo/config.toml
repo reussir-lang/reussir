@@ -18,7 +18,18 @@
 # compiler without SOURCE_DATE_EPOCH, so under sccache the object differed on
 # every build, never hit the cache, and took the crates that link it with it.
 # Giving the two macros fixed values makes the object reproducible.
+#
+# The `snmalloc` feature of reussir-rt builds snmalloc from C++ sources, and
+# snmalloc-sys has no feature for these defines:
+# - `NDEBUG`: the `build_cc` path of snmalloc-sys does not set it on Unix, and
+#   snmalloc then keeps its assertions in the allocation fast path.
+# - `SNMALLOC_MIN_ALLOC_STEP_SIZE=8`: 8-byte size-class steps, the same size
+#   classes as the mimalloc build above (the minimum block is 16 bytes).
+# - `SNMALLOC_USE_PTHREAD_DESTRUCTORS`: thread teardown through pthread keys.
+#   The default needs `__cxa_thread_atexit` from the C++ runtime, and programs
+#   link the runtime as C.
 [env]
+CXXFLAGS = '-DNDEBUG -DSNMALLOC_MIN_ALLOC_STEP_SIZE=8 -DSNMALLOC_USE_PTHREAD_DESTRUCTORS'
 CFLAGS = '-DMI_MAX_ALIGN_SIZE=8 -Wno-builtin-macro-redefined -D__DATE__="redacted" -D__TIME__="redacted"'
 
 # Cargo's new build-dir layout drops target/<profile>/deps — the directory
