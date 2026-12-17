@@ -40,7 +40,8 @@ namespace reussir {
 /// Key rules:
 /// 1. Identity: a value is equivalent to itself.
 /// 2. Type compatibility: only values of the same type kind (MLIR type ID)
-///    are related; everything else is "unknown".
+///    are related, and refs only when their element types are equal;
+///    everything else is "unknown".
 /// 3. Reference projection: refs projected at the same index from
 ///    equivalent parents are equivalent.
 /// 4. RC borrowing: refs borrowed from equivalent RC pointers are
