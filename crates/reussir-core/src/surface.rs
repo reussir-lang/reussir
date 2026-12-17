@@ -271,7 +271,7 @@ fn expr_children(node: &ResolvedNode) -> impl Iterator<Item = &ResolvedNode> {
 fn name_after(node: &ResolvedNode, kw: SyntaxKind) -> &ResolvedToken {
     let mut seen = false;
     for t in tokens(node) {
-        if t.kind() == kw {
+        if !seen && t.kind() == kw {
             seen = true;
         } else if seen && t.kind().is_ident_like() {
             return t;
@@ -1041,7 +1041,7 @@ impl Expr {
 fn let_name(node: &ResolvedNode) -> Option<&ResolvedToken> {
     let mut seen = false;
     for t in tokens(node) {
-        if t.kind() == LetKw {
+        if !seen && t.kind() == LetKw {
             seen = true;
         } else if seen && t.kind().is_ident_like() {
             return Some(t);
@@ -1770,6 +1770,36 @@ mod tests {
             // `Type::kind` is the lazy view that runs `prim_type`.
             f.params[0].1.kind();
         }
+    }
+
+    /// The language has no reserved words: an item or a `let` binding can
+    /// have the name of the keyword that introduces it.
+    #[test]
+    fn a_name_can_be_spelled_like_its_keyword() {
+        let parse = parse("fn fn() { let let = 1; } struct struct {} enum enum { A } mod mod;");
+        let prog = program(&parse.root);
+        let resolver = parse.resolver();
+        let names: Vec<&str> = prog
+            .iter()
+            .map(|stmt| match stmt.kind() {
+                StmtKind::Function(f) => resolver.resolve(f.name),
+                StmtKind::Record(r) => resolver.resolve(r.name),
+                StmtKind::Mod(_, name) => resolver.resolve(name),
+                other => panic!("unexpected statement {other:?}"),
+            })
+            .collect();
+        assert_eq!(names, ["fn", "struct", "enum", "mod"]);
+
+        let StmtKind::Function(f) = prog[0].kind() else {
+            panic!("expected a function");
+        };
+        let ExprKind::ExprSeq(body) = f.body.expect("a body").kind() else {
+            panic!("expected a block");
+        };
+        let ExprKind::Let(binding, _, _) = body[0].kind() else {
+            panic!("expected a `let`");
+        };
+        assert_eq!(resolver.resolve(binding.value), "let");
     }
 
     #[test]
