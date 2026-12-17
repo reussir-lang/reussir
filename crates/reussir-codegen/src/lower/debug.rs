@@ -27,6 +27,10 @@ use reussir_syntax::kind::TokenKey;
 
 use super::expr::Lowerer;
 
+mod cache;
+
+pub(super) use cache::DebugTypeCache;
+
 impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     /// Resolve an interned source name, if a resolver is available.
     fn source_name(&self, token: TokenKey) -> Option<&'p str> {
@@ -152,6 +156,10 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     /// no representation the conversion pass handles yet (boxed records,
     /// closures, strings, ...).
     pub(super) fn dbg_type(&self, ty: Ty<'tcx>) -> Option<Attribute<'c>> {
+        self.dbg_types.get_or_build(ty, || self.dbg_type_impl(ty))
+    }
+
+    fn dbg_type_impl(&self, ty: Ty<'tcx>) -> Option<Attribute<'c>> {
         let mlir = self.tys.mlir_ty(ty).ok()?;
         match *ty.kind() {
             TyKind::Int(IntTy::Signed(w)) => Some(dbg::int_type(
@@ -299,7 +307,24 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         let is_variant = matches!(rec.layout, mir::RecordLayout::Variant(_));
         // Recursion guard: a record already being expanded reappears as an empty
         // (forward-declared) composite rather than recursing forever.
-        if !self.dbg_building.borrow_mut().insert(rec.symbol) {
+        let members = self
+            .dbg_types
+            .build_record(rec.symbol, || match rec.layout {
+                // An opaque `#[ffi]` box: no visible members.
+                mir::RecordLayout::Opaque { .. } => Some(Vec::new()),
+                mir::RecordLayout::Compound(_, members) => self.dbg_struct_members(members),
+                mir::RecordLayout::Variant(variants) => variants
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        let case = self.dbg_variant_case(ty, i, v)?;
+                        let case_name =
+                            StringAttribute::new(self.context, self.program.symbol(v.name));
+                        Some(dbg::record_member(self.context, case_name, case))
+                    })
+                    .collect(),
+            });
+        let Some(members) = members else {
             return Some(dbg::record_type(
                 self.context,
                 &[],
@@ -307,22 +332,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 underlying,
                 name,
             ));
-        }
-        let members = match rec.layout {
-            // An opaque `#[ffi]` box: no visible members.
-            mir::RecordLayout::Opaque { .. } => Some(Vec::new()),
-            mir::RecordLayout::Compound(_, members) => self.dbg_struct_members(members),
-            mir::RecordLayout::Variant(variants) => variants
-                .iter()
-                .enumerate()
-                .map(|(i, v)| {
-                    let case = self.dbg_variant_case(ty, i, v)?;
-                    let case_name = StringAttribute::new(self.context, self.program.symbol(v.name));
-                    Some(dbg::record_member(self.context, case_name, case))
-                })
-                .collect(),
         };
-        self.dbg_building.borrow_mut().remove(&rec.symbol);
         Some(dbg::record_type(
             self.context,
             &members?,

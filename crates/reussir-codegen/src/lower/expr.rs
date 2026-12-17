@@ -285,11 +285,8 @@ pub(super) struct Lowerer<'c, 'p, 'tcx> {
     /// The codegen unit being emitted; functions outside it lower to
     /// declarations (see [`super::CodegenUnit`]).
     unit: super::CodegenUnit,
-    /// Record symbols whose debug composite is currently being built — the
-    /// recursion guard for [`debug`](super::debug). A type that reaches itself
-    /// (directly or through a boxed field) is emitted as a memberless
-    /// forward-declared composite instead of expanding forever.
-    pub(super) dbg_building: RefCell<FxHashSet<mir::Symbol>>,
+    /// The debug types built so far (see [`debug`](super::debug)).
+    pub(super) dbg_types: super::debug::DebugTypeCache<'c, 'tcx>,
     /// String-literal payloads by token, for `str.select` pattern emission.
     string_payloads: RapidHashMap<StringToken, &'p str>,
     /// How definitions map to LLVM linkage (see [`LinkagePolicy`]).
@@ -331,7 +328,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             cur_file: std::cell::Cell::new(FileId::ROOT),
             cur_symbol: std::cell::Cell::new(None),
             unit: super::CodegenUnit { index: 0, count: 1 },
-            dbg_building: RefCell::new(FxHashSet::default()),
+            dbg_types: super::debug::DebugTypeCache::new(),
             string_payloads: program
                 .string_literals
                 .iter()
