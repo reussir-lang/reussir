@@ -85,6 +85,12 @@ unsigned EquivalenceAnalysis::getIndex(Value value) {
 
 bool EquivalenceAnalysis::decideEquivalent(TypedValue<RefType> lhs,
                                            TypedValue<RefType> rhs) {
+  // The payload refs of two variants of one record start at one address,
+  // but they are different views: a projection or a load through them reads
+  // a different member. Only refs to the same element type are equivalent.
+  if (lhs.getType().getElementType() != rhs.getType().getElementType())
+    return false;
+
   // Case 1: refs projected at the same index from equivalent parents.
   auto lhsProjOp =
       llvm::dyn_cast_if_present<ReussirRefProjectOp>(lhs.getDefiningOp());
