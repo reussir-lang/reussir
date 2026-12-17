@@ -21,8 +21,11 @@ import std::option::Option;
 import std::result::Result;
 import std::console::{Ansi, Color, ColorChoice, Stream};
 import std::text::Text;
+import std::format::utf8::Utf8Check;
+import core::ptr::{self, Generic, PtrArithFlag};
 
 mod optimal;
+mod utf8;
 
 /// How optional breaks owned by a group are chosen.
 pub enum [value] BreakMode { Consistent, Fill }
@@ -277,17 +280,25 @@ fn field_formats(fields: List<Field>) -> List<Format> {
     reversed.reverse()
 }
 
-fn text_info(text: Text) -> (u64, bool) {
-    let (_, width, multiline) = while [i = (0 as u64), n = (0 as u64), lines = false] (i < text.len()) {
-        let (ch, next) = text.decode_char(i).unwrap_or_panic();
-        (next, n + 1, lines || ch == '\n')
-    };
-    (width, multiline)
+// One when `byte` starts a character and zero for a continuation byte. Width
+// counts characters. A line feed byte is never part of a longer character.
+fn character_start(byte: u8) -> u64 {
+    if (byte & 192) == 128 { 0 } else { 1 }
 }
 
+fn byte_at(bytes: ConstPtr<Generic>, at: u64) -> u8 {
+    ptr::load(ptr::offset(bytes, at as i64, PtrArithFlag::Inbounds))
+}
+
+// The width of `s`. Panics when `s` has a line feed or is not UTF-8.
 fn fragment_width(s: str) -> u64 {
-    let (width, lines) = text_info(Text::Literal(s));
-    if lines { core::intrinsic::panic::panic() } else { width }
+    let length = core::intrinsic::str::len(s);
+    let (_, check, width, lines) = while [i = (0 as u64), check = Utf8Check::new(),
+        width = (0 as u64), lines = false] (i < length) {
+        let byte = core::intrinsic::str::byte_at(s, i);
+        (i + 1, check.read(byte), width + character_start(byte), lines || byte == 10)
+    };
+    if lines || !check.is_complete() { core::intrinsic::panic::panic() } else { width }
 }
 
 struct [value] BreakWidths { flat: u64, before: u64, after: u64 }
@@ -324,19 +335,31 @@ enum Token {
 }
 enum Task { Visit(Format), Emit(Token) }
 
+// Panics when `text` is not UTF-8.
 fn text_tokens(text: Text, out: List<Token>) -> List<Token> {
-    let (end, start, width, tokens) = while [i = (0 as u64), start = (0 as u64),
-        width = (0 as u64), tokens = out] (i < text.len()) {
-        let (scalar, next) = text.decode_char(i).unwrap_or_panic();
-        if scalar == '\n' {
+    let end = text.len();
+    // A data pointer keeps nothing alive. The text is held by one more
+    // reference while its bytes are read, which is given back after the
+    // last read.
+    core::object::unsafe_inc(text);
+    let bytes = text.unsafe_data_ptr();
+    let (_, check, start, width, tokens) = while [i = (0 as u64), check = Utf8Check::new(),
+        start = (0 as u64), width = (0 as u64), tokens = out] (i < end) {
+        let byte = byte_at(bytes, i);
+        if byte == 10 {
             let tokens = if i == start { tokens } else {
                 List::Cons(Token::Text(text, start, i, width), tokens)
             };
-            (next, next, 0, List::Cons(Token::Hardline, tokens))
-        } else { (next, start, width + 1, tokens) }
+            (i + 1, check.read(byte), i + 1, 0, List::Cons(Token::Hardline, tokens))
+        } else {
+            (i + 1, check.read(byte), start, width + character_start(byte), tokens)
+        }
     };
-    if start == end { tokens } else {
-        List::Cons(Token::Text(text, start, end, width), tokens)
+    core::object::unsafe_dec(text);
+    match start == end {
+        _ if !check.is_complete() => core::intrinsic::panic::panic(),
+        true => tokens,
+        false => List::Cons(Token::Text(text, start, end, width), tokens)
     }
 }
 
