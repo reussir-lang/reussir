@@ -1,0 +1,58 @@
+// RUN: %rrc %s -O none -g --emit llvm-ir -o %t.ll
+// RUN: %FileCheck %s --check-prefix=DAG --implicit-check-not='name: "_RC3D31$box"' < %t.ll
+// RUN: %FileCheck %s --check-prefix=VAR --implicit-check-not='!DILocalVariable(name: "rest"' < %t.ll
+
+// The two fields of `Dk` are both `Dk-1`, so `D32` reaches `D0` by 2^32
+// paths. Debug info describes each record type once, so this compiles fast.
+pub struct D0(u64);
+pub struct D1(D0, D0);
+pub struct D2(D1, D1);
+pub struct D3(D2, D2);
+pub struct D4(D3, D3);
+pub struct D5(D4, D4);
+pub struct D6(D5, D5);
+pub struct D7(D6, D6);
+pub struct D8(D7, D7);
+pub struct D9(D8, D8);
+pub struct D10(D9, D9);
+pub struct D11(D10, D10);
+pub struct D12(D11, D11);
+pub struct D13(D12, D12);
+pub struct D14(D13, D13);
+pub struct D15(D14, D14);
+pub struct D16(D15, D15);
+pub struct D17(D16, D16);
+pub struct D18(D17, D17);
+pub struct D19(D18, D18);
+pub struct D20(D19, D19);
+pub struct D21(D20, D20);
+pub struct D22(D21, D21);
+pub struct D23(D22, D22);
+pub struct D24(D23, D23);
+pub struct D25(D24, D24);
+pub struct D26(D25, D25);
+pub struct D27(D26, D26);
+pub struct D28(D27, D27);
+pub struct D29(D28, D28);
+pub struct D30(D29, D29);
+pub struct D31(D30, D30);
+pub struct D32(D31, D31);
+
+// DAG: !DICompositeType(tag: DW_TAG_structure_type, name: "_RC3D31$box",
+pub fn first(d: D32) -> u64 { d.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0 }
+
+pub struct [shared] Box { value: i64, pad: i64 }
+pub enum List { Nil, Cons(i64, List) }
+
+// Conversion gives each op of `rest` the location of `rest`, and more than
+// one of them is used outside. The variable is declared once.
+// VAR: !DILocalVariable(name: "rest",
+fn build(n: i64, b: Box) -> List {
+    if n == 0 { List::Cons(b.value, List::Nil) } else {
+        let fresh = Box { value: n, pad: 0 };
+        let rest = build(n - 1, fresh);
+        List::Cons(b.value + fresh.value, rest)
+    }
+}
+
+pub fn run(n: i64) -> List { build(n, Box { value: 0, pad: 0 }) }

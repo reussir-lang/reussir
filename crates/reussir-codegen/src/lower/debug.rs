@@ -151,7 +151,26 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     /// Build the debug type attribute for a ground MIR type, or `None` if it has
     /// no representation the conversion pass handles yet (boxed records,
     /// closures, strings, ...).
+    ///
+    /// The result is kept and used again. A result that holds the placeholder
+    /// of an enclosing record (see [`Self::dbg_record`]) is correct only inside
+    /// that record, so it is not kept.
     pub(super) fn dbg_type(&self, ty: Ty<'tcx>) -> Option<Attribute<'c>> {
+        if let Some(&attr) = self.dbg_types.borrow().get(&ty) {
+            return attr;
+        }
+        let depth = self.dbg_building.borrow().len();
+        let outer = self.dbg_outermost_placeholder.replace(usize::MAX);
+        let attr = self.dbg_type_impl(ty);
+        let inner = self.dbg_outermost_placeholder.get();
+        self.dbg_outermost_placeholder.set(outer.min(inner));
+        if inner >= depth {
+            self.dbg_types.borrow_mut().insert(ty, attr);
+        }
+        attr
+    }
+
+    fn dbg_type_impl(&self, ty: Ty<'tcx>) -> Option<Attribute<'c>> {
         let mlir = self.tys.mlir_ty(ty).ok()?;
         match *ty.kind() {
             TyKind::Int(IntTy::Signed(w)) => Some(dbg::int_type(
@@ -299,7 +318,14 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         let is_variant = matches!(rec.layout, mir::RecordLayout::Variant(_));
         // Recursion guard: a record already being expanded reappears as an empty
         // (forward-declared) composite rather than recursing forever.
-        if !self.dbg_building.borrow_mut().insert(rec.symbol) {
+        let building = self
+            .dbg_building
+            .borrow()
+            .iter()
+            .position(|&s| s == rec.symbol);
+        if let Some(index) = building {
+            let outermost = self.dbg_outermost_placeholder.get().min(index);
+            self.dbg_outermost_placeholder.set(outermost);
             return Some(dbg::record_type(
                 self.context,
                 &[],
@@ -308,6 +334,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 name,
             ));
         }
+        self.dbg_building.borrow_mut().push(rec.symbol);
         let members = match rec.layout {
             // An opaque `#[ffi]` box: no visible members.
             mir::RecordLayout::Opaque { .. } => Some(Vec::new()),
@@ -322,7 +349,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 })
                 .collect(),
         };
-        self.dbg_building.borrow_mut().remove(&rec.symbol);
+        self.dbg_building.borrow_mut().pop();
         Some(dbg::record_type(
             self.context,
             &members?,
