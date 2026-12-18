@@ -19,6 +19,8 @@
 
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/DenseSet.h>
+#include <llvm/ADT/STLExtras.h>
+#include <llvm/ADT/ScopeExit.h>
 #include <llvm/ADT/TypeSwitch.h>
 #include <llvm/BinaryFormat/Dwarf.h>
 #include <llvm/Support/MathExtras.h>
@@ -27,6 +29,10 @@
 #include <mlir/Dialect/LLVMIR/LLVMAttrs.h>
 #include <mlir/Dialect/LLVMIR/LLVMDialect.h>
 #include <mlir/IR/BuiltinOps.h>
+
+#include <algorithm>
+#include <limits>
+#include <utility>
 
 namespace reussir {
 
@@ -100,30 +106,81 @@ uint64_t boxedViewOffset(const mlir::DataLayout &dataLayout,
   return llvm::alignTo(headerWords * indexSize, payloadAlign);
 }
 
-// State for emitting recursive record debug types. A record's debug attr is
-// re-entered on a recursive field (the frontend hands us a memberless,
-// same-named placeholder to break its own recursion); MLIR attributes are
-// immutable and cannot reference themselves directly, so the cycle is expressed
-// with the `DIRecursiveTypeAttrInterface`: the outer composite is tagged with a
-// `recId` and the recursive reference becomes a `getRecSelf(recId)` placeholder
-// that LLVM stitches back to the outer composite. `ancestors` maps a record
-// name to the `recId` of the occurrence currently being built; `used` records
-// which of those were actually referenced, so only genuinely recursive
-// composites carry a `recId`.
-struct RecursionState {
-  llvm::DenseMap<mlir::StringAttr, mlir::DistinctAttr> ancestors;
-  llvm::DenseSet<mlir::DistinctAttr> used;
+// The translation state of one module. Record debug types form a DAG: one
+// record can occur many times in the types of a program. The pass keeps each
+// translated type and uses it again, so it translates a record once per file.
+//
+// A recursive record refers back to itself. The frontend puts a memberless
+// placeholder with the same name at the recursion point. MLIR attributes are
+// immutable and cannot reference themselves directly, so the cycle is
+// expressed with the `DIRecursiveTypeAttrInterface`: the enclosing composite
+// gets a `recId`, and the placeholder becomes `getRecSelf(recId)`, which LLVM
+// ties back to the enclosing composite. A translation that refers to an
+// enclosing record in this way is correct only inside that record, so the pass
+// does not keep it.
+struct TranslationState {
+  explicit TranslationState(mlir::ModuleOp moduleOp)
+      : moduleOp(moduleOp), dataLayout(moduleOp) {}
+
+  mlir::ModuleOp moduleOp;
+  // One data layout for the module, so that its size cache stays valid.
+  mlir::DataLayout dataLayout;
+  // The kept translations, by debug type and `DIFile`.
+  llvm::DenseMap<std::pair<mlir::Attribute, mlir::Attribute>, mlir::Attribute>
+      types;
+  // The records that are being translated, outermost first. A record gets a
+  // `recId` when a placeholder first refers to it.
+  llvm::SmallVector<std::pair<mlir::StringAttr, mlir::DistinctAttr>> open;
+  // The outermost entry of `open` that the current translation refers to.
+  size_t outermostReference = std::numeric_limits<size_t>::max();
 };
 
 template <typename RetType = mlir::Attribute>
-RetType translateDBGAttrToLLVM(mlir::ModuleOp moduleOp, mlir::Attribute dbgAttr,
+RetType
+translateDBGAttrUncached(TranslationState &state, mlir::Attribute dbgAttr,
+                         mlir::LLVM::DIFileAttr diFile,
+                         mlir::LLVM::DICompileUnitAttr diCU,
+                         mlir::LLVM::LLVMFuncOp funcOp,
+                         mlir::LLVM::DIScopeAttr funcScope, mlir::Location loc);
+
+// Translates `dbgAttr`, and keeps the result if it is a debug type that does
+// not refer to an enclosing record.
+template <typename RetType = mlir::Attribute>
+RetType translateDBGAttrToLLVM(TranslationState &state, mlir::Attribute dbgAttr,
                                mlir::LLVM::DIFileAttr diFile,
                                mlir::LLVM::DICompileUnitAttr diCU,
                                mlir::LLVM::LLVMFuncOp funcOp,
                                mlir::LLVM::DIScopeAttr funcScope,
-                               mlir::Location loc,
-                               RecursionState *recState = nullptr) {
-  mlir::DataLayout dataLayout{moduleOp};
+                               mlir::Location loc) {
+  if (!llvm::isa_and_present<DBGIntTypeAttr, DBGFPTypeAttr, DBGRecordTypeAttr,
+                             DBGBoxedTypeAttr>(dbgAttr))
+    return translateDBGAttrUncached<RetType>(state, dbgAttr, diFile, diCU,
+                                             funcOp, funcScope, loc);
+  std::pair<mlir::Attribute, mlir::Attribute> key{dbgAttr, diFile};
+  if (auto it = state.types.find(key); it != state.types.end())
+    return llvm::dyn_cast_if_present<RetType>(it->second);
+  size_t depth = state.open.size();
+  size_t outer = std::exchange(state.outermostReference,
+                               std::numeric_limits<size_t>::max());
+  mlir::Attribute result = translateDBGAttrUncached(
+      state, dbgAttr, diFile, diCU, funcOp, funcScope, loc);
+  size_t inner = state.outermostReference;
+  state.outermostReference = std::min(outer, inner);
+  if (inner >= depth)
+    state.types.try_emplace(key, result);
+  return llvm::dyn_cast_if_present<RetType>(result);
+}
+
+template <typename RetType>
+RetType translateDBGAttrUncached(TranslationState &state,
+                                 mlir::Attribute dbgAttr,
+                                 mlir::LLVM::DIFileAttr diFile,
+                                 mlir::LLVM::DICompileUnitAttr diCU,
+                                 mlir::LLVM::LLVMFuncOp funcOp,
+                                 mlir::LLVM::DIScopeAttr funcScope,
+                                 mlir::Location loc) {
+  mlir::ModuleOp moduleOp = state.moduleOp;
+  mlir::DataLayout &dataLayout = state.dataLayout;
   return llvm::dyn_cast_if_present<RetType>(
       llvm::TypeSwitch<mlir::Attribute, mlir::Attribute>(dbgAttr)
           .template Case<DBGFPTypeAttr>([&](DBGFPTypeAttr fptAttr) {
@@ -158,16 +215,28 @@ RetType translateDBGAttrToLLVM(mlir::ModuleOp moduleOp, mlir::Attribute dbgAttr,
             // occurrence's `recId` instead of expanding again — LLVM resolves
             // it back to the enclosing composite, giving the recursive field a
             // real pointee type the debugger can descend.
-            RecursionState localState;
-            RecursionState *state = recState ? recState : &localState;
-            if (auto it = state->ancestors.find(name);
-                it != state->ancestors.end()) {
-              state->used.insert(it->second);
+            auto *open = llvm::find_if(
+                state.open, [&](auto &entry) { return entry.first == name; });
+            if (open != state.open.end()) {
+              if (!open->second)
+                open->second =
+                    mlir::DistinctAttr::create(mlir::UnitAttr::get(ctx));
+              state.outermostReference =
+                  std::min<size_t>(state.outermostReference,
+                                   std::distance(state.open.begin(), open));
               return mlir::Attribute(
-                  mlir::LLVM::DICompositeTypeAttr::getRecSelf(it->second));
+                  mlir::LLVM::DICompositeTypeAttr::getRecSelf(open->second));
             }
-            auto recId = mlir::DistinctAttr::create(mlir::UnitAttr::get(ctx));
-            state->ancestors.insert({name, recId});
+            size_t openIndex = state.open.size();
+            state.open.push_back({name, {}});
+            llvm::scope_exit close([&] { state.open.pop_back(); });
+            // Gives the composite its `recId` if a member refers back to it.
+            auto finish = [&](mlir::LLVM::DICompositeTypeAttr composite)
+                -> mlir::Attribute {
+              if (mlir::DistinctAttr recId = state.open[openIndex].second)
+                return composite.withRecId(recId);
+              return composite;
+            };
 
             auto makeComposite =
                 [&](unsigned tag, mlir::StringAttr name, uint64_t sizeInBits,
@@ -195,8 +264,7 @@ RetType translateDBGAttrToLLVM(mlir::ModuleOp moduleOp, mlir::Attribute dbgAttr,
                 -> std::optional<
                     std::tuple<mlir::LLVM::DITypeAttr, uint64_t, uint64_t>> {
               auto diType = translateDBGAttrToLLVM<mlir::LLVM::DITypeAttr>(
-                  moduleOp, typeAttr, diFile, diCU, funcOp, funcScope, loc,
-                  state);
+                  state, typeAttr, diFile, diCU, funcOp, funcScope, loc);
               if (!diType)
                 return std::nullopt;
               if (auto boxed = llvm::dyn_cast<DBGBoxedTypeAttr>(typeAttr)) {
@@ -459,11 +527,7 @@ RetType translateDBGAttrToLLVM(mlir::ModuleOp moduleOp, mlir::Attribute dbgAttr,
               auto composite =
                   makeComposite(llvm::dwarf::DW_TAG_structure_type, name,
                                 viewSizeBits, alignInBits, members);
-              state->ancestors.erase(name);
-              if (!state->used.contains(recId))
-                return composite;
-              return mlir::cast<mlir::LLVM::DICompositeTypeAttr>(
-                  composite.withRecId(recId));
+              return finish(composite);
             }
 
             // A compound record: translate the fields, then place them at
@@ -506,11 +570,7 @@ RetType translateDBGAttrToLLVM(mlir::ModuleOp moduleOp, mlir::Attribute dbgAttr,
                   /*flags=*/mlir::LLVM::DIFlags::Zero, /*extraData=*/nullptr));
             auto composite = makeComposite(llvm::dwarf::DW_TAG_class_type, name,
                                            sizeInBits, alignInBits, members);
-            state->ancestors.erase(name);
-            if (!state->used.contains(recId))
-              return composite;
-            return mlir::cast<mlir::LLVM::DICompositeTypeAttr>(
-                composite.withRecId(recId));
+            return finish(composite);
           })
           // A boxed value is presented as its payload composite; the pointer is
           // dereferenced (and the header skipped) by the `dbg.declare`'s
@@ -518,47 +578,49 @@ RetType translateDBGAttrToLLVM(mlir::ModuleOp moduleOp, mlir::Attribute dbgAttr,
           .template Case<DBGBoxedTypeAttr>(
               [&](DBGBoxedTypeAttr boxed) -> mlir::Attribute {
                 return translateDBGAttrToLLVM<mlir::LLVM::DITypeAttr>(
-                    moduleOp, boxed.getDbgType(), diFile, diCU, funcOp,
-                    funcScope, loc, recState);
+                    state, boxed.getDbgType(), diFile, diCU, funcOp, funcScope,
+                    loc);
               })
-          .template Case<DBGSubprogramAttr>([&](DBGSubprogramAttr spAttr)
-                                                -> mlir::Attribute {
-            auto linkageName = funcOp.getSymNameAttr();
-            llvm::SmallVector<mlir::LLVM::DINodeAttr> argTypes;
-            for (auto paramAttr : spAttr.getTypeParams()) {
-              auto paramTy = translateDBGAttrToLLVM<mlir::LLVM::DITypeAttr>(
-                  moduleOp, paramAttr, diFile, diCU, funcOp, funcScope, loc);
-              if (!paramTy)
-                return nullptr;
-              argTypes.push_back(paramTy);
-            }
-            // TODO: function type is not emitted now
-            auto emptyRoutine = mlir::LLVM::DISubroutineTypeAttr::get(
-                moduleOp.getContext(), {});
-            // Extract the line from the function's location. The fifth and
-            // sixth arguments are `line` and `scopeLine` (both lines) — not
-            // line/column.
-            auto [line, col] = extractLineCol(loc);
-            (void)col;
-            auto res = mlir::LLVM::DISubprogramAttr::get(
-                moduleOp.getContext(),
-                mlir::DistinctAttr::create(
-                    mlir::UnitAttr::get(moduleOp.getContext())),
-                false,
-                mlir::DistinctAttr::create(
-                    mlir::UnitAttr::get(moduleOp.getContext())),
-                diCU, diFile, spAttr.getRawName(), linkageName, diFile, line,
-                /*scopeLine=*/line, mlir::LLVM::DISubprogramFlags::Definition,
-                emptyRoutine, {}, {});
+          .template Case<DBGSubprogramAttr>(
+              [&](DBGSubprogramAttr spAttr) -> mlir::Attribute {
+                auto linkageName = funcOp.getSymNameAttr();
+                llvm::SmallVector<mlir::LLVM::DINodeAttr> argTypes;
+                for (auto paramAttr : spAttr.getTypeParams()) {
+                  auto paramTy = translateDBGAttrToLLVM<mlir::LLVM::DITypeAttr>(
+                      state, paramAttr, diFile, diCU, funcOp, funcScope, loc);
+                  if (!paramTy)
+                    return nullptr;
+                  argTypes.push_back(paramTy);
+                }
+                // TODO: function type is not emitted now
+                auto emptyRoutine = mlir::LLVM::DISubroutineTypeAttr::get(
+                    moduleOp.getContext(), {});
+                // Extract the line from the function's location. The fifth and
+                // sixth arguments are `line` and `scopeLine` (both lines) — not
+                // line/column.
+                auto [line, col] = extractLineCol(loc);
+                (void)col;
+                auto res = mlir::LLVM::DISubprogramAttr::get(
+                    moduleOp.getContext(),
+                    mlir::DistinctAttr::create(
+                        mlir::UnitAttr::get(moduleOp.getContext())),
+                    false,
+                    mlir::DistinctAttr::create(
+                        mlir::UnitAttr::get(moduleOp.getContext())),
+                    diCU, diFile, spAttr.getRawName(), linkageName, diFile,
+                    line,
+                    /*scopeLine=*/line,
+                    mlir::LLVM::DISubprogramFlags::Definition, emptyRoutine, {},
+                    {});
 
-            return res;
-          })
+                return res;
+              })
           .template Case<DBGLocalVarAttr>(
               [&](DBGLocalVarAttr localVarAttr) -> mlir::Attribute {
                 auto underlyingTy =
                     getUnderlyingTypeFromDbgAttr(localVarAttr.getDbgType());
                 auto varType = translateDBGAttrToLLVM<mlir::LLVM::DITypeAttr>(
-                    moduleOp, localVarAttr.getDbgType(), diFile, diCU, funcOp,
+                    state, localVarAttr.getDbgType(), diFile, diCU, funcOp,
                     funcScope, loc);
                 if (!varType)
                   return nullptr;
@@ -581,7 +643,7 @@ RetType translateDBGAttrToLLVM(mlir::ModuleOp moduleOp, mlir::Attribute dbgAttr,
                 auto underlyingTy =
                     getUnderlyingTypeFromDbgAttr(funcArgAttr.getDbgType());
                 auto varType = translateDBGAttrToLLVM<mlir::LLVM::DITypeAttr>(
-                    moduleOp, funcArgAttr.getDbgType(), diFile, diCU, funcOp,
+                    state, funcArgAttr.getDbgType(), diFile, diCU, funcOp,
                     funcScope, loc);
                 if (!varType)
                   return nullptr;
@@ -621,7 +683,7 @@ void spillAndDeclare(mlir::OpBuilder &builder, mlir::Location loc,
 // If `dbgType` describes a boxed (`[shared]`) value, return the `DIExpression`
 // that reaches the payload from the slot holding the `rc` pointer: dereference
 // the pointer, then skip the box header. Otherwise an empty expression.
-mlir::LLVM::DIExpressionAttr boxedExpr(mlir::ModuleOp moduleOp,
+mlir::LLVM::DIExpressionAttr boxedExpr(TranslationState &state,
                                        mlir::Attribute dbgType) {
   auto boxed = llvm::dyn_cast_if_present<DBGBoxedTypeAttr>(dbgType);
   if (!boxed)
@@ -629,8 +691,8 @@ mlir::LLVM::DIExpressionAttr boxedExpr(mlir::ModuleOp moduleOp,
   auto payloadTy = getUnderlyingTypeFromDbgAttr(boxed.getDbgType());
   if (!payloadTy)
     return {};
-  auto *context = moduleOp.getContext();
-  mlir::DataLayout dataLayout{moduleOp};
+  auto *context = state.moduleOp.getContext();
+  mlir::DataLayout &dataLayout = state.dataLayout;
   // Dereference the rc pointer, then skip to the data the payload composite
   // describes: past the box header (one ref-count word shared, three words
   // regional), or to the tag-first view (record + 4) for a fused-header
@@ -665,6 +727,7 @@ void lowerFusedDBGAttributeInLocations(mlir::ModuleOp moduleOp) {
       llvm::dwarf::DW_LANG_Rust, llvmDIFileAttr,
       mlir::StringAttr::get(context, "reussir"), true,
       mlir::LLVM::DIEmissionKind::Full);
+  TranslationState state(moduleOp);
   mlir::OpBuilder builder(moduleOp);
   moduleOp->walk([&](mlir::LLVM::LLVMFuncOp funcOp) {
     mlir::LocationAttr funcLoc = funcOp->getLoc();
@@ -690,8 +753,8 @@ void lowerFusedDBGAttributeInLocations(mlir::ModuleOp moduleOp) {
       }
 
       auto subprogram = translateDBGAttrToLLVM<mlir::LLVM::DISubprogramAttr>(
-          moduleOp, fused.getMetadata(), funcFileAttr, dbgCompileUnitAttr,
-          funcOp, nullptr, funcLoc);
+          state, fused.getMetadata(), funcFileAttr, dbgCompileUnitAttr, funcOp,
+          nullptr, funcLoc);
       if (subprogram) {
         auto updated =
             mlir::FusedLoc::get(context, fused.getLocations(), subprogram);
@@ -734,7 +797,7 @@ void lowerFusedDBGAttributeInLocations(mlir::ModuleOp moduleOp) {
           if (auto funcArgAttr = mlir::dyn_cast<DBGFuncArgAttr>(argAttr)) {
             auto translated =
                 translateDBGAttrToLLVM<mlir::LLVM::DILocalVariableAttr>(
-                    moduleOp, funcArgAttr, funcFileAttr, dbgCompileUnitAttr,
+                    state, funcArgAttr, funcFileAttr, dbgCompileUnitAttr,
                     funcOp, subprogram, updatedFuncLoc);
             if (translated &&
                 idx + implicitLeadingArgs < funcOp.getNumArguments()) {
@@ -756,7 +819,7 @@ void lowerFusedDBGAttributeInLocations(mlir::ModuleOp moduleOp) {
                   /*line=*/0, /*column=*/0);
               spillAndDeclare(builder, prologueLoc, context, argValue,
                               translated,
-                              boxedExpr(moduleOp, funcArgAttr.getDbgType()));
+                              boxedExpr(state, funcArgAttr.getDbgType()));
             }
           }
         }
@@ -780,6 +843,11 @@ void lowerFusedDBGAttributeInLocations(mlir::ModuleOp moduleOp) {
           toDeclare;
       llvm::SmallVector<std::pair<mlir::Operation *, mlir::Location>> toStrip;
       llvm::DenseSet<mlir::Attribute> declared;
+      // Conversion gives each op of an expanded definition the same location,
+      // so each variable is translated once.
+      llvm::DenseMap<std::pair<mlir::Attribute, mlir::Attribute>,
+                     mlir::LLVM::DILocalVariableAttr>
+          variables;
       funcOp->walk([&](mlir::Operation *op) {
         auto innerFused =
             llvm::dyn_cast_if_present<mlir::FusedLoc>(op->getLoc());
@@ -789,9 +857,14 @@ void lowerFusedDBGAttributeInLocations(mlir::ModuleOp moduleOp) {
         // A fused location need not carry metadata at all.
         if (!meta)
           return;
-        auto localVar = translateDBGAttrToLLVM<mlir::LLVM::DILocalVariableAttr>(
-            moduleOp, meta, funcFileAttr, dbgCompileUnitAttr, funcOp,
-            subprogram, op->getLoc());
+        auto [variable, inserted] =
+            variables.try_emplace({meta, mlir::LocationAttr(op->getLoc())});
+        if (inserted)
+          variable->second =
+              translateDBGAttrToLLVM<mlir::LLVM::DILocalVariableAttr>(
+                  state, meta, funcFileAttr, dbgCompileUnitAttr, funcOp,
+                  subprogram, op->getLoc());
+        auto localVar = variable->second;
         if (!localVar)
           return;
         mlir::Location varLoc = innerFused.getLocations().empty()
@@ -811,9 +884,8 @@ void lowerFusedDBGAttributeInLocations(mlir::ModuleOp moduleOp) {
         }
         if (escapes) {
           auto localVarAttr = llvm::dyn_cast<DBGLocalVarAttr>(meta);
-          auto expr = localVarAttr
-                          ? boxedExpr(moduleOp, localVarAttr.getDbgType())
-                          : mlir::LLVM::DIExpressionAttr{};
+          auto expr = localVarAttr ? boxedExpr(state, localVarAttr.getDbgType())
+                                   : mlir::LLVM::DIExpressionAttr{};
           toDeclare.push_back({op, varLoc, localVar, expr});
         } else {
           declared.erase(localVar);
