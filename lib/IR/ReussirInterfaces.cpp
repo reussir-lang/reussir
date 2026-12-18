@@ -15,7 +15,6 @@
 
 #include "Reussir/IR/ReussirInterfaces.h"
 #include "Reussir/Conversion/ClosureWpd.h"
-#include "Reussir/IR/ReussirAttrs.h"
 #include "Reussir/IR/ReussirDialect.h"
 #include "Reussir/IR/ReussirOps.h"
 #include "Reussir/IR/ReussirTypes.h"
@@ -24,7 +23,6 @@
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Metadata.h>
 #include <llvm/IR/Module.h>
-#include <mlir/IR/OpImplementation.h>
 #include <mlir/Target/LLVMIR/LLVMTranslationInterface.h>
 #include <mlir/Target/LLVMIR/ModuleTranslation.h>
 #include <mlir/Transforms/InliningUtils.h>
@@ -117,25 +115,10 @@ struct ReussirInlinerInterface : public mlir::DialectInlinerInterface {
     return !sourceRunsRegion || !dest->getParentOfType<ReussirRegionRunOp>();
   }
 };
-
-// Record debug types form a DAG: one record can occur many times in the types
-// of a program. The printer writes an attribute that has an alias one time, at
-// the top of the module, so each record debug type is printed once.
-struct ReussirOpAsmInterface : public mlir::OpAsmDialectInterface {
-  using OpAsmDialectInterface::OpAsmDialectInterface;
-  AliasResult getAlias(mlir::Attribute attr,
-                       llvm::raw_ostream &os) const final {
-    if (!llvm::isa<DBGRecordTypeAttr>(attr))
-      return AliasResult::NoAlias;
-    os << "dbg_record";
-    return AliasResult::OverridableAlias;
-  }
-};
 } // namespace
 
 void ReussirDialect::registerInterfaces() {
   addInterfaces<ReussirInlinerInterface>();
   addInterfaces<ReussirLLVMTranslation>();
-  addInterfaces<ReussirOpAsmInterface>();
 }
 } // namespace reussir
