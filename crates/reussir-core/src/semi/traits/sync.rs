@@ -137,7 +137,7 @@ pub struct Witness<'tcx> {
 /// shows: the labels repeat after the first levels.
 const SHOWN_GROWTH_LEVELS: usize = 6;
 
-impl Witness<'_> {
+impl<'tcx> Witness<'tcx> {
     /// Render as a diagnostic fragment: `` member `a.b` is <reason> `` (or
     /// `it is <reason>` for the root).
     pub fn describe(&self) -> String {
@@ -149,6 +149,48 @@ impl Witness<'_> {
                 self.reason.describe()
             ),
             (path, _) => format!("member `{}` is {}", path.join("."), self.reason.describe()),
+        }
+    }
+
+    /// The repair of the leaf, if one exists. `show` renders a type.
+    pub fn repair(&self, show: impl Fn(Ty<'tcx>) -> String) -> Option<String> {
+        match (self.reason, self.leaf.kind()) {
+            (
+                NotSyncReason::NonAtomicBox,
+                TyKind::Record { .. }
+                | TyKind::Array { .. }
+                | TyKind::DevArray { .. }
+                | TyKind::Closure { .. },
+            )
+            | (NotSyncReason::BigInt, _) => {
+                let leaf = show(self.leaf);
+                Some(format!(
+                    "`{leaf}` does not lift to its `Arc` form at this position; write the \
+                     type `Arc<{leaf}>` there"
+                ))
+            }
+            (
+                NotSyncReason::PlainCell | NotSyncReason::ExclusiveCell,
+                TyKind::Cell { elem, .. },
+            ) => {
+                let elem = show(*elem);
+                Some(format!(
+                    "a cell does not lift, because an `Arc` gives it no lock; use \
+                     `Mutex<{elem}>`, `RwLock<{elem}>` or `FlatLock<{elem}>`"
+                ))
+            }
+            (NotSyncReason::ForeignBox, _) => Some(
+                "an `#[ffi]` record has no `Arc` form: the foreign code owns its count".to_owned(),
+            ),
+            (
+                NotSyncReason::NonAtomicBox
+                | NotSyncReason::PlainCell
+                | NotSyncReason::ExclusiveCell
+                | NotSyncReason::KernelValue
+                | NotSyncReason::Regional
+                | NotSyncReason::DepthLimit,
+                _,
+            ) => None,
         }
     }
 }
@@ -326,6 +368,9 @@ impl<'e, 'tcx> Cx<'e, 'tcx> {
             | TyKind::Closure { .. } => self.refute(ty, NotSyncReason::NonAtomicBox),
             TyKind::Record { def, args, .. } => match self.env.default_cap(def) {
                 None => SyncVerdict::Blocked,
+                Some(DefaultCap::Shared) if self.env.foreign(def) => {
+                    self.refute(ty, NotSyncReason::ForeignBox)
+                }
                 Some(DefaultCap::Shared) => self.refute(ty, NotSyncReason::NonAtomicBox),
                 Some(DefaultCap::Regional) => self.refute(ty, NotSyncReason::Regional),
                 // A `[value]` record is inline storage: `Sync` iff its
@@ -606,10 +651,13 @@ mod tests {
                     tcx.mk_cell(leaf, CellKind::Mutex),
                     vec!["m", "the `Mutex` element"],
                 ),
-                (rec(tcx, 2), vec!["m"]),
-                (tcx.mk_nullable(rec(tcx, 2)), vec!["m"]),
             ];
-            for (member, path) in rows {
+            let foreign = [rec(tcx, 2), tcx.mk_nullable(rec(tcx, 2))];
+            let rows = rows
+                .into_iter()
+                .map(|(member, path)| (member, path, NotSyncReason::NonAtomicBox))
+                .chain(foreign.map(|member| (member, vec!["m"], NotSyncReason::ForeignBox)));
+            for (member, path, reason) in rows {
                 env.records.insert(
                     DefId(3),
                     (DefaultCap::Shared, Some(vec![("m".into(), member)])),
@@ -619,7 +667,7 @@ mod tests {
                     panic!("expected NotSync for {member:?}, got {verdict:?}");
                 };
                 assert_eq!(w.path, path, "{member:?}");
-                assert_eq!(w.reason, NotSyncReason::NonAtomicBox, "{member:?}");
+                assert_eq!(w.reason, reason, "{member:?}");
             }
         });
     }

@@ -5572,6 +5572,66 @@ pub struct Rect { pub w: i64 }",
     }
 
     #[test]
+    fn arc_wf_report_tells_the_repair() {
+        const DECLS: &str = "struct Leaf { x: i32 }\n\
+                             struct [value] Mid { leaf: Leaf }\n\
+                             #[ffi(rust = \"::std::string::String\")] struct Buf;\n";
+        let cases = [
+            (
+                "struct S { c: Cell<i32> }",
+                "member `c` is a plain `Cell`, which is unsynchronized; every member of an \
+                 `Arc` inner must be `Sync`\n\
+                 note: a cell does not lift, because an `Arc` gives it no lock; use \
+                 `Mutex<i32>`, `RwLock<i32>` or `FlatLock<i32>`",
+            ),
+            (
+                "struct S { c: RefCell<i32> }",
+                "member `c` is a `RefCell`, whose in-use guard is not atomic; every member \
+                 of an `Arc` inner must be `Sync`\n\
+                 note: a cell does not lift, because an `Arc` gives it no lock; use",
+            ),
+            (
+                "struct S { b: Buf }",
+                "member `b` is an opaque `#[ffi]` record, whose foreign box is never \
+                 atomic; every member of an `Arc` inner must be `Sync`\n\
+                 note: an `#[ffi]` record has no `Arc` form: the foreign code owns its count",
+            ),
+            (
+                "struct S { m: Mid }",
+                "member `m.leaf` is a plain `[shared]` rc box whose refcount is not atomic; \
+                 every member of an `Arc` inner must be `Sync`\n\
+                 note: `Leaf` does not lift to its `Arc` form at this position; write the \
+                 type `Arc<Leaf>` there",
+            ),
+            (
+                "struct S { t: (Leaf, i64) }",
+                "member `t.tuple field 0` is a plain `[shared]` rc box whose refcount is \
+                 not atomic; every member of an `Arc` inner must be `Sync`\n\
+                 note: `Leaf` does not lift to its `Arc` form at this position; write the \
+                 type `Arc<Leaf>` there",
+            ),
+            (
+                "struct S { a: Arc<[Leaf; 2]> }",
+                "member `a.the array element` is a plain `[shared]` rc box whose refcount \
+                 is not atomic; every member of an `Arc` inner must be `Sync`\n\
+                 note: `Leaf` does not lift to its `Arc` form at this position; write the \
+                 type `Arc<Leaf>` there",
+            ),
+            (
+                "struct S { m: Mutex<Leaf> }",
+                "member `m.the `Mutex` element` is a plain `[shared]` rc box whose \
+                 refcount is not atomic; every member of an `Arc` inner must be `Sync`\n\
+                 note: `Leaf` does not lift to its `Arc` form at this position; write the \
+                 type `Arc<Leaf>` there",
+            ),
+        ];
+        for (decl, needle) in cases {
+            let src = format!("{DECLS}{decl}\nfn f(s: Arc<S>) -> i32 {{ 0 }}");
+            assert!(has_error(&src, needle), "{decl}: {:#?}", reports_of(&src));
+        }
+    }
+
+    #[test]
     fn arc_of_recursive_enum_is_wf_via_scc_promotion() {
         // §3.3: Arc<List> selects the atomic instantiation of List's whole
         // recursive group — the Cons tail promotes to Arc<List<T>>

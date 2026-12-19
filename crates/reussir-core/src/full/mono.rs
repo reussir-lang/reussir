@@ -71,7 +71,7 @@ use crate::semi::ctxt::{
 };
 use crate::semi::hir::{self, CmpOp, DecisionTree, Expr, ExprKind, Function, SwitchCases};
 use crate::semi::resolve::DefTable;
-use crate::semi::traits::sync::{SyncEnv, SyncVerdict, wf_arc};
+use crate::semi::traits::sync::{SyncEnv, SyncVerdict, Witness, wf_arc};
 use crate::semi::ty::{BigIntTy, FpTy, IntTy, bigint_cast_rejection};
 use crate::semi::ty::{DefId, Flexivity, Ty, TyCtxt, TyKind};
 use crate::semi::ty_eval::arc_inner_rejection;
@@ -2396,11 +2396,12 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                     if let SyncVerdict::NotSync(w) = wf_arc(&env, inner)
                         && self.reported_arcs.insert(ty)
                     {
+                        let note = self.sync_repair_note(&w);
                         self.error(
                             span,
                             format!(
                                 "this instantiation grounds an `Arc` whose contents are not \
-                                 `Sync`: {}",
+                                 `Sync`: {}{note}",
                                 w.describe()
                             ),
                         );
@@ -2472,11 +2473,12 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                                 crate::semi::traits::sync::sync_verdict(&env, inner)
                                 && self.reported_arcs.insert(ty)
                             {
+                                let note = self.sync_repair_note(&w);
                                 self.error(
                                     span,
                                     format!(
                                         "this instantiation grounds a `{}` cell whose \
-                                         element is not `Sync`: {}",
+                                         element is not `Sync`: {}{note}",
                                         kind.surface_name(),
                                         w.describe()
                                     ),
@@ -2539,6 +2541,23 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             }
             _ => {}
         }
+    }
+
+    fn ty_printer(&self) -> crate::semi::ctxt::TyPrinter<'_> {
+        crate::semi::ctxt::TyPrinter {
+            generics: self.traits.env.unwrap_or(&[]),
+            resolver: self.resolver,
+            defs: self.defs,
+        }
+    }
+
+    /// The note line that tells the repair of a `!Sync` leaf, or nothing if
+    /// no repair exists.
+    fn sync_repair_note(&self, witness: &Witness<'tcx>) -> String {
+        let printer = self.ty_printer();
+        witness
+            .repair(|ty| printer.ty_display(ty))
+            .map_or_else(String::new, |repair| format!("\nnote: {repair}"))
     }
 
     /// Collect the records reachable from a ground type, pushing each *newly*

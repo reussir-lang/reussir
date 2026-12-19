@@ -1337,13 +1337,14 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     return;
                 }
                 if let SyncVerdict::NotSync(w) = sync_verdict(&ElabSyncEnv { el: self }, elem) {
+                    let note = self.sync_repair_note(&w);
                     self.error(
                         span,
                         format!(
                             "`{name}<{}>` is ill-formed: {}; the element of a \
                              lock-guarded cell must be `Sync` — the lock protects \
                              the stored slot, while clones of the element leave \
-                             the critical section",
+                             the critical section{note}",
                             self.ty_display(elem),
                             w.describe()
                         ),
@@ -1395,15 +1396,25 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return;
         }
         if let SyncVerdict::NotSync(w) = wf_arc(&ElabSyncEnv { el: self }, inner) {
+            let note = self.sync_repair_note(&w);
             self.error(
                 span,
                 format!(
-                    "`Arc<{}>` is ill-formed: {}; every member of an `Arc` inner must be `Sync`",
+                    "`Arc<{}>` is ill-formed: {}; every member of an `Arc` inner must be \
+                     `Sync`{note}",
                     self.ty_display(inner),
                     w.describe()
                 ),
             );
         }
+    }
+
+    /// The note line that tells the repair of a `!Sync` leaf, or nothing if
+    /// no repair exists.
+    fn sync_repair_note(&self, witness: &crate::semi::traits::sync::Witness<'tcx>) -> String {
+        witness
+            .repair(|ty| self.ty_display(ty))
+            .map_or_else(String::new, |repair| format!("\nnote: {repair}"))
     }
 
     /// Walk a signature or member type and wf-check every `Arc` node inside
