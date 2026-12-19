@@ -80,16 +80,10 @@ pub trait SyncEnv<'tcx> {
 /// No other kind does (*agentic-note*: design-thread-safety-s3-5).
 pub fn lifts_below_arc<'tcx>(env: &dyn SyncEnv<'tcx>, ty: Ty<'tcx>) -> bool {
     use crate::semi::ctxt::DefaultCap;
-    kind_lifts_below_arc(ty, |def| {
-        env.default_cap(def) == Some(DefaultCap::Shared) && !env.foreign(def)
-    })
-}
-
-/// [`lifts_below_arc`] for a caller that has no [`SyncEnv`]. `shared_box`
-/// tells whether a record is `[shared]` and not `#[ffi]`.
-pub fn kind_lifts_below_arc(ty: Ty<'_>, shared_box: impl FnOnce(DefId) -> bool) -> bool {
     match *ty.kind() {
-        TyKind::Record { def, .. } => shared_box(def),
+        TyKind::Record { def, .. } => {
+            env.default_cap(def) == Some(DefaultCap::Shared) && !env.foreign(def)
+        }
         TyKind::BigInt(_) | TyKind::Array { .. } | TyKind::Closure { .. } => true,
         // Scalars, `Arc`, cells, tuples, type parameters and kernel values.
         _ => false,
