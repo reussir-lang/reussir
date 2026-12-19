@@ -7,10 +7,10 @@
 
 // REQUIRES: openmp
 // RUN: %rrc %s -o %t.o --relocation-mode pic
-// RUN: %cc %openmp_flags %t.o %S/arc_lift_arrays_parallel.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %cc %openmp_flags %t.o %S/arc_lift_array_records_parallel.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
 // RUN: %t.exe | %FileCheck %s
 // RUN: %rrc %s -o %t.opt.o --relocation-mode pic -Oaggressive
-// RUN: %cc %openmp_flags %t.opt.o %S/arc_lift_arrays_parallel.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %cc %openmp_flags %t.opt.o %S/arc_lift_array_records_parallel.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
 // RUN: %t.opt.exe | %FileCheck %s
 
 // CHECK: shared Arc arrays: 1096040

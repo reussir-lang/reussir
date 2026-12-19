@@ -7,7 +7,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 //
 //===----------------------------------------------------------------------===//
-// Driver for arc_lift_arrays_parallel.rr: THREADS workers share one
+// Driver for arc_lift_array_records_parallel.rr: THREADS workers share one
 // `Arc<Config>`. `worker_ffi` takes its two scalar arguments directly;
 // `dup_ffi` returns its struct through a leading pointer and takes its
 // argument through a pointer to a packed argument struct, as in
