@@ -91,7 +91,8 @@ void eraseOrReplaceDecOp(ReussirRcDecOp decOp) {
 // Whether `op` releases an atomic box (the `rc.fetch_sub` of an expanded
 // decrement). After the release, a different thread can free the box and
 // each member that only the box kept alive. A retain must thus stay before
-// the release: a scan for a release to cancel stops at this op.
+// the release: the scan from an `rc.inc` stops at this op. The scan from the
+// retain of an integer stops there also, because the op writes a count.
 bool releasesAtomicBox(mlir::Operation *op) {
   return llvm::isa<ReussirRcFetchSubOp>(op);
 }
@@ -261,7 +262,7 @@ void cancelCountedWordRetains(mlir::func::FuncOp func,
     mlir::Value word = getRCGMPRetainedValue(retain);
     for (mlir::Operation *next = retain->getNextNode(); next;
          next = next->getNextNode()) {
-      if (isUnsafeRcOperation(next) || releasesAtomicBox(next))
+      if (isUnsafeRcOperation(next))
         break;
       if (auto ifOp = llvm::dyn_cast<mlir::scf::IfOp>(next)) {
         if (!ifOp->hasAttr(kExpandedDecrementAttr))
