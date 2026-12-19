@@ -2561,44 +2561,57 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
     /// discovered instance onto `worklist` (and into [`records`](Self::records)).
     /// Used to close the record set over fields; bounds nesting depth like
     /// [`enqueue`](Self::enqueue) so polymorphic recursion through a field trips
-    /// the limit rather than looping forever.
-    fn discover_records(&mut self, ty: Ty<'tcx>, worklist: &mut Vec<(DefId, &'tcx [Ty<'tcx>])>) {
+    /// the limit rather than looping forever. `span` is the record that
+    /// declares the member, in [`cur_file`](Self::cur_file).
+    fn discover_records(
+        &mut self,
+        ty: Ty<'tcx>,
+        span: Option<Span>,
+        worklist: &mut Vec<(DefId, &'tcx [Ty<'tcx>])>,
+    ) {
         match *ty.kind() {
             TyKind::Record { def, args, .. } => {
                 if self.records.insert((def, args)) {
                     let depth = args.iter().map(|&t| ty_depth(t)).max().unwrap_or(0);
-                    assert!(
-                        depth <= RECURSION_LIMIT,
-                        "monomorphize: record field nesting depth {depth} exceeds the \
-                         recursion limit ({RECURSION_LIMIT}); this is almost certainly \
-                         unbounded instantiation from polymorphic recursion through a field"
-                    );
+                    if depth > RECURSION_LIMIT {
+                        let shown = self.defs.path(def).display(self.resolver);
+                        self.error(
+                            span,
+                            format!(
+                                "type-argument nesting depth {depth} exceeds the recursion \
+                                 limit ({RECURSION_LIMIT}) while instantiating `{shown}`; this \
+                                 is almost certainly polymorphic recursion through a record \
+                                 member"
+                            ),
+                        );
+                        return;
+                    }
                     worklist.push((def, args));
                 }
                 for &arg in args {
-                    self.discover_records(arg, worklist);
+                    self.discover_records(arg, span, worklist);
                 }
             }
             TyKind::Closure { params, ret } => {
                 for &p in params {
-                    self.discover_records(p, worklist);
+                    self.discover_records(p, span, worklist);
                 }
-                self.discover_records(ret, worklist);
+                self.discover_records(ret, span, worklist);
             }
-            TyKind::Nullable(inner) => self.discover_records(inner, worklist),
-            TyKind::Cell { elem: inner, .. } => self.discover_records(inner, worklist),
-            TyKind::Arc(inner) => self.discover_records(inner, worklist),
+            TyKind::Nullable(inner) => self.discover_records(inner, span, worklist),
+            TyKind::Cell { elem: inner, .. } => self.discover_records(inner, span, worklist),
+            TyKind::Arc(inner) => self.discover_records(inner, span, worklist),
             TyKind::DevArray {
                 elem, placement, ..
             } => {
-                self.discover_records(elem, worklist);
-                self.discover_records(placement, worklist);
+                self.discover_records(elem, span, worklist);
+                self.discover_records(placement, span, worklist);
             }
-            TyKind::Future(ps) | TyKind::Tuple(ps) => {
-                ps.iter().for_each(|&p| self.discover_records(p, worklist))
-            }
+            TyKind::Future(ps) | TyKind::Tuple(ps) => ps
+                .iter()
+                .for_each(|&p| self.discover_records(p, span, worklist)),
             TyKind::Array { elem, .. } | TyKind::Tensor { elem, .. } => {
-                self.discover_records(elem, worklist)
+                self.discover_records(elem, span, worklist)
             }
             _ => {}
         }
@@ -2639,7 +2652,9 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             };
             for field_ty in field_tys {
                 let ground = self.ground.ty(field_ty, &subst);
-                self.discover_records(ground, &mut worklist);
+                let file = std::mem::replace(&mut self.cur_file, record.file);
+                self.discover_records(ground, record.span, &mut worklist);
+                self.cur_file = file;
                 // The member position is where an `Arc` can ground without
                 // ever appearing in a signature or expression type: a direct
                 // `Arc` slot is rejected at declaration, but one behind a
@@ -2747,6 +2762,9 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                         );
                     }
                     Some(_) => {}
+                    // The closure does not take the members of an instance
+                    // over the recursion limit, so the walk stops there too.
+                    None if !self.records.contains(&next) => {}
                     None => {
                         let succs = self.inline_value_instances(next.0, next.1);
                         color.insert(next, 1);
@@ -5209,6 +5227,41 @@ mod tests {
             reports
                 .iter()
                 .any(|m| m.contains("not a `[shared]` record, array, closure, or built-in integer")),
+            "{reports:#?}"
+        );
+    }
+
+    #[test]
+    fn reports_polymorphic_recursion_through_a_record_member() {
+        // Each `Deep` member needs one more instance of `Dbl`, so the closure
+        // of the record set does not end.
+        let src = r#"
+            pub struct Pair<T> { a: T, b: T }
+            pub enum Dbl<T> { Flat(T), Deep(Dbl<Pair<T>>) }
+            pub fn hold(d: Dbl<i64>) -> i64 { 0 }
+        "#;
+        let reports = mono_reports(src);
+        assert_eq!(reports.len(), 1, "{reports:#?}");
+        assert!(
+            reports[0].contains("recursion limit (128) while instantiating `Dbl`"),
+            "{reports:#?}"
+        );
+    }
+
+    #[test]
+    fn recursion_limit_ends_the_inline_value_walk() {
+        // `Wrap` stores each larger `Dbl` inline, so the infinite-size walk
+        // has the same chain as the closure of the record set.
+        let src = r#"
+            pub struct [value] Wrap<T> { x: T }
+            pub struct Pair<T> { a: T, b: T }
+            pub enum [value] Dbl<T> { Flat(T), Deep(Wrap<Dbl<Pair<T>>>) }
+            pub fn hold(d: Dbl<i64>) -> i64 { 0 }
+        "#;
+        let reports = mono_reports(src);
+        assert_eq!(reports.len(), 1, "{reports:#?}");
+        assert!(
+            reports[0].contains("recursion limit (128) while instantiating `Wrap`"),
             "{reports:#?}"
         );
     }
