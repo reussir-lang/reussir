@@ -100,13 +100,20 @@ pub fn array_member_element(r: Arc<Row<Label>>) -> Label { cell(r) }
 
 // A generic record can declare the `Arc` type. The check runs where a
 // function instance reads through that member. An instance that only moves
-// the record has no report.
-pub struct Shelf<T> { w: Arc<W<T>> }
+// the record, or that reads a different member, has no report.
+pub struct Shelf<T> { w: Arc<W<T>>, n: i64 }
 // CHECK: Error: the instantiation `read<Label>` grounds an `Arc` whose contents are not `Sync`: member `x` of `Arc<W<T>>` has the type `T`, which does not lift in generic code; here `T` is `Label`, and it is a plain `[shared]` rc box whose refcount is not atomic
 // CHECK-NEXT: arc_lift_generic_errors.rr:[[#@LINE+1]]:
 fn read<T>(s: Shelf<T>) -> T { s.w.x }
 fn keep<T>(s: Shelf<T>) -> Shelf<T> { s }
+fn count<T>(s: Shelf<T>) -> i64 { s.n }
+fn count_by_pattern<T>(s: Shelf<T>) -> i64 {
+    match s {
+        Shelf { n, .. } => n
+    }
+}
 pub fn declared_member(s: Shelf<Label>) -> Label { read(keep(s)) }
+pub fn other_member(s: Shelf<Label>, t: Shelf<Label>) -> i64 { count(s) + count_by_pattern(t) }
 
 // Each instance on the path from the ground call has a report. The report
 // of an instance that another instance makes comes last.
