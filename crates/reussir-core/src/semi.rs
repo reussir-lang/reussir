@@ -2974,6 +2974,27 @@ mod tests {
     }
 
     #[test]
+    fn arc_bigint_mismatch_tells_how_to_make_the_integer() {
+        check_with_bigint(
+            "pub struct Config { n: Nat }\n\
+             pub fn make(n: Nat) -> Arc<Config> { Arc<Config> { n: n } }",
+            |elab, _| {
+                let needle = "cannot reconcile thread-safety: expected `Arc<Nat>`, found `Nat`\n\
+                              note: below an `Arc`, a member of type `Nat` is lifted to its `Arc` \
+                              form, `Arc<Nat>`\n\
+                              note: a plain value is never re-colored; write an integer literal \
+                              or an operation on `Arc<Nat>` values where `Arc<Nat>` is expected, \
+                              or construct it as `Arc<Nat>::…`";
+                assert!(
+                    elab.reports.iter().any(|r| r.message.contains(needle)),
+                    "{:#?}",
+                    elab.reports
+                );
+            },
+        );
+    }
+
+    #[test]
     fn arc_bigint_receivers_lift_integer_methods() {
         // `Nat`/`Int` methods called on `Arc` receivers check against their
         // atomically colored signatures and select the atomic instances.
@@ -5633,8 +5654,8 @@ pub struct Rect { pub w: i64 }",
             has_error(
                 nest,
                 "`Arc<Nest<i64>>` is ill-formed: member \
-                 `Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.…` is a type that grows at \
-                 each level of its members, so the `Sync` check of it does not end"
+                 `Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.…` is nested in more than 64 \
+                 instances of the record `Nest`, and the `Sync` check stops at that number"
             ),
             "{:#?}",
             reports_of(nest)
@@ -5648,7 +5669,7 @@ pub struct Rect { pub w: i64 }",
             has_error(
                 root,
                 "`Arc<Root>` is ill-formed: member `g.Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.…` is \
-                 a type that grows at each level of its members"
+                 nested in more than 64 instances of the record `Grow`"
             ),
             "{:#?}",
             reports_of(root)

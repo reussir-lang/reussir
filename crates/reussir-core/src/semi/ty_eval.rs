@@ -1230,6 +1230,11 @@ impl<'tcx> SyncEnv<'tcx> for ElabSyncEnv<'_, '_, 'tcx> {
     fn foreign(&self, def: DefId) -> bool {
         self.el.records.get(&def).is_some_and(|r| r.ffi.is_some())
     }
+
+    fn record_name(&self, def: DefId) -> Option<String> {
+        let record = self.el.records.get(&def)?;
+        Some(self.el.sym(record.name).to_owned())
+    }
 }
 
 impl<'a, 'tcx> Elaborator<'a, 'tcx> {

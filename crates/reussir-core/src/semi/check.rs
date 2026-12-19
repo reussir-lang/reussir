@@ -298,6 +298,12 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 TyKind::Closure { .. } => {
                     format!("write a closure literal where `Arc<{shown}>` is expected")
                 }
+                TyKind::BigInt(_) => {
+                    format!(
+                        "write an integer literal or an operation on `Arc<{shown}>` values \
+                         where `Arc<{shown}>` is expected, or construct it as `Arc<{shown}>::…`"
+                    )
+                }
                 _ => format!("construct it as `Arc<{shown}>::…` from the start"),
             };
             message.push_str(&format!(

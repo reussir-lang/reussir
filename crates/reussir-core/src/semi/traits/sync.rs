@@ -66,6 +66,11 @@ pub trait SyncEnv<'tcx> {
     fn ground(&self, _ty: Ty<'tcx>) -> Option<Ty<'tcx>> {
         None
     }
+
+    /// The name of the record `def`, for a diagnostic.
+    fn record_name(&self, _def: DefId) -> Option<String> {
+        None
+    }
 }
 
 /// Whether a member of type `ty` lifts below an `Arc` box: it is read,
@@ -75,10 +80,16 @@ pub trait SyncEnv<'tcx> {
 /// No other kind does (*agentic-note*: design-thread-safety-s3-5).
 pub fn lifts_below_arc<'tcx>(env: &dyn SyncEnv<'tcx>, ty: Ty<'tcx>) -> bool {
     use crate::semi::ctxt::DefaultCap;
+    kind_lifts_below_arc(ty, |def| {
+        env.default_cap(def) == Some(DefaultCap::Shared) && !env.foreign(def)
+    })
+}
+
+/// [`lifts_below_arc`] for a caller that has no [`SyncEnv`]. `shared_box`
+/// tells whether a record is `[shared]` and not `#[ffi]`.
+pub fn kind_lifts_below_arc(ty: Ty<'_>, shared_box: impl FnOnce(DefId) -> bool) -> bool {
     match *ty.kind() {
-        TyKind::Record { def, .. } => {
-            env.default_cap(def) == Some(DefaultCap::Shared) && !env.foreign(def)
-        }
+        TyKind::Record { def, .. } => shared_box(def),
         TyKind::BigInt(_) | TyKind::Array { .. } | TyKind::Closure { .. } => true,
         // Scalars, `Arc`, cells, tuples, type parameters and kernel values.
         _ => false,
@@ -123,8 +134,7 @@ impl NotSyncReason {
             }
             NotSyncReason::BigInt => "an arbitrary-precision integer, whose refcount is not atomic",
             NotSyncReason::DepthLimit => {
-                "a type that grows at each level of its members, so the `Sync` check of it \
-                 does not end"
+                "nested in more instances of one record than the `Sync` check follows"
             }
         }
     }
@@ -153,6 +163,8 @@ pub struct Witness<'tcx> {
     pub reason: NotSyncReason,
     /// The member of generic code that has the leaf, if one has it.
     pub param: Option<ParamMember<'tcx>>,
+    /// The name of the record at the limit of a [`NotSyncReason::DepthLimit`].
+    pub record: Option<String>,
 }
 
 /// The number of member labels that the report of a [`NotSyncReason::DepthLimit`]
@@ -163,14 +175,25 @@ impl<'tcx> Witness<'tcx> {
     /// Render as a diagnostic fragment: `` member `a.b` is <reason> `` (or
     /// `it is <reason>` for the root).
     pub fn describe(&self) -> String {
+        let reason = self.reason_text();
         match (self.path.as_slice(), self.reason) {
-            ([], _) => format!("it is {}", self.reason.describe()),
+            ([], _) => format!("it is {reason}"),
             (path, NotSyncReason::DepthLimit) if path.len() > SHOWN_GROWTH_LEVELS => format!(
-                "member `{}.…` is {}",
-                path[..SHOWN_GROWTH_LEVELS].join("."),
-                self.reason.describe()
+                "member `{}.…` is {reason}",
+                path[..SHOWN_GROWTH_LEVELS].join(".")
             ),
-            (path, _) => format!("member `{}` is {}", path.join("."), self.reason.describe()),
+            (path, _) => format!("member `{}` is {reason}", path.join(".")),
+        }
+    }
+
+    /// The reason as a diagnostic fragment.
+    pub fn reason_text(&self) -> String {
+        match (self.reason, &self.record) {
+            (NotSyncReason::DepthLimit, Some(record)) => format!(
+                "nested in more than {SELECT_DEPTH_LIMIT} instances of the record `{record}`, \
+                 and the `Sync` check stops at that number"
+            ),
+            (reason, _) => reason.describe().to_owned(),
         }
     }
 
@@ -287,6 +310,7 @@ impl<'e, 'tcx> Cx<'e, 'tcx> {
             leaf,
             reason,
             param: self.param,
+            record: None,
         })
     }
 
@@ -377,7 +401,13 @@ impl<'e, 'tcx> Cx<'e, 'tcx> {
         let depth = self.depth(ty);
         let (open, first) = self.open.get(&def).copied().unwrap_or((0, depth));
         if open >= SELECT_DEPTH_LIMIT && depth >= first + SELECT_DEPTH_LIMIT {
-            return self.refute(ty, NotSyncReason::DepthLimit);
+            return SyncVerdict::NotSync(Witness {
+                path: self.path.clone(),
+                leaf: ty,
+                reason: NotSyncReason::DepthLimit,
+                param: self.param,
+                record: self.env.record_name(def),
+            });
         }
         let Some(members) = self.env.members(def, args) else {
             return SyncVerdict::Blocked;
@@ -864,8 +894,8 @@ mod tests {
             assert_eq!(w.path.len(), SELECT_DEPTH_LIMIT);
             assert_eq!(
                 w.describe(),
-                "member `Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.…` is a type that grows \
-                 at each level of its members, so the `Sync` check of it does not end"
+                "member `Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.…` is nested in more \
+                 instances of one record than the `Sync` check follows"
             );
         });
     }

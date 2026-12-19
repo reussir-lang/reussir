@@ -1298,6 +1298,11 @@ impl<'tcx> SyncEnv<'tcx> for MonoSyncEnv<'_, 'tcx> {
         })
     }
 
+    fn record_name(&self, def: DefId) -> Option<String> {
+        let record = self.record_defs.get(&def)?;
+        Some(self.resolver.resolve(record.name).to_owned())
+    }
+
     fn ground(&self, ty: Ty<'tcx>) -> Option<Ty<'tcx>> {
         self.instance.map(|subst| self.ground.ty(ty, subst))
     }
@@ -2718,6 +2723,18 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         }
     }
 
+    /// `ty` with the box `leaf` in its `Arc` form, if `ty` is `leaf` below
+    /// zero or more `Nullable`.
+    fn arc_form(&self, ty: Ty<'tcx>, leaf: Ty<'tcx>) -> Option<Ty<'tcx>> {
+        match *ty.kind() {
+            _ if ty == leaf => Some(self.tcx.mk_arc(ty)),
+            TyKind::Nullable(inner) => self
+                .arc_form(inner, leaf)
+                .map(|inner| self.tcx.mk_nullable(inner)),
+            _ => None,
+        }
+    }
+
     /// The note line that tells the repair of a `!Sync` leaf, or nothing if
     /// no repair exists.
     fn sync_repair_note(&self, witness: &Witness<'tcx>) -> String {
@@ -2748,22 +2765,30 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         };
         let (member, below) = witness.path.split_at(param.depth);
         let (written, ground) = (show(param.written), show(param.ground));
-        let reason = witness.reason.describe();
+        let reason = witness.reason_text();
         // The parameter itself is the leaf, or the leaf is a part of it.
         let boxed = matches!(
             witness.reason,
             NotSyncReason::NonAtomicBox | NotSyncReason::BigInt
         );
-        let (leaf, note) = match (below, witness.repair(show)) {
-            ([], Some(_)) if boxed && witness.leaf == param.ground => (
+        let lifted = Some(param.ground)
+            .filter(|_| boxed && below.is_empty())
+            .and_then(|ground| self.arc_form(ground, witness.leaf));
+        let (leaf, note) = match (below, lifted, witness.repair(show)) {
+            ([], Some(lifted), _) if witness.leaf == param.ground => (
                 format!("it is {reason}"),
-                format!("\nnote: use `Arc<{ground}>` for `{written}`"),
+                format!("\nnote: use `{}` for `{written}`", show(lifted)),
             ),
-            ([], repair) => (
+            // The box is below the `Nullable` that the parameter is.
+            ([], Some(lifted), _) => (
+                format!("`{}` below it is {reason}", show(witness.leaf)),
+                format!("\nnote: use `{}` for `{written}`", show(lifted)),
+            ),
+            ([], None, repair) => (
                 format!("it is {reason}"),
                 repair.map_or_else(String::new, |repair| format!("\nnote: {repair}")),
             ),
-            (below, repair) => (
+            (below, _, repair) => (
                 format!("its member `{}` is {reason}", below.join(".")),
                 repair.map_or_else(String::new, |repair| format!("\nnote: {repair}")),
             ),
@@ -5565,10 +5590,9 @@ mod tests {
             assert!(reports.iter().any(|m| m.contains(&needle)), "{reports:#?}");
         }
         // The box is below the `Nullable` that `T` is bound to.
-        let nullable = "here `T` is `Nullable<Label>`, and it is a plain `[shared]` rc box \
-                        whose refcount is not atomic\n\
-                        note: `Label` does not lift to its `Arc` form at this position; write \
-                        the type `Arc<Label>` there";
+        let nullable = "here `T` is `Nullable<Label>`, and `Label` below it is a plain \
+                        `[shared]` rc box whose refcount is not atomic\n\
+                        note: use `Nullable<Arc<Label>>` for `T`";
         assert!(reports.iter().any(|m| m.contains(nullable)), "{reports:#?}");
         assert_eq!(reports.len(), 3, "{reports:#?}");
     }
