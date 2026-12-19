@@ -56,6 +56,24 @@ pub struct Vec<T>;
 // CHECK-DAG: `Arc<[Vec<i64>; 2]>` is ill-formed: member `the array element` is an opaque `#[ffi]` record, whose foreign box is never atomic; every member of an `Arc` inner must be `Sync`
 pub fn ffi_elements(a: Arc<[Vec<i64>; 2]>) -> i64 { 0 }
 
+// The main compiler admits only scalars and `[shared]` records as array
+// elements. An element of another kind has that report and the report of
+// the path.
+// CHECK-DAG: `Arc<[Cell<i64>; 2]>` is ill-formed: member `the array element` is a plain `Cell`, which is unsynchronized; every member of an `Arc` inner must be `Sync`
+pub fn cell_elements(a: Arc<[Cell<i64>; 2]>) -> i64 { 0 }
+// CHECK-DAG: `Arc<[RefCell<i64>; 2]>` is ill-formed: member `the array element` is a `RefCell`, whose in-use guard is not atomic; every member of an `Arc` inner must be `Sync`
+pub fn refcell_elements(a: Arc<[RefCell<i64>; 2]>) -> i64 { 0 }
+
+pub struct [regional] Cursor { value: i64, next: [field] Cursor }
+// CHECK-DAG: `Arc<{{\[\[}}regional] Cursor; 2]>` is ill-formed: member `the array element` is a regional object; every member of an `Arc` inner must be `Sync`
+pub fn regional_elements(a: Arc<[Cursor; 2]>) -> i64 { 0 }
+
+pub struct [value] Tagged { l: Label }
+// CHECK-DAG: `Arc<[Tagged; 2]>` is ill-formed: member `the array element.l` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+pub fn value_record_elements(a: Arc<[Tagged; 2]>) -> i64 { 0 }
+// CHECK-DAG: `Arc<[(i64, Label); 2]>` is ill-formed: member `the array element.tuple field 1` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+pub fn tuple_elements(a: Arc<[(i64, Label); 2]>) -> i64 { 0 }
+
 // A plain array in a position that stays as written does not lift.
 pub struct WithClosure { f: ([Label; 4]) -> i64 }
 // CHECK-DAG: `Arc<WithClosure>` is ill-formed: member `f.closure argument 0` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`

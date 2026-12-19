@@ -287,3 +287,16 @@ pub fn rose(r: Arc<Rose>) -> i64 {
         Rose::Node(l, children) => l.id + rose_children(children)
     }
 }
+
+// A generic record can declare an `Arc` member over its parameter. Ground
+// code reads through that member in the `Arc` form.
+pub struct Bx<T> { v: T }
+pub struct Shelf<T> { b: Arc<Bx<T>> }
+
+// HIR: pub fn #shelf_read(v0 (s): #Shelf::<#Label>) -> Arc<#Label>
+pub fn shelf_read(s: Shelf<Label>) -> Arc<Label> { s.b.v }
+
+// An `Arc` constructor takes a type argument that it omits from the expected
+// type. The member then takes the `Arc` form.
+// HIR: pub fn #from_expected(v0 (l): Arc<#Label>) -> Arc<#Bx::<#Label>>
+pub fn from_expected(l: Arc<Label>) -> Arc<Bx<Label>> { Arc<Bx> { v: l } }
