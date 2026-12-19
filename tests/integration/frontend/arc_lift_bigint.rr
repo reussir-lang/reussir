@@ -1,0 +1,29 @@
+// A `Nat` or `Int` member lifts below an `Arc` box to `Arc<Nat>` or
+// `Arc<Int>` (*agentic-note*: design-thread-safety-s3-5). Literals and
+// arithmetic stay in the `Arc` form, and a plain integer does not convert.
+
+// REQUIRES: rcgmp
+// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri -o %t.core.rri
+// RUN: %rrc %s --package-name arclift --extern core=%t.core.rri --emit hir --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
+// RUN: %rrc %s --package-name arclift --extern core=%t.core.rri -o %t.o --relocation-mode pic
+// RUN: echo 'pub struct Config { n: Nat } pub fn make(n: Nat) -> Arc<Config> { Arc<Config> { n: n } }' > %t.bad.rr
+// RUN: %not %rrc %t.bad.rr --package-name arclift --extern core=%t.core.rri --emit hir -o - 2>&1 | %FileCheck %s --check-prefix=BAD
+
+// BAD: cannot reconcile thread-safety: expected `Arc<Nat>`, found `Nat`
+
+pub struct Config { n: Nat, i: Int }
+
+// HIR: pub fn #arclift::n(v0 (c): Arc<#arclift::Config>) -> Arc<Nat>
+// HIR-NEXT: proj(v0 : Arc<#arclift::Config>, 0) : Arc<Nat>
+pub fn n(c: Arc<Config>) -> Arc<Nat> { c.n }
+
+// HIR: pub fn #arclift::i(v0 (c): Arc<#arclift::Config>) -> Arc<Int>
+// HIR-NEXT: proj(v0 : Arc<#arclift::Config>, 1) : Arc<Int>
+pub fn i(c: Arc<Config>) -> Arc<Int> { c.i }
+
+// HIR: pub fn #arclift::make() -> Arc<#arclift::Config>
+// HIR-NEXT: #arclift::Config{5 : Arc<Nat>, -(3 : Arc<Int>) : Arc<Int>} : Arc<#arclift::Config>
+pub fn make() -> Arc<Config> { Arc<Config> { n: 5, i: -3 } }
+
+// HIR: pub fn #arclift::next(v0 (c): Arc<#arclift::Config>) -> Arc<#arclift::Config>
+pub fn next(c: Arc<Config>) -> Arc<Config> { Arc<Config> { n: c.n + 1, i: c.i - 1 } }

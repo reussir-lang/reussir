@@ -1,0 +1,269 @@
+// Below an `Arc` box, each `[shared]` record member is read, matched and
+// constructed in its `Arc` form, whichever record declares it
+// (*agentic-note*: design-thread-safety-s3-5). A member that is a
+// synchronization barrier (an explicit `Arc`, a sync cell) stays as written,
+// and so does a member that is not a box.
+
+// RUN: %rrc %s --emit hir --no-source-locations -o %t.a.hir
+// RUN: %rrc %t.a.hir --emit hir --no-source-locations -o %t.b.hir
+// RUN: diff %t.a.hir %t.b.hir
+// RUN: %FileCheck %s --check-prefix=HIR --input-file=%t.a.hir
+// RUN: %rrc %s --emit mir --no-source-locations -o %t.direct.mir
+// RUN: %rrc %t.a.hir --emit mir --no-source-locations -o %t.via.mir
+// RUN: diff %t.direct.mir %t.via.mir
+// RUN: %FileCheck %s --check-prefix=MIR --input-file=%t.direct.mir
+// RUN: %rrc %s --emit mlir --no-source-locations -o - | %FileCheck %s --check-prefix=MLIR
+// RUN: %rrc %s --emit mlir-llvm --no-source-locations -Onone -o - | %FileCheck %s --check-prefix=LLVM
+// RUN: %rrc %s -o %t.o --relocation-mode pic
+
+import core::intrinsic::cell;
+
+pub struct Label { id: i64 }
+pub enum Option<T> { None, Some(T) }
+pub enum List<T> { Nil, Cons(T, List<T>) }
+pub struct Pair<A, B> { a: A, b: B }
+pub struct [value] Pt { x: i64, y: i64 }
+
+// A member of another record def lifts.
+pub struct Config { tag: Label }
+
+// HIR: pub fn #tag(v0 (c): Arc<#Config>) -> Arc<#Label>
+// HIR-NEXT: proj(v0 : Arc<#Config>, 0) : Arc<#Label>
+// MIR-DAG: proj(v0 : Arc<#Config>, 0) : Arc<#Label>
+// The member link is loaded and retained as an atomic box.
+// MLIR-LABEL: func.func @_RC3tag(
+// MLIR: reussir.ref.load({{.*}}) : !reussir.rc<!reussir.record<compound "_RC5Label" {i64}> atomic>
+// MLIR-NEXT: reussir.rc.inc({{.*}} : !reussir.rc<!reussir.record<compound "_RC5Label" {i64}> atomic>)
+// LLVM-LABEL: llvm.func @_RC3tag(
+// LLVM: llvm.atomicrmw sub {{.+}} acq_rel
+// LLVM: llvm.atomicrmw add {{.+}} monotonic
+pub fn tag(c: Arc<Config>) -> Arc<Label> { c.tag }
+
+// The constructor takes the member in its `Arc` form.
+// HIR: pub fn #make() -> Arc<#Config>
+// HIR-NEXT: #Config{#Label{7 : i64} : Arc<#Label>} : Arc<#Config>
+// MLIR-LABEL: func.func @_RC4make(
+// MLIR: reussir.rc.create value({{.+}}) : !reussir.rc<!reussir.record<compound "_RC5Label" {i64}> atomic>
+// MLIR: reussir.rc.create value({{.+}}) : !reussir.rc<!reussir.record<compound "_RC6Config" {{.+}}> atomic>
+pub fn make() -> Arc<Config> {
+    Arc<Config> { tag: Arc<Label> { id: 7 } }
+}
+
+// The same record in a plain box keeps the plain member and the plain count.
+// HIR: pub fn #plain_tag(v0 (c): #Config) -> #Label
+// HIR-NEXT: proj(v0 : #Config, 0) : #Label
+// MLIR-LABEL: func.func @_RC9plain_tag(
+// MLIR: reussir.rc.inc({{.*}} : !reussir.rc<!reussir.record<compound "_RC5Label" {i64}>>)
+// LLVM-LABEL: llvm.func @_RC9plain_tag(
+// LLVM-NOT: llvm.atomicrmw
+// LLVM: llvm.return
+pub fn plain_tag(c: Config) -> Label { c.tag }
+
+// A struct pattern binds the member in its `Arc` form.
+// HIR: pub fn #tag_by_pattern(v0 (c): Arc<#Config>) -> Arc<#Label>
+// MIR-DAG: pub fn @_RC14tag_by_pattern(v0 (c): Arc<#Config>) -> Arc<#Label>
+pub fn tag_by_pattern(c: Arc<Config>) -> Arc<Label> {
+    match c {
+        Config { tag } => tag
+    }
+}
+
+// A chain of records lifts at each step.
+pub struct C { x: i64 }
+pub struct B { c: C }
+pub struct A { b: B }
+
+// HIR: pub fn #chain_c(v0 (a): Arc<#A>) -> Arc<#C>
+// HIR-NEXT: proj(v0 : Arc<#A>, 0, 0) : Arc<#C>
+pub fn chain_c(a: Arc<A>) -> Arc<C> { a.b.c }
+// HIR: pub fn #chain_x(v0 (a): Arc<#A>) -> i64
+// HIR-NEXT: proj(v0 : Arc<#A>, 0, 0, 0) : i64
+pub fn chain_x(a: Arc<A>) -> i64 { a.b.c.x }
+
+// Generic containers: the instance is a record, and its ground payload lifts.
+pub struct Holder {
+    name: Option<Label>,
+    items: List<Label>,
+    pair: Pair<Label, i64>,
+    next: Nullable<Label>
+}
+
+// HIR: pub fn #name(v0 (h): Arc<#Holder>) -> Arc<#Option::<#Label>>
+// HIR-NEXT: proj(v0 : Arc<#Holder>, 0) : Arc<#Option::<#Label>>
+pub fn name(h: Arc<Holder>) -> Arc<Option<Label>> { h.name }
+
+// HIR: pub fn #name_or(v0 (h): Arc<#Holder>, v1 (d): Arc<#Label>) -> Arc<#Label>
+// HIR-NEXT: match proj(v0 : Arc<#Holder>, 0) : Arc<#Option::<#Label>> {
+pub fn name_or(h: Arc<Holder>, d: Arc<Label>) -> Arc<Label> {
+    match h.name {
+        Option::Some(l) => l,
+        Option::None => d
+    }
+}
+
+// HIR: pub fn #items(v0 (h): Arc<#Holder>) -> Arc<#List::<#Label>>
+pub fn items(h: Arc<Holder>) -> Arc<List<Label>> { h.items }
+
+// HIR: pub fn #pair_first(v0 (h): Arc<#Holder>) -> Arc<#Label>
+// HIR-NEXT: proj(v0 : Arc<#Holder>, 2, 0) : Arc<#Label>
+pub fn pair_first(h: Arc<Holder>) -> Arc<Label> { h.pair.a }
+
+// `Nullable` is not a box: the link below it lifts.
+// HIR: pub fn #next(v0 (h): Arc<#Holder>) -> Nullable<Arc<#Label>>
+// HIR-NEXT: proj(v0 : Arc<#Holder>, 3) : Nullable<Arc<#Label>>
+pub fn next(h: Arc<Holder>) -> Nullable<Arc<Label>> { h.next }
+
+// HIR: pub fn #make_holder() -> Arc<#Holder>
+// MIR-DAG: pub fn @_RC11make_holder() -> Arc<#Holder>
+pub fn make_holder() -> Arc<Holder> {
+    Arc<Holder> {
+        name: Arc<Option<Label>>::Some(Arc<Label> { id: 1 }),
+        items: Arc<List<Label>>::Cons(Arc<Label> { id: 2 }, Arc<List<Label>>::Nil),
+        pair: Arc<Pair<Label, i64>> { a: Arc<Label> { id: 3 }, b: 4 },
+        next: Nullable::NonNull(Arc<Label> { id: 5 })
+    }
+}
+
+// A variant payload lifts in each arm, and a mutually recursive pair lifts
+// together with a member from outside the pair.
+pub enum Tree { Leaf(Label), Node(Forest) }
+pub enum Forest { Nil, Cons(Tree, Forest) }
+
+// HIR: fn #tree(v0 (t): Arc<#Tree>) -> i64
+// MIR-DAG: fn @_RC4tree(v0 (t): Arc<#Tree>) -> i64
+fn tree(t: Arc<Tree>) -> i64 {
+    match t {
+        Tree::Leaf(l) => l.id,
+        Tree::Node(f) => forest(f)
+    }
+}
+fn forest(f: Arc<Forest>) -> i64 {
+    match f {
+        Forest::Nil => 0,
+        Forest::Cons(t, rest) => tree(t) + forest(rest)
+    }
+}
+pub fn tree_total(t: Arc<Tree>) -> i64 { tree(t) }
+
+// A record with no member and an enum with no payload are boxes and lift.
+pub struct Marker {}
+pub enum Mode { Fast, Slow }
+pub struct Flags { marker: Marker, mode: Mode }
+
+// HIR: pub fn #marker(v0 (f): Arc<#Flags>) -> Arc<#Marker>
+pub fn marker(f: Arc<Flags>) -> Arc<Marker> { f.marker }
+// HIR: pub fn #mode(v0 (f): Arc<#Flags>) -> Arc<#Mode>
+pub fn mode(f: Arc<Flags>) -> Arc<Mode> { f.mode }
+
+// Barriers and members that are not a box stay as written beside a member
+// that lifts.
+pub struct Inner { l: Label }
+pub struct Mixed {
+    tag: Label,
+    pinned: Arc<Label>,
+    inner: Arc<Inner>,
+    slot: Mutex<Arc<Label>>,
+    shared: RwLock<Arc<Label>>,
+    queue: FlatLock<Arc<Label>>,
+    hits: Atomic<i64>,
+    at: Pt,
+    range: (i64, i64),
+    maybe: Nullable<Arc<Label>>
+}
+
+// HIR: pub fn #mixed_tag(v0 (m): Arc<#Mixed>) -> Arc<#Label>
+pub fn mixed_tag(m: Arc<Mixed>) -> Arc<Label> { m.tag }
+// HIR: pub fn #pinned(v0 (m): Arc<#Mixed>) -> Arc<#Label>
+// HIR-NEXT: proj(v0 : Arc<#Mixed>, 1) : Arc<#Label>
+pub fn pinned(m: Arc<Mixed>) -> Arc<Label> { m.pinned }
+// The explicit `Arc<Inner>` member is an `Arc` box: its member lifts.
+// HIR: pub fn #inner_label(v0 (m): Arc<#Mixed>) -> Arc<#Label>
+// HIR-NEXT: proj(v0 : Arc<#Mixed>, 2, 0) : Arc<#Label>
+pub fn inner_label(m: Arc<Mixed>) -> Arc<Label> { m.inner.l }
+// HIR: pub fn #slot(v0 (m): Arc<#Mixed>) -> Mutex<Arc<#Label>>
+// HIR-NEXT: proj(v0 : Arc<#Mixed>, 3) : Mutex<Arc<#Label>>
+pub fn slot(m: Arc<Mixed>) -> Mutex<Arc<Label>> { m.slot }
+// HIR: pub fn #shared(v0 (m): Arc<#Mixed>) -> RwLock<Arc<#Label>>
+pub fn shared(m: Arc<Mixed>) -> RwLock<Arc<Label>> { m.shared }
+// HIR: pub fn #queue(v0 (m): Arc<#Mixed>) -> FlatLock<Arc<#Label>>
+pub fn queue(m: Arc<Mixed>) -> FlatLock<Arc<Label>> { m.queue }
+// HIR: pub fn #hits(v0 (m): Arc<#Mixed>) -> Atomic<i64>
+pub fn hits(m: Arc<Mixed>) -> Atomic<i64> { m.hits }
+// HIR: pub fn #at(v0 (m): Arc<#Mixed>) -> #Pt
+// HIR-NEXT: proj(v0 : Arc<#Mixed>, 7) : #Pt
+pub fn at(m: Arc<Mixed>) -> Pt { m.at }
+// HIR: pub fn #range(v0 (m): Arc<#Mixed>) -> (i64, i64)
+pub fn range(m: Arc<Mixed>) -> (i64, i64) { m.range }
+// HIR: pub fn #maybe(v0 (m): Arc<#Mixed>) -> Nullable<Arc<#Label>>
+pub fn maybe(m: Arc<Mixed>) -> Nullable<Arc<Label>> { m.maybe }
+
+// A lifted read and the element of a sync cell have the same type.
+// HIR: pub fn #remember(v0 (m): Arc<#Mixed>) -> i64
+pub fn remember(m: Arc<Mixed>) -> i64 {
+    cell::set(m.slot, m.tag);
+    cell::get(m.slot).id
+}
+
+// A member of a plain record that is written `Arc<Inner>` is an `Arc` box
+// too.
+pub struct Plain { inner: Arc<Inner> }
+// HIR: pub fn #plain_inner_label(v0 (p): #Plain) -> Arc<#Label>
+// HIR-NEXT: proj(v0 : #Plain, 0, 0) : Arc<#Label>
+pub fn plain_inner_label(p: Plain) -> Arc<Label> { p.inner.l }
+
+// A lifted member has the ordinary type `Arc<Label>`: it moves into a
+// different `Arc` record and satisfies a `Sync` bound.
+pub struct Other { l: Label }
+fn need_sync<T: Sync>(x: T) -> T { x }
+
+// HIR: pub fn #move_tag(v0 (c): Arc<#Config>) -> Arc<#Other>
+// HIR-NEXT: #Other{proj(v0 : Arc<#Config>, 0) : Arc<#Label>} : Arc<#Other>
+pub fn move_tag(c: Arc<Config>) -> Arc<Other> { Arc<Other> { l: c.tag } }
+// MIR-DAG: fn @_RIC9need_syncIC3ArcC5LabelEE(v0 (x): Arc<#Label>) -> Arc<#Label>
+pub fn sync_tag(c: Arc<Config>) -> Arc<Label> { need_sync(c.tag) }
+
+// Generic code: a member with a ground record type lifts, and a member with
+// the type of a parameter reads at the parameter. An instance is accepted
+// when the type argument is `Sync` as written.
+pub struct Tagged<T> { v: T, tag: Label }
+pub struct W<T> { x: Option<T> }
+
+// HIR: fn #tagged_tag<[[T:\$[0-9]+]] (T)>(v0 (p): Arc<#Tagged::<[[T]]>>) -> Arc<#Label>
+// HIR-NEXT: proj(v0 : Arc<#Tagged::<[[T]]>>, 1) : Arc<#Label>
+fn tagged_tag<T>(p: Arc<Tagged<T>>) -> Arc<Label> { p.tag }
+// HIR: fn #tagged_value<[[T:\$[0-9]+]] (T)>(v0 (p): Arc<#Tagged::<[[T]]>>) -> [[T]]
+// HIR-NEXT: proj(v0 : Arc<#Tagged::<[[T]]>>, 0) : [[T]]
+fn tagged_value<T>(p: Arc<Tagged<T>>) -> T { p.v }
+// HIR: fn #wrapped<[[T:\$[0-9]+]] (T)>(v0 (w): Arc<#W::<[[T]]>>) -> Arc<#Option::<[[T]]>>
+fn wrapped<T>(w: Arc<W<T>>) -> Arc<Option<T>> { w.x }
+fn head<T>(l: Arc<List<T>>, d: T) -> T {
+    match l {
+        List::Nil => d,
+        List::Cons(h, _) => h
+    }
+}
+
+// MIR-DAG: fn @_RIC10tagged_tagxE(v0 (p): Arc<#Tagged::<i64>>) -> Arc<#Label>
+// MIR-DAG: fn @_RIC12tagged_valueIC3ArcC5LabelEE(v0 (p): Arc<#Tagged::<Arc<#Label>>>) -> Arc<#Label>
+// MIR-DAG: fn @_RIC7wrappedxE(v0 (w): Arc<#W::<i64>>) -> Arc<#Option::<i64>>
+// MIR-DAG: fn @_RIC4headIC3ArcC5LabelEE(v0 (l): Arc<#List::<Arc<#Label>>>, v1 (d): Arc<#Label>) -> Arc<#Label>
+pub fn generic_uses(
+    a: Arc<Tagged<i64>>,
+    b: Arc<Tagged<Arc<Label>>>,
+    w: Arc<W<i64>>,
+    l: Arc<List<Arc<Label>>>,
+    d: Arc<Label>
+) -> i64 {
+    let o = wrapped(w);
+    tagged_tag(a).id + tagged_value(b).id + head(l, d).id
+}
+
+// In code that is not generic, the head of `Arc<List<Label>>` reads at
+// `Arc<Label>`.
+// HIR: pub fn #ground_head(v0 (l): Arc<#List::<#Label>>, v1 (d): Arc<#Label>) -> Arc<#Label>
+pub fn ground_head(l: Arc<List<Label>>, d: Arc<Label>) -> Arc<Label> {
+    match l {
+        List::Nil => d,
+        List::Cons(h, _) => h
+    }
+}
