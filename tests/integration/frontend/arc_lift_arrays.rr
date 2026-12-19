@@ -4,7 +4,15 @@
 // below an `Arc` box follows the same rule, so a record can hold an array of
 // records of its own type.
 
-// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
+// RUN: %rrc %s --emit hir --no-source-locations -o %t.a.hir
+// RUN: %rrc %t.a.hir --emit hir --no-source-locations -o %t.b.hir
+// RUN: diff %t.a.hir %t.b.hir
+// RUN: %FileCheck %s --check-prefix=HIR --input-file=%t.a.hir
+// RUN: %rrc %s --emit mir --no-source-locations -o %t.direct.mir
+// RUN: %rrc %t.a.hir --emit mir --no-source-locations -o %t.via.mir
+// RUN: diff %t.direct.mir %t.via.mir
+// RUN: %rrc %t.direct.mir --emit mir --no-source-locations -o %t.again.mir
+// RUN: diff %t.direct.mir %t.again.mir
 // RUN: %rrc %s --emit mlir --no-source-locations -o - | %FileCheck %s --check-prefix=MLIR
 // RUN: %rrc %s -o %t.o --relocation-mode pic
 
@@ -63,6 +71,26 @@ pub fn leftmost(n: Arc<Node>) -> i64 {
         Node::Branch(kids) => leftmost(array::get(kids, 0))
     }
 }
+
+// The rule goes down through each member that lifts.
+pub enum List<T> { Nil, Cons(T, List<T>) }
+
+// HIR: pub fn #list_first(v0 (l): Arc<#List::<[#Label; 4]>>, v1 (d): Arc<#Label>) -> Arc<#Label>
+// HIR: array#get({{.*}} : Arc<[#Label; 4]>, 0 : i64) : Arc<#Label>
+pub fn list_first(l: Arc<List<[Label; 4]>>, d: Arc<Label>) -> Arc<Label> {
+    match l {
+        List::Nil => d,
+        List::Cons(a, _) => array::get(a, 0)
+    }
+}
+
+// The members of a `[value]` record stay as written, and the elements of an
+// `Arc` array that it holds lift.
+pub struct [value] Inline { a: Arc<[Label; 4]> }
+pub struct WithInline { v: Inline }
+
+// HIR: pub fn #inline_first(v0 (c): Arc<#WithInline>) -> Arc<#Label>
+pub fn inline_first(c: Arc<WithInline>) -> Arc<Label> { array::get(c.v.a, 0) }
 
 // `Arc<[Label; 4]>` and `Arc<[Arc<Label>; 4]>` are two types for the type
 // checker and one type for the backend.

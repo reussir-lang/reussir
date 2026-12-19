@@ -26,6 +26,16 @@ pub fn to_arc_spelling(a: Arc<[Label; 4]>) -> Arc<[Arc<Label>; 4]> { a }
 // CHECK-DAG: type mismatch: expected `Arc<[Label; 4]>`, found `Arc<[Arc<Label>; 4]>`
 pub fn from_arc_spelling(a: Arc<[Arc<Label>; 4]>) -> Arc<[Label; 4]> { a }
 
+// A plain array does not become an array member of an `Arc` box.
+pub struct Config { labels: [Label; 4] }
+// CHECK-DAG: cannot reconcile thread-safety: expected `Arc<[Label; 4]>`, found `[Label; 4]`
+pub fn member_refuses_plain_array(a: [Label; 4]) -> Arc<Config> { Arc<Config> { labels: a } }
+
+// A generic function at `T = Arc<Label>` takes the `Arc` spelling only.
+fn element<T>(a: Arc<[T; 4]>) -> T { array::get(a, 0) }
+// CHECK-DAG: arc_lift_array_errors.rr:[[#@LINE+1]]:{{.*}}
+pub fn generic_refuses_bare_spelling(a: Arc<[Label; 4]>) -> Arc<Label> { element<Arc<Label>>(a) }
+
 // The check goes through an element that lifts.
 pub struct Bad { c: Cell<i64> }
 // CHECK-DAG: `Arc<[Bad; 4]>` is ill-formed: member `the array element.c` is a plain `Cell`, which is unsynchronized; every member of an `Arc` inner must be `Sync`
@@ -50,6 +60,12 @@ pub fn ffi_elements(a: Arc<[Vec<i64>; 2]>) -> i64 { 0 }
 pub struct WithClosure { f: ([Label; 4]) -> i64 }
 // CHECK-DAG: `Arc<WithClosure>` is ill-formed: member `f.closure argument 0` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
 pub fn array_as_closure_parameter(c: Arc<WithClosure>) -> i64 { 0 }
+
+pub struct [value] Inline { a: [Label; 4] }
+pub struct WithInline { v: Inline }
+// CHECK-DAG: `Arc<WithInline>` is ill-formed: member `v.a` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+// CHECK-DAG: Note: `[Label; 4]` does not lift to its `Arc` form at this position; write the type `Arc<[Label; 4]>` there
+pub fn array_in_value_record(c: Arc<WithInline>) -> i64 { 0 }
 
 pub struct WithMutex { slot: Mutex<[Label; 4]> }
 // CHECK-DAG: `Arc<WithMutex>` is ill-formed: member `slot.the `Mutex` element` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
