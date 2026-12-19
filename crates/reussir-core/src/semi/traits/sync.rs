@@ -40,6 +40,7 @@
 
 use rustc_hash::FxHashSet;
 
+use crate::semi::traits::SELECT_DEPTH_LIMIT;
 use crate::semi::ty::{DefId, Ty, TyKind};
 
 /// Record information the checker needs, provided by each phase.
@@ -96,6 +97,9 @@ pub enum NotSyncReason {
     ForeignBox,
     /// A `Nat` or `Int`: a heap integer's refcount is not atomic.
     BigInt,
+    /// The member path is longer than [`SELECT_DEPTH_LIMIT`]: the type
+    /// grows at each level, so the check of it does not end.
+    DepthLimit,
 }
 
 impl NotSyncReason {
@@ -110,6 +114,10 @@ impl NotSyncReason {
                 "an opaque `#[ffi]` record, whose foreign box is never atomic"
             }
             NotSyncReason::BigInt => "an arbitrary-precision integer, whose refcount is not atomic",
+            NotSyncReason::DepthLimit => {
+                "a type that grows at each level of its members, so the `Sync` check of it \
+                 does not end"
+            }
         }
     }
 }
@@ -125,18 +133,22 @@ pub struct Witness<'tcx> {
     pub reason: NotSyncReason,
 }
 
+/// The number of member labels that the report of a [`NotSyncReason::DepthLimit`]
+/// shows: the labels repeat after the first levels.
+const SHOWN_GROWTH_LEVELS: usize = 6;
+
 impl Witness<'_> {
     /// Render as a diagnostic fragment: `` member `a.b` is <reason> `` (or
     /// `it is <reason>` for the root).
     pub fn describe(&self) -> String {
-        if self.path.is_empty() {
-            format!("it is {}", self.reason.describe())
-        } else {
-            format!(
-                "member `{}` is {}",
-                self.path.join("."),
+        match (self.path.as_slice(), self.reason) {
+            ([], _) => format!("it is {}", self.reason.describe()),
+            (path, NotSyncReason::DepthLimit) if path.len() > SHOWN_GROWTH_LEVELS => format!(
+                "member `{}.…` is {}",
+                path[..SHOWN_GROWTH_LEVELS].join("."),
                 self.reason.describe()
-            )
+            ),
+            (path, _) => format!("member `{}` is {}", path.join("."), self.reason.describe()),
         }
     }
 }
@@ -198,6 +210,12 @@ impl<'e, 'tcx> Cx<'e, 'tcx> {
     /// Check one labeled part of the type in check. `lift` tells whether the
     /// part is a member that can take its `Arc` form.
     fn part(&mut self, lift: bool, label: String, ty: Ty<'tcx>) -> SyncVerdict<'tcx> {
+        // The cycle rule ends the check of a recursive type. It does not
+        // end the check of a type that has a larger instance of itself as
+        // a member: each level is a new type.
+        if self.path.len() >= SELECT_DEPTH_LIMIT {
+            return self.refute(ty, NotSyncReason::DepthLimit);
+        }
         let saved = std::mem::replace(&mut self.lift, lift);
         self.path.push(label);
         let verdict = self.check(ty);
@@ -603,6 +621,79 @@ mod tests {
                 assert_eq!(w.path, path, "{member:?}");
                 assert_eq!(w.reason, NotSyncReason::NonAtomicBox, "{member:?}");
             }
+        });
+    }
+
+    /// `Nest<T> { Flat(T), Deep(Nest<G<T>>) }`: each level of `Deep.0` is a
+    /// new instance, so the members follow the argument. `G<T>` is
+    /// `(T, i64)`, or `Cell<T>` if `cell` is set. `Root { g: Nest<i64> }` is
+    /// `DefId(1)`.
+    struct GrowEnv<'a, 'tcx> {
+        tcx: &'a TyCtxt<'tcx>,
+        cell: bool,
+    }
+
+    impl<'tcx> GrowEnv<'_, 'tcx> {
+        fn nest(&self, arg: Ty<'tcx>) -> Ty<'tcx> {
+            self.tcx.mk_record(DefId(0), &[arg], Flexivity::Irrelevant)
+        }
+    }
+
+    impl<'tcx> SyncEnv<'tcx> for GrowEnv<'_, 'tcx> {
+        fn default_cap(&self, _def: DefId) -> Option<DefaultCap> {
+            Some(DefaultCap::Shared)
+        }
+        fn members(&self, def: DefId, args: &'tcx [Ty<'tcx>]) -> Option<Vec<(String, Ty<'tcx>)>> {
+            let i64t = self.tcx.mk_int(IntTy::Signed(64));
+            if def == DefId(1) {
+                return Some(vec![("g".to_owned(), self.nest(i64t))]);
+            }
+            let grown = if self.cell {
+                self.tcx.mk_cell(args[0], CellKind::Plain)
+            } else {
+                self.tcx.mk_tuple(&[args[0], i64t])
+            };
+            Some(vec![
+                ("Flat.0".to_owned(), args[0]),
+                ("Deep.0".to_owned(), self.nest(grown)),
+            ])
+        }
+    }
+
+    #[test]
+    fn a_type_that_grows_at_each_level_refutes_at_the_depth_limit() {
+        with_tcx(|tcx: &TyCtxt| {
+            let i64t = tcx.mk_int(IntTy::Signed(64));
+            let root = tcx.mk_record(DefId(1), &[], Flexivity::Irrelevant);
+            // A cell at each level is found: the cycle rule is by type, not
+            // by def.
+            let rows = [
+                (false, NotSyncReason::DepthLimit),
+                (true, NotSyncReason::PlainCell),
+            ];
+            for (cell, reason) in rows {
+                let env = GrowEnv { tcx, cell };
+                let SyncVerdict::NotSync(w) = wf_arc(&env, env.nest(i64t)) else {
+                    panic!("expected NotSync");
+                };
+                assert_eq!(w.reason, reason);
+                // The growth is below a member that lifts.
+                let SyncVerdict::NotSync(w) = wf_arc(&env, root) else {
+                    panic!("expected NotSync");
+                };
+                assert_eq!(w.reason, reason);
+                assert_eq!(w.path[0], "g");
+            }
+            let env = GrowEnv { tcx, cell: false };
+            let SyncVerdict::NotSync(w) = wf_arc(&env, env.nest(i64t)) else {
+                panic!("expected NotSync");
+            };
+            assert_eq!(w.path.len(), SELECT_DEPTH_LIMIT);
+            assert_eq!(
+                w.describe(),
+                "member `Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.…` is a type that grows \
+                 at each level of its members, so the `Sync` check of it does not end"
+            );
         });
     }
 

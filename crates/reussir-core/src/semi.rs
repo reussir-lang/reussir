@@ -5532,6 +5532,46 @@ pub struct Rect { pub w: i64 }",
     }
 
     #[test]
+    fn arc_of_a_type_that_grows_at_each_level_is_rejected() {
+        // Each level of `Deep.0` is a new type, so the cycle rule does not
+        // end the check.
+        let nest = "enum Nest<T> { Flat(T), Deep(Nest<(T, i64)>) }\n\
+                    fn hold(n: Arc<Nest<i64>>) -> i64 { 0 }";
+        assert!(
+            has_error(
+                nest,
+                "`Arc<Nest<i64>>` is ill-formed: member \
+                 `Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.…` is a type that grows at \
+                 each level of its members, so the `Sync` check of it does not end"
+            ),
+            "{:#?}",
+            reports_of(nest)
+        );
+        // The growth is below a member that lifts.
+        let root = "enum Opt<T> { None, Some(T) }\n\
+                    enum Grow<T> { Flat(T), Deep(Grow<Opt<T>>) }\n\
+                    struct Root { g: Grow<i64> }\n\
+                    fn hold(r: Arc<Root>) -> i64 { 0 }";
+        assert!(
+            has_error(
+                root,
+                "`Arc<Root>` is ill-formed: member `g.Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.…` is \
+                 a type that grows at each level of its members"
+            ),
+            "{:#?}",
+            reports_of(root)
+        );
+        // A cell at a level is found: the cycle rule is by type, not by def.
+        let bad = "enum Bad<T> { Flat(T), Deep(Bad<Cell<T>>) }\n\
+                   fn hold(b: Arc<Bad<i64>>) -> i64 { 0 }";
+        assert!(
+            has_error(bad, "member `Deep.0.Flat.0` is a plain `Cell`"),
+            "{:#?}",
+            reports_of(bad)
+        );
+    }
+
+    #[test]
     fn arc_of_recursive_enum_is_wf_via_scc_promotion() {
         // §3.3: Arc<List> selects the atomic instantiation of List's whole
         // recursive group — the Cons tail promotes to Arc<List<T>>
