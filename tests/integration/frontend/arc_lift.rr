@@ -267,3 +267,23 @@ pub fn ground_head(l: Arc<List<Label>>, d: Arc<Label>) -> Arc<Label> {
         List::Cons(h, _) => h
     }
 }
+
+// A record can reach itself through a generic container that is not in its
+// recursive group. The check of `Arc<Rose>` ends at the second visit of
+// `Arc<Rose>`.
+pub enum Rose { Node(Label, List<Rose>) }
+
+// HIR: fn #rose_children(v0 (l): Arc<#List::<#Rose>>) -> i64
+fn rose_children(l: Arc<List<Rose>>) -> i64 {
+    match l {
+        List::Nil => 0,
+        List::Cons(r, rest) => rose(r) + rose_children(rest)
+    }
+}
+// HIR: pub fn #rose(v0 (r): Arc<#Rose>) -> i64
+// MIR-DAG: pub fn @_RC4rose(v0 (r): Arc<#Rose>) -> i64
+pub fn rose(r: Arc<Rose>) -> i64 {
+    match r {
+        Rose::Node(l, children) => l.id + rose_children(children)
+    }
+}

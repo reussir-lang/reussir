@@ -1,0 +1,109 @@
+// Generic code reads a member below an `Arc` at the type that it writes: a
+// member whose type is a type parameter or an associated type does not lift.
+// Ground code reads the same member in its `Arc` form. Thus an instance must
+// bind such a member to a type that is `Sync` as written
+// (*agentic-note*: design-thread-safety-s3-5).
+
+// RUN: %not %rrc %s --emit mir -o - 2>&1 | %FileCheck %s --implicit-check-not=Error:
+
+pub struct Label { id: i64 }
+pub enum Option<T> { None, Some(T) }
+pub enum List<T> { Nil, Cons(T, List<T>) }
+pub struct W<T> { x: T }
+
+// The type argument is a record of the same recursive group as the list.
+// CHECK: Error: the instantiation `head<List<i64>>` grounds an `Arc` whose contents are not `Sync`: member `Cons.0` of `Arc<List<T>>` has the type `T`, which does not lift in generic code; here `T` is `List<i64>`, and it is a plain `[shared]` rc box whose refcount is not atomic
+// CHECK-NEXT: arc_lift_generic_errors.rr:[[#@LINE+2]]:
+// CHECK: Note: use `Arc<List<i64>>` for `T`
+fn head<T>(l: Arc<List<T>>, d: T) -> T {
+    match l {
+        List::Nil => d,
+        List::Cons(h, _) => h
+    }
+}
+pub fn list_of_lists(l: Arc<List<List<i64>>>, d: List<i64>) -> List<i64> { head(l, d) }
+
+// The parameter is below a `Nullable`.
+pub struct Slot<T> { v: Nullable<T> }
+// CHECK: Error: the instantiation `take<Label>` grounds an `Arc` whose contents are not `Sync`: member `v` of `Arc<Slot<T>>` has the type `T`, which does not lift in generic code; here `T` is `Label`, and it is a plain `[shared]` rc box whose refcount is not atomic
+// CHECK-NEXT: arc_lift_generic_errors.rr:[[#@LINE+2]]:
+// CHECK: Note: use `Arc<Label>` for `T`
+fn take<T>(s: Arc<Slot<T>>) -> Nullable<T> { s.v }
+pub fn below_nullable(s: Arc<Slot<Label>>) -> Nullable<Label> { take(s) }
+
+// The parameter is below a member that lifts in generic code.
+// CHECK: Error: the instantiation `inner<Label>` grounds an `Arc` whose contents are not `Sync`: member `x.Some.0` of `Arc<W<Option<T>>>` has the type `T`, which does not lift in generic code; here `T` is `Label`, and it is a plain `[shared]` rc box whose refcount is not atomic
+// CHECK-NEXT: arc_lift_generic_errors.rr:[[#@LINE+1]]:
+fn inner<T>(w: Arc<W<Option<T>>>) -> Arc<Option<T>> { w.x }
+pub fn below_lifted_member(w: Arc<W<Option<Label>>>) -> Arc<Option<Label>> { inner(w) }
+
+// The member has an associated type.
+pub trait Holder { type Item; }
+impl Holder for i64 { type Item = Label; }
+pub struct Carrier<T: Holder> { item: T::Item }
+// CHECK: Error: the instantiation `item<i64>` grounds an `Arc` whose contents are not `Sync`: member `item` of `Arc<Carrier<T>>` has the type `T::Item`, which does not lift in generic code; here `T::Item` is `Label`, and it is a plain `[shared]` rc box whose refcount is not atomic
+// CHECK-NEXT: arc_lift_generic_errors.rr:[[#@LINE+2]]:
+// CHECK: Note: use `Arc<Label>` for `T::Item`
+fn item<T: Holder>(b: Arc<Carrier<T>>) -> T::Item { b.item }
+pub fn associated_type(b: Arc<Carrier<i64>>) -> Label { item(b) }
+
+// The rule is on the type: a function that does not read the member has the
+// same report.
+// CHECK: Error: the instantiation `pass<Label>` grounds an `Arc` whose contents are not `Sync`: member `x` of `Arc<W<T>>` has the type `T`, which does not lift in generic code; here `T` is `Label`, and it is a plain `[shared]` rc box whose refcount is not atomic
+// CHECK-NEXT: arc_lift_generic_errors.rr:[[#@LINE+1]]:
+fn pass<T>(w: Arc<W<T>>) -> Arc<W<T>> { w }
+pub fn no_read(w: Arc<W<Label>>) -> Arc<W<Label>> { pass(w) }
+
+// The `Arc` type is only in the body.
+// CHECK: Error: the instantiation `build<Label>` grounds an `Arc` whose contents are not `Sync`: member `x` of `Arc<W<T>>` has the type `T`, which does not lift in generic code; here `T` is `Label`, and it is a plain `[shared]` rc box whose refcount is not atomic
+// CHECK-NEXT: arc_lift_generic_errors.rr:[[#@LINE+2]]:13
+fn build<T>(x: T) -> i64 {
+    let w = Arc<W<T>> { x: x };
+    0
+}
+pub fn body_only(l: Label) -> i64 { build(l) }
+
+// The report names the parameter that has the type that is not `Sync`.
+pub struct Pair<A, B> { a: A, b: B }
+// CHECK: Error: the instantiation `second<i64, Label>` grounds an `Arc` whose contents are not `Sync`: member `b` of `Arc<Pair<A, B>>` has the type `B`, which does not lift in generic code; here `B` is `Label`, and it is a plain `[shared]` rc box whose refcount is not atomic
+// CHECK-NEXT: arc_lift_generic_errors.rr:[[#@LINE+2]]:
+// CHECK: Note: use `Arc<Label>` for `B`
+fn second<A, B>(p: Arc<Pair<A, B>>) -> B { p.b }
+pub fn two_parameters(p: Arc<Pair<i64, Label>>) -> Label { second(p) }
+
+// A plain array and a plain closure are boxes too.
+// CHECK: Error: the instantiation `first<[i64; 4]>` grounds an `Arc` whose contents are not `Sync`: member `x` of `Arc<W<T>>` has the type `T`, which does not lift in generic code; here `T` is `[i64; 4]`, and it is a plain `[shared]` rc box whose refcount is not atomic
+// CHECK-NEXT: arc_lift_generic_errors.rr:[[#@LINE+5]]:
+// CHECK: Note: use `Arc<[i64; 4]>` for `T`
+// CHECK: Error: the instantiation `first<i64 -> i64>` grounds an `Arc` whose contents are not `Sync`: member `x` of `Arc<W<T>>` has the type `T`, which does not lift in generic code; here `T` is `i64 -> i64`, and it is a plain `[shared]` rc box whose refcount is not atomic
+// CHECK-NEXT: arc_lift_generic_errors.rr:[[#@LINE+2]]:
+// CHECK: Note: use `Arc<i64 -> i64>` for `T`
+fn first<T>(w: Arc<W<T>>) -> T { w.x }
+pub fn plain_array(w: Arc<W<[i64; 4]>>) -> [i64; 4] { first(w) }
+pub fn plain_closure(w: Arc<W<(i64) -> i64>>) -> (i64) -> i64 { first(w) }
+
+// Each instance on the path from the ground call has a report. The report
+// of an instance that another instance makes comes last.
+// CHECK: Error: the instantiation `outer<Label>` grounds an `Arc` whose contents are not `Sync`: member `x` of `Arc<W<U>>` has the type `U`, which does not lift in generic code; here `U` is `Label`, and it is a plain `[shared]` rc box whose refcount is not atomic
+// CHECK-NEXT: arc_lift_generic_errors.rr:[[#@LINE+4]]:
+// CHECK: Error: the instantiation `get<Label>` grounds an `Arc` whose contents are not `Sync`: member `x` of `Arc<W<T>>` has the type `T`, which does not lift in generic code; here `T` is `Label`, and it is a plain `[shared]` rc box whose refcount is not atomic
+// CHECK-NEXT: arc_lift_generic_errors.rr:[[#@LINE+1]]:
+fn get<T>(w: Arc<W<T>>) -> T { w.x }
+fn outer<U>(w: Arc<W<U>>) -> U { get(w) }
+pub fn through_two_instances(w: Arc<W<Label>>) -> Label { outer(w) }
+
+// Instances at a type that is `Sync` as written have no report. A parameter
+// that no member uses is free.
+fn free<T>(w: Arc<W<i64>>) -> i64 { w.x }
+pub fn accepted(
+    a: Arc<W<i64>>,
+    b: Arc<W<Arc<Label>>>,
+    c: Arc<W<Nullable<Arc<Label>>>>,
+    d: Arc<W<Mutex<Arc<Label>>>>,
+    e: Arc<W<Arc<[i64; 4]>>>
+) -> i64 {
+    let n = first(c);
+    let m = first(d);
+    let r = first(e);
+    first(a) + first(b).id + free<Label>(a)
+}

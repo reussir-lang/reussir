@@ -14,6 +14,7 @@ pub struct CellC { cell: Cell<i64> }
 pub struct CellB { c: CellC }
 pub struct CellA { b: CellB }
 // CHECK-DAG: `Arc<CellA>` is ill-formed: member `b.c.cell` is a plain `Cell`, which is unsynchronized; every member of an `Arc` inner must be `Sync`
+// CHECK-DAG: Note: a cell does not lift, because an `Arc` gives it no lock; use `Mutex<i64>`, `RwLock<i64>` or `FlatLock<i64>`
 pub fn cell_three_levels_down(a: Arc<CellA>) -> i64 { 0 }
 
 pub struct Deep { r: RefCell<i64> }
@@ -38,11 +39,12 @@ pub fn cell_in_one_arm(c: Arc<WithEntry>) -> i64 { 0 }
 pub struct Vec<T>;
 pub struct Store { v: Vec<i64> }
 pub struct WithStore { store: Store }
-// CHECK-DAG: `Arc<WithStore>` is ill-formed: member `store.v` is
+// CHECK-DAG: `Arc<WithStore>` is ill-formed: member `store.v` is an opaque `#[ffi]` record, whose foreign box is never atomic; every member of an `Arc` inner must be `Sync`
+// CHECK-DAG: Note: an `#[ffi]` record has no `Arc` form: the foreign code owns its count
 pub fn ffi_two_levels_down(c: Arc<WithStore>) -> i64 { 0 }
 
 pub struct FfiPayload { o: Option<Vec<i64>> }
-// CHECK-DAG: `Arc<FfiPayload>` is ill-formed: member `o.Some.0` is
+// CHECK-DAG: `Arc<FfiPayload>` is ill-formed: member `o.Some.0` is an opaque `#[ffi]` record, whose foreign box is never atomic; every member of an `Arc` inner must be `Sync`
 pub fn ffi_as_payload(c: Arc<FfiPayload>) -> i64 { 0 }
 
 // A regional object stays in its region.
@@ -58,6 +60,7 @@ pub struct [value] V { l: Label }
 pub struct ValueInner { v: V }
 pub struct WithValue { inner: ValueInner }
 // CHECK-DAG: `Arc<WithValue>` is ill-formed: member `inner.v.l` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+// CHECK-DAG: Note: `Label` does not lift to its `Arc` form at this position; write the type `Arc<Label>` there
 pub fn value_record_with_plain_box(c: Arc<WithValue>) -> i64 { 0 }
 
 pub struct WithTuple { t: (Label, i64) }
@@ -78,6 +81,7 @@ pub fn arc_member_with_cell(c: Arc<ArcOfCell>) -> i64 { 0 }
 // type …
 pub struct Config { tag: Label, next: Nullable<Label>, name: Option<Label> }
 // CHECK-DAG: cannot reconcile thread-safety: expected `Label`, found `Arc<Label>`
+// CHECK-DAG: Note 1: below an `Arc`, a member of type `Label` is lifted to its `Arc` form, `Arc<Label>`
 pub fn read_is_not_plain(c: Arc<Config>) -> Label { c.tag }
 // CHECK-DAG: cannot reconcile thread-safety: expected `Nullable<Label>`, found `Nullable<Arc<Label>>`
 pub fn nullable_read_is_not_plain(c: Arc<Config>) -> Nullable<Label> { c.next }
