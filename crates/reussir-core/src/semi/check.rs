@@ -6863,14 +6863,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             _ => Vec::new(),
         };
         if arc {
-            let integer = self.lang.bigint_of(record.def).is_some();
             for (_, ty) in &mut fields {
-                *ty = match ty.kind() {
-                    // The constructors of a built-in integer stay in the
-                    // atomic world: one integer is never counted both ways.
-                    TyKind::BigInt(_) if integer => self.tcx.mk_arc(*ty),
-                    _ => self.arc_member_ty(*ty, span),
-                };
+                *ty = self.arc_member_ty(*ty, span);
             }
         }
         fields
