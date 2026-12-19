@@ -5473,6 +5473,65 @@ pub struct Rect { pub w: i64 }",
     }
 
     #[test]
+    fn arc_member_of_a_type_not_inferred_yet_must_not_lift() {
+        const DECLS: &str = "struct Label { id: i64 }\n\
+                             struct Bx<T> { v: T }\n\
+                             struct NB<T> { v: Nullable<T>, n: i64 }\n\
+                             enum Opt<T> { None, Some(T) }\n\
+                             enum List<T> { Nil, Cons(T, List<T>) }\n";
+        // The member is used as written while its type is an inference
+        // hole. Inference then gives it a type that lifts.
+        let rejected = [
+            "fn f(l: Label) -> Arc<Bx<Label>> { Arc<Bx> { v: l } }",
+            "fn f(l: Label) -> i32 { Arc<Opt>::Some(l); 0 }",
+            "fn f(d: Label) -> Label {\n\
+                 let n = Arc<Opt>::None;\n\
+                 match n { Opt::Some(h) => h, Opt::None => d }\n\
+             }",
+            "fn f() -> Nullable<Label> {\n\
+                 let b = Arc<NB> { v: Nullable::Null, n: 1 };\n\
+                 let x: Nullable<Label> = b.v;\n\
+                 x\n\
+             }",
+        ];
+        for body in rejected {
+            let src = format!("{DECLS}{body}");
+            assert!(
+                has_error(
+                    &src,
+                    "type annotations needed: the type of a member was not known where it \
+                     was used through an `Arc`, and it is inferred to be `Label`\n\
+                     note: below an `Arc`, a member of type `Label` is lifted to its `Arc` \
+                     form, `Arc<Label>`"
+                ),
+                "{body}: {:#?}",
+                reports_of(&src)
+            );
+        }
+        let list =
+            format!("{DECLS}fn f(x: List<i64>) -> i32 {{ Arc<List>::Cons(x, Arc<List>::Nil); 0 }}");
+        assert!(
+            has_error(&list, "and it is inferred to be `List<i64>`"),
+            "{:#?}",
+            reports_of(&list)
+        );
+        // A type that does not lift is accepted: the member is as written.
+        let accepted = [
+            "fn f(l: Arc<Label>) -> Arc<Opt<Arc<Label>>> { Arc<Opt>::Some(l) }",
+            "fn f(l: i64) -> Arc<Bx<i64>> { Arc<Bx> { v: l } }",
+            "fn f<T>(l: T) -> Arc<Bx<T>> { Arc<Bx> { v: l } }",
+        ];
+        for body in accepted {
+            let src = format!("{DECLS}{body}");
+            assert!(
+                reports_of(&src).is_empty(),
+                "{body}: {:#?}",
+                reports_of(&src)
+            );
+        }
+    }
+
+    #[test]
     fn arc_of_recursive_enum_is_wf_via_scc_promotion() {
         // §3.3: Arc<List> selects the atomic instantiation of List's whole
         // recursive group — the Cons tail promotes to Arc<List<T>>

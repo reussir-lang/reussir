@@ -1238,18 +1238,51 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// form, also below `Nullable`. The declaration does not change: the
     /// atomic box gives its kind to each link below it
     /// (*agentic-note*: design-thread-safety-s3-5).
-    pub(crate) fn arc_member_ty(&self, ty: Ty<'tcx>) -> Ty<'tcx> {
+    pub(crate) fn arc_member_ty(&mut self, ty: Ty<'tcx>, span: Option<surface::Span>) -> Ty<'tcx> {
+        let ty = self.infer.shallow_resolve(ty);
         match *ty.kind() {
             TyKind::Nullable(inner) => {
-                let lifted = self.arc_member_ty(inner);
+                let lifted = self.arc_member_ty(inner, span);
                 if lifted == inner {
                     ty
                 } else {
                     self.tcx.mk_nullable(lifted)
                 }
             }
+            // The member is used as written here. Inference must not give
+            // it a type that lifts: see `check_arc_member_holes`.
+            TyKind::Hole(_) => {
+                self.fulfill.arc_member_holes.push((ty, span));
+                ty
+            }
             _ if lifts_below_arc(&ElabSyncEnv { el: self }, ty) => self.tcx.mk_arc(ty),
             _ => ty,
+        }
+    }
+
+    /// Report each member that was used through an `Arc` box before
+    /// inference gave it a type that lifts. The use had the type as written,
+    /// and the box has the member in its `Arc` form.
+    pub(crate) fn check_arc_member_holes(&mut self) {
+        let mut reported = rustc_hash::FxHashSet::default();
+        for (hole, span) in std::mem::take(&mut self.fulfill.arc_member_holes) {
+            let mut ty = self.infer.resolve(hole);
+            while let TyKind::Nullable(inner) = *ty.kind() {
+                ty = inner;
+            }
+            if lifts_below_arc(&ElabSyncEnv { el: self }, ty) && reported.insert(hole) {
+                let shown = self.ty_display(ty);
+                self.error(
+                    span,
+                    format!(
+                        "type annotations needed: the type of a member was not known where \
+                         it was used through an `Arc`, and it is inferred to be `{shown}`\n\
+                         note: below an `Arc`, a member of type `{shown}` is lifted to its \
+                         `Arc` form, `Arc<{shown}>`; write the type argument of the type \
+                         below the `Arc` so that the member type is known at this use"
+                    ),
+                );
+            }
         }
     }
 

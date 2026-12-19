@@ -2017,7 +2017,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 indices.push(idx);
                 let field_ty = self.infer.shallow_resolve(field_ty);
                 let field_ty = if arced {
-                    self.arc_member_ty(field_ty)
+                    self.arc_member_ty(field_ty, span)
                 } else {
                     field_ty
                 };
@@ -3672,7 +3672,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         };
         let field_ty = self.infer.shallow_resolve(field_ty);
         let out = if arced {
-            self.arc_member_ty(field_ty)
+            self.arc_member_ty(field_ty, span)
         } else {
             field_ty
         };
@@ -6611,7 +6611,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let Some(decl) = &record.fields else {
             return self.poison(span);
         };
-        let fields = self.ctor_field_types(&record, None, &inst, Flexivity::Flex, arc);
+        let fields = self.ctor_field_types(&record, None, &inst, Flexivity::Flex, arc, span);
         let (checked, prelude) =
             self.check_ctor_args(name, decl.struct_form(), args, &fields, span);
         let ty_args = self.inst_args(&record.ty_params, &inst);
@@ -6660,7 +6660,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         self.require_bigint(def, span);
         self.check_ctor_arity(record.name, ty_args.len(), record.ty_params.len(), span);
         let inst = self.instantiate(&record.ty_params, ty_args, span);
-        let fields = self.ctor_field_types(&record, Some(vidx), &inst, Flexivity::Flex, arc);
+        let fields = self.ctor_field_types(&record, Some(vidx), &inst, Flexivity::Flex, arc, span);
         let (checked, prelude) =
             self.check_ctor_args(variant, variants[vidx].form.form(), args, &fields, span);
         let ty_args = self.inst_args(&record.ty_params, &inst);
@@ -6836,6 +6836,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         inst: &Instantiation<'tcx>,
         base_flex: Flexivity,
         arc: bool,
+        span: Option<Span>,
     ) -> Vec<(Option<TokenKey>, Ty<'tcx>)> {
         let mut fields: Vec<_> = match (&record.fields, variant) {
             (Some(RecordFields::Named(fs)), None) => fs
@@ -6868,7 +6869,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     // The constructors of a built-in integer stay in the
                     // atomic world: one integer is never counted both ways.
                     TyKind::BigInt(_) if integer => self.tcx.mk_arc(*ty),
-                    _ => self.arc_member_ty(*ty),
+                    _ => self.arc_member_ty(*ty, span),
                 };
             }
         }
