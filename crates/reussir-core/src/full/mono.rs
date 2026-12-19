@@ -319,6 +319,62 @@ pub(crate) fn for_each_expr<'e, 'tcx>(expr: &'e Expr<'tcx>, f: &mut impl FnMut(&
     }
 }
 
+/// The sub-trees of a switch.
+fn switch_subtrees<'e, 'tcx>(cases: &'e SwitchCases<'tcx>) -> Vec<&'e DecisionTree<'tcx>> {
+    match cases {
+        SwitchCases::Int {
+            cases,
+            ranges,
+            default,
+        } => cases
+            .iter()
+            .map(|(_, tree)| tree)
+            .chain(ranges.iter().map(|(_, tree)| tree))
+            .chain([&**default])
+            .collect(),
+        SwitchCases::Bool { if_true, if_false } => vec![if_true, if_false],
+        SwitchCases::Char { cases, default } => cases
+            .iter()
+            .map(|(_, tree)| tree)
+            .chain([&**default])
+            .collect(),
+        SwitchCases::Ctor(trees) => trees.iter().collect(),
+        SwitchCases::String { cases, default } => cases
+            .iter()
+            .map(|(_, tree)| tree)
+            .chain([&**default])
+            .collect(),
+        SwitchCases::Nullable { non_null, null } => vec![non_null, null],
+    }
+}
+
+/// The length of the longest path that `tree` reads from its scrutinee.
+fn tree_read_depth(tree: &DecisionTree<'_>) -> usize {
+    let bound = |bindings: &[(hir::VarId, hir::PatVarRef)]| {
+        bindings
+            .iter()
+            .map(|(_, path)| path.0.len())
+            .max()
+            .unwrap_or(0)
+    };
+    match tree {
+        DecisionTree::Uncovered | DecisionTree::Unreachable => 0,
+        DecisionTree::Leaf { bindings, .. } => bound(bindings),
+        DecisionTree::Guard {
+            bindings,
+            success,
+            failure,
+            ..
+        } => bound(bindings)
+            .max(tree_read_depth(success))
+            .max(tree_read_depth(failure)),
+        DecisionTree::Switch { scrutinee, cases } => switch_subtrees(cases)
+            .into_iter()
+            .map(tree_read_depth)
+            .fold(scrutinee.0.len(), usize::max),
+    }
+}
+
 fn tree_exprs<'e, 'tcx>(tree: &'e DecisionTree<'tcx>, f: &mut impl FnMut(&'e Expr<'tcx>)) {
     use DecisionTree::*;
     match tree {
@@ -1286,7 +1342,7 @@ struct Driver<'a, 'tcx> {
     sync_traits: [Option<crate::semi::traits::TraitId>; 2],
     /// Record instances whose `Sync` bounds are checked.
     sync_checked_records: FxHashSet<(DefId, &'tcx [Ty<'tcx>])>,
-    /// The function or record instance in work, for diagnostics.
+    /// The function instance in work, for diagnostics.
     cur_instance: Option<(DefId, &'tcx [Ty<'tcx>])>,
     /// The type parameters and associated types that the `Arc` check of
     /// generic code reported for the instance in work: one report tells the
@@ -2618,6 +2674,50 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         }
     }
 
+    /// The `Arc` check of generic code for the members that a pattern or a
+    /// projection reads. `ty` is the type of the scrutinee or of the base
+    /// before `subst`, and the read goes at most `depth` members down. A
+    /// declared `Arc` member on that way has no expression of its type.
+    fn check_arc_members_read(
+        &mut self,
+        ty: Ty<'tcx>,
+        depth: usize,
+        subst: &Subst<'tcx>,
+        span: Option<Span>,
+    ) {
+        if subst.is_empty() || !ty.any(&mut |t| t.is_open()) {
+            return;
+        }
+        let mut arcs = Vec::new();
+        self.collect_member_arcs(ty, depth, &mut arcs);
+        for arc in arcs {
+            self.check_arc_members_as_written(arc, subst, span);
+        }
+    }
+
+    /// Collect the first `Arc` type on each way from `ty` through at most
+    /// `depth` declared members. The check of an `Arc` type covers each
+    /// member below it.
+    fn collect_member_arcs(&self, ty: Ty<'tcx>, depth: usize, arcs: &mut Vec<Ty<'tcx>>) {
+        match *ty.kind() {
+            TyKind::Arc(_) => arcs.push(ty),
+            TyKind::Nullable(inner) => self.collect_member_arcs(inner, depth, arcs),
+            TyKind::Tuple(fields) if depth > 0 => {
+                for &field in fields {
+                    self.collect_member_arcs(field, depth - 1, arcs);
+                }
+            }
+            TyKind::Record { def, args, .. } if depth > 0 => {
+                let members = self.sync_env(None).members(def, args).unwrap_or_default();
+                for (_, member) in members {
+                    self.collect_member_arcs(member, depth - 1, arcs);
+                }
+            }
+            // A type with no member, or a member below the last read.
+            _ => {}
+        }
+    }
+
     /// The note line that tells the repair of a `!Sync` leaf, or nothing if
     /// no repair exists.
     fn sync_repair_note(&self, witness: &Witness<'tcx>) -> String {
@@ -2756,8 +2856,6 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                     .collect(),
                 Some(RecordFields::Unit | RecordFields::Opaque) | None => Vec::new(),
             };
-            self.cur_instance = Some((def, args));
-            self.reported_params.clear();
             for field_ty in field_tys {
                 let ground = self.ground.ty(field_ty, &subst);
                 self.discover_records(ground, &mut worklist);
@@ -2768,9 +2866,6 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                 // legal and semi's wf check blocks on the generic. This walk
                 // is its only ground checkpoint.
                 self.check_arc_inners(ground, record.span);
-                // A pattern reads through a member with no expression of the
-                // member type, so the declaration is generic code also.
-                self.check_arc_members_as_written(field_ty, &subst, record.span);
                 self.reject_kernel_escape(ground, record.span, "a record member");
             }
         }
@@ -3278,6 +3373,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             ),
             ExprKind::RegionRun(e) => M::RegionRun(self.lower_ref(e, subst)),
             ExprKind::Proj(e, idx) => {
+                self.check_arc_members_read(e.ty, idx.len(), subst, e.span);
                 let base = self.lower_ref(e, subst);
                 M::Proj(base, self.tcx.alloc_slice(idx))
             }
@@ -3503,6 +3599,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                     return M::Poison;
                 }
                 self.check_match_keys(tree, scrut_ty, &mut Vec::new(), scrut.span);
+                self.check_arc_members_read(scrut.ty, tree_read_depth(tree), subst, scrut.span);
                 M::Match(self.lower_ref(scrut, subst), self.lower_tree(tree, subst))
             }
         }
@@ -5417,8 +5514,20 @@ mod tests {
                 fn bad(h: Holder<Label>, d: Label) -> Label { first(h, d) }
                 fn good(h: Holder<i64>) -> i64 { first(h, 0) }
                 "#,
-                "`Holder<Label>` grounds an `Arc` whose contents are not `Sync`: \
+                "`first<Label>` grounds an `Arc` whose contents are not `Sync`: \
                  member `Cons.0` of `Arc<List<T>>` has the type `T`",
+            ),
+            // The same member, read with a chain of projections.
+            (
+                r#"
+                struct Bx<T> { v: T }
+                struct Holder<T> { b: Arc<Bx<T>> }
+                fn first<T>(h: Holder<T>) -> T { h.b.v }
+                fn bad(h: Holder<Label>) -> Label { first(h) }
+                fn good(h: Holder<i64>) -> i64 { first(h) }
+                "#,
+                "`first<Label>` grounds an `Arc` whose contents are not `Sync`: \
+                 member `v` of `Arc<Bx<T>>` has the type `T`",
             ),
         ];
         for (body, needle) in cases {
@@ -5503,6 +5612,15 @@ mod tests {
             fn explicit(l: Arc<List<Arc<Label>>>, d: Arc<Label>) -> Arc<Label> { head(l, d) }
             fn pass<T>(l: Arc<T>) -> Arc<T> { l }
             fn opaque(l: Arc<List<Label>>) -> Arc<List<Label>> { pass(l) }
+            // A record that declares an `Arc` member: ground code reads the
+            // head in its `Arc` form, and generic code that does not read
+            // through the member takes each instance.
+            struct Holder<T> { l: Arc<List<T>> }
+            fn held(h: Holder<Label>, d: Arc<Label>) -> Arc<Label> {
+                match h.l { List::Nil => d, List::Cons(x, _) => x }
+            }
+            fn keep<T>(h: Holder<T>) -> Holder<T> { h }
+            fn kept(h: Holder<Label>) -> Holder<Label> { keep(h) }
         "#;
         let reports = mono_reports(src);
         assert!(reports.is_empty(), "{reports:#?}");

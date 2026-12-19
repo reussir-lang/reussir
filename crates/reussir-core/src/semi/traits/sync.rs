@@ -104,8 +104,9 @@ pub enum NotSyncReason {
     ForeignBox,
     /// A `Nat` or `Int`: a heap integer's refcount is not atomic.
     BigInt,
-    /// The member path has [`SELECT_DEPTH_LIMIT`] instances of one record:
-    /// the type grows at each level, so the check of it does not end.
+    /// The member path has [`SELECT_DEPTH_LIMIT`] instances of one record,
+    /// and the last is that many levels deeper than the first: the type
+    /// grows at each level, so the check of it does not end.
     DepthLimit,
 }
 
@@ -243,8 +244,11 @@ struct Cx<'e, 'tcx> {
     /// a cycle and coinductively succeeds.
     on_path: FxHashSet<Ty<'tcx>>,
     path: Vec<String>,
-    /// The number of instances of each record in check on this path.
-    open: FxHashMap<DefId, usize>,
+    /// For each record in check on this path: the number of its instances,
+    /// and the nesting depth of the first.
+    open: FxHashMap<DefId, (usize, usize)>,
+    /// The nesting depth of each type that the limit measured.
+    depths: FxHashMap<Ty<'tcx>, usize>,
     /// The number of times that the cycle rule held.
     cycles: usize,
     /// The types that are `Sync` without the cycle rule, each with the
@@ -269,6 +273,7 @@ impl<'e, 'tcx> Cx<'e, 'tcx> {
             on_path: FxHashSet::default(),
             path: Vec::new(),
             open: FxHashMap::default(),
+            depths: FxHashMap::default(),
             cycles: 0,
             proved: FxHashSet::default(),
             lift: false,
@@ -343,13 +348,25 @@ impl<'e, 'tcx> Cx<'e, 'tcx> {
         }
     }
 
+    /// The nesting depth of `ty`: one more than that of its deepest child.
+    fn depth(&mut self, ty: Ty<'tcx>) -> usize {
+        if let Some(&depth) = self.depths.get(&ty) {
+            return depth;
+        }
+        let children = ty.children().map(|child| self.depth(child)).max();
+        let depth = 1 + children.unwrap_or(0);
+        self.depths.insert(ty, depth);
+        depth
+    }
+
     /// Fold the members of `ty`, an instance of the record `def`.
     ///
     /// The cycle rule ends the check of a recursive type. It does not end
     /// the check of a record that has a larger instance of itself as a
-    /// member: each level is a new type. A limit on the instances of one
-    /// record on the path ends that check. A chain of different records has
-    /// no such limit.
+    /// member: each level is a new type. That check ends at the limit: the
+    /// path has [`SELECT_DEPTH_LIMIT`] instances of the record, and `ty` is
+    /// that many levels deeper than the first. A long chain of different
+    /// records and a deep type that does not grow stay below the limit.
     fn record(
         &mut self,
         lift: bool,
@@ -357,16 +374,17 @@ impl<'e, 'tcx> Cx<'e, 'tcx> {
         def: DefId,
         args: &'tcx [Ty<'tcx>],
     ) -> SyncVerdict<'tcx> {
-        let open = self.open.get(&def).copied().unwrap_or(0);
-        if open >= SELECT_DEPTH_LIMIT {
+        let depth = self.depth(ty);
+        let (open, first) = self.open.get(&def).copied().unwrap_or((0, depth));
+        if open >= SELECT_DEPTH_LIMIT && depth >= first + SELECT_DEPTH_LIMIT {
             return self.refute(ty, NotSyncReason::DepthLimit);
         }
         let Some(members) = self.env.members(def, args) else {
             return SyncVerdict::Blocked;
         };
-        self.open.insert(def, open + 1);
+        self.open.insert(def, (open + 1, first));
         let verdict = self.fold(lift, members);
-        self.open.insert(def, open);
+        self.open.insert(def, (open, first));
         verdict
     }
 

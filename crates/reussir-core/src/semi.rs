@@ -5482,7 +5482,7 @@ pub struct Rect { pub w: i64 }",
         // The member is used as written while its type is an inference
         // hole. Inference then gives it a type that lifts.
         let rejected = [
-            "fn f(l: Label) -> Arc<Bx<Label>> { Arc<Bx> { v: l } }",
+            "fn f(l: Label) -> i32 { Arc<Bx> { v: l }; 0 }",
             "fn f(l: Label) -> i32 { Arc<Opt>::Some(l); 0 }",
             "fn f(d: Label) -> Label {\n\
                  let n = Arc<Opt>::None;\n\
@@ -5529,6 +5529,37 @@ pub struct Rect { pub w: i64 }",
                 reports_of(&src)
             );
         }
+    }
+
+    #[test]
+    fn arc_ctor_takes_an_omitted_type_argument_from_the_expected_type() {
+        const DECLS: &str = "struct Label { id: i64 }\n\
+                             struct Bx<T> { v: T }\n\
+                             enum Opt<T> { None, Some(T) }\n";
+        // The expected type gives `T = Label` before the member is read, so
+        // the member takes its `Arc` form.
+        let accepted = [
+            "fn f(l: Arc<Label>) -> Arc<Bx<Label>> { Arc<Bx> { v: l } }",
+            "fn f(l: Arc<Label>) -> Arc<Opt<Label>> { Arc<Opt>::Some(l) }",
+            "fn f(l: Arc<Label>) -> i32 { let b: Arc<Bx<Label>> = Arc<Bx> { v: l }; 0 }",
+        ];
+        for body in accepted {
+            let src = format!("{DECLS}{body}");
+            assert!(
+                reports_of(&src).is_empty(),
+                "{body}: {:#?}",
+                reports_of(&src)
+            );
+        }
+        let plain = format!("{DECLS}fn f(l: Label) -> Arc<Bx<Label>> {{ Arc<Bx> {{ v: l }} }}");
+        assert!(
+            has_error(
+                &plain,
+                "cannot reconcile thread-safety: expected `Arc<Label>`, found `Label`"
+            ),
+            "{:#?}",
+            reports_of(&plain)
+        );
     }
 
     #[test]
@@ -5622,6 +5653,13 @@ pub struct Rect { pub w: i64 }",
             "{:#?}",
             reports_of(root)
         );
+        // A deep type that does not grow is not at the limit.
+        let deep = format!(
+            "struct W<T> {{ x: T }}\nfn hold(w: Arc<{}i64{}>) -> i64 {{ 0 }}",
+            "W<".repeat(70),
+            ">".repeat(70)
+        );
+        assert!(reports_of(&deep).is_empty(), "{:#?}", reports_of(&deep));
         // A cell at a level is found: the cycle rule is by type, not by def.
         let bad = "enum Bad<T> { Flat(T), Deep(Bad<Cell<T>>) }\n\
                    fn hold(b: Arc<Bad<i64>>) -> i64 { 0 }";
