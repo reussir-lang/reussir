@@ -65,7 +65,8 @@ mlir::LogicalResult verifyAtomicElementType(
 // the member type writes and what the parent inherits down (an atomic parent
 // floods atomic through derived shared links, nullable wrappers, integer
 // handles, and value records; an explicit atomic rc member stands on its own
-// in normal space).
+// in normal space). An array member under an atomic parent has the array type
+// whose elements are in their atomic form.
 mlir::Type getProjectedType(mlir::Type type, bool fieldCap, Capability refCap,
                             AtomicKind parentAtomic = AtomicKind::normal);
 mlir::Type memberStorageType(mlir::MLIRContext *context, mlir::Type rawMember,
