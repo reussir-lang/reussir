@@ -251,12 +251,12 @@ struct Cx<'e, 'tcx> {
     /// `lift` of its check. Such a result holds on each path. A type that
     /// has one member type at many positions is thus checked one time.
     proved: FxHashSet<(bool, Ty<'tcx>)>,
-    /// Whether the type in check is a member of a `[shared]` record below an
-    /// `Arc`, also through `Nullable`. Such a member is checked in its `Arc`
-    /// form if it [lifts](lifts_below_arc). The member of a `[value]` record
-    /// or a tuple, an array element, a closure argument and a cell element
-    /// are checked as written: nothing gives them the `Arc` form when the
-    /// program reads them.
+    /// Whether the type in check is a member of a `[shared]` record or an
+    /// element of an array below an `Arc`, also through `Nullable`. Such a
+    /// member is checked in its `Arc` form if it [lifts](lifts_below_arc).
+    /// The member of a `[value]` record or a tuple, a closure argument and
+    /// a cell element are checked as written: nothing gives them the `Arc`
+    /// form when the program reads them.
     lift: bool,
     /// The member of generic code whose ground type is in check.
     param: Option<ParamMember<'tcx>>,
@@ -501,7 +501,8 @@ impl<'e, 'tcx> Cx<'e, 'tcx> {
                 Some(_) => SyncVerdict::Sync,
             },
             TyKind::DevArray { .. } => SyncVerdict::Sync,
-            TyKind::Array { elem, .. } => self.part(false, "the array element".to_owned(), elem),
+            // An element of an `Arc` array is a member of the atomic box.
+            TyKind::Array { elem, .. } => self.part(true, "the array element".to_owned(), elem),
             // Argument types only: applied arguments become captures, so the
             // type-level bound covers every later partial application. The
             // creation-site check of *environment* captures lands with arc'd
@@ -732,10 +733,14 @@ mod tests {
             let rows = [
                 (rec(tcx, 1), vec!["m", "leaf"]),
                 (tcx.mk_tuple(&[i32t, leaf]), vec!["m", "tuple field 1"]),
-                (tcx.mk_array(leaf, &[4]), vec!["m", "the array element"]),
+                // The element of an array lifts, and a part of it does not.
                 (
-                    tcx.mk_arc(tcx.mk_array(leaf, &[4])),
-                    vec!["m", "the array element"],
+                    tcx.mk_array(rec(tcx, 1), &[4]),
+                    vec!["m", "the array element", "leaf"],
+                ),
+                (
+                    tcx.mk_arc(tcx.mk_array(tcx.mk_tuple(&[i32t, leaf]), &[4])),
+                    vec!["m", "the array element", "tuple field 1"],
                 ),
                 (
                     tcx.mk_closure(&[leaf], i32t),
@@ -746,11 +751,18 @@ mod tests {
                     vec!["m", "the `Mutex` element"],
                 ),
             ];
-            let foreign = [rec(tcx, 2), tcx.mk_nullable(rec(tcx, 2))];
+            let foreign = [
+                (rec(tcx, 2), vec!["m"]),
+                (tcx.mk_nullable(rec(tcx, 2)), vec!["m"]),
+                (
+                    tcx.mk_array(rec(tcx, 2), &[4]),
+                    vec!["m", "the array element"],
+                ),
+            ];
             let rows = rows
                 .into_iter()
                 .map(|(member, path)| (member, path, NotSyncReason::NonAtomicBox))
-                .chain(foreign.map(|member| (member, vec!["m"], NotSyncReason::ForeignBox)));
+                .chain(foreign.map(|(member, path)| (member, path, NotSyncReason::ForeignBox)));
             for (member, path, reason) in rows {
                 env.records.insert(
                     DefId(3),
@@ -891,6 +903,47 @@ mod tests {
             }
             let verdict = wf_arc(&env, rec(tcx, links - 1));
             assert!(matches!(verdict, SyncVerdict::Sync), "{verdict:?}");
+        });
+    }
+
+    #[test]
+    fn an_array_element_below_an_arc_lifts() {
+        with_tcx(|tcx: &TyCtxt| {
+            let mut env = TestEnv::default();
+            env.records
+                .insert(DefId(0), (DefaultCap::Shared, Some(vec![])));
+            let leaf = rec(tcx, 0);
+            // `Node { kids: [Nullable<Node>; 4] }`: the element is the record
+            // in check, so the cycle rule holds.
+            let node = rec(tcx, 1);
+            let kids = tcx.mk_array(tcx.mk_nullable(node), &[4]);
+            env.records.insert(
+                DefId(1),
+                (DefaultCap::Shared, Some(vec![("kids".into(), kids)])),
+            );
+            // As written, an array of a plain box is not `Sync`.
+            let leaves = tcx.mk_array(leaf, &[4]);
+            assert!(matches!(
+                sync_verdict(&env, leaves),
+                SyncVerdict::NotSync(_)
+            ));
+            for inner in [leaves, tcx.mk_array(leaves, &[2]), node] {
+                let verdict = wf_arc(&env, inner);
+                assert!(
+                    matches!(verdict, SyncVerdict::Sync),
+                    "{inner:?}: {verdict:?}"
+                );
+            }
+            // An element that does not lift refutes with its path.
+            let cells = tcx.mk_array(
+                tcx.mk_cell(tcx.mk_int(IntTy::Signed(64)), CellKind::Plain),
+                &[2],
+            );
+            let SyncVerdict::NotSync(w) = wf_arc(&env, cells) else {
+                panic!("expected NotSync");
+            };
+            assert_eq!(w.path, ["the array element"]);
+            assert_eq!(w.reason, NotSyncReason::PlainCell);
         });
     }
 

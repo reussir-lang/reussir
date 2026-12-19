@@ -5532,6 +5532,67 @@ pub struct Rect { pub w: i64 }",
     }
 
     #[test]
+    fn arc_array_element_lifts() {
+        const DECLS: &str = "struct Label { id: i64 }\n\
+                             struct Tab { xs: [Label; 4] }\n\
+                             enum Node { Leaf(i64), Branch([Node; 4]) }\n\
+                             #[ffi(rust = \"::std::string::String\")] struct Buf;\n";
+        // An element of an `Arc` array is read, written and constructed in
+        // its `Arc` form. The array type keeps the element as written.
+        let accepted = [
+            "fn f(a: Arc<[Label; 4]>) -> Arc<Label> { core::intrinsic::array::get(a, 0) }",
+            "fn f(a: Arc<[Label; 4]>, l: Arc<Label>) -> Arc<[Label; 4]> {\n\
+                 core::intrinsic::array::set(a, 1, l)\n\
+             }",
+            "fn f(l: Arc<Label>) -> Arc<[Label; 4]> {\n\
+                 core::intrinsic::array::splat<Arc<[Label; 4]>>(l)\n\
+             }",
+            "fn f(t: Arc<Tab>) -> Arc<Label> { core::intrinsic::array::get(t.xs, 2) }",
+            "fn f(n: Arc<Node>) -> i64 {\n\
+                 match n {\n\
+                     Node::Leaf(v) => v,\n\
+                     Node::Branch(kids) => f(core::intrinsic::array::get(kids, 0))\n\
+                 }\n\
+             }",
+            // The explicit `Arc` element is a different type, read as written.
+            "fn f(a: Arc<[Arc<Label>; 4]>) -> Arc<Label> { core::intrinsic::array::get(a, 0) }",
+            // A plain array reads its element as written.
+            "fn f(a: [Label; 4]) -> Label { core::intrinsic::array::get(a, 0) }",
+            // Generic code reads the element at `T`.
+            "fn f<T>(a: Arc<[T; 4]>) -> T { core::intrinsic::array::get(a, 0) }",
+        ];
+        for body in accepted {
+            let src = format!("{DECLS}{body}");
+            assert!(
+                reports_of(&src).is_empty(),
+                "{body}: {:#?}",
+                reports_of(&src)
+            );
+        }
+        let rejected = [
+            (
+                "fn f(a: Arc<[Label; 4]>) -> Label { core::intrinsic::array::get(a, 0) }",
+                "cannot reconcile thread-safety: expected `Label`, found `Arc<Label>`",
+            ),
+            (
+                "fn f(l: Label) -> Arc<[Label; 4]> {\n\
+                     core::intrinsic::array::splat<Arc<[Label; 4]>>(l)\n\
+                 }",
+                "cannot reconcile thread-safety: expected `Arc<Label>`, found `Label`",
+            ),
+            (
+                "fn f(a: Arc<[Buf; 2]>) -> i32 { 0 }",
+                "`Arc<[Buf; 2]>` is ill-formed: member `the array element` is an opaque \
+                 `#[ffi]` record, whose foreign box is never atomic",
+            ),
+        ];
+        for (body, needle) in rejected {
+            let src = format!("{DECLS}{body}");
+            assert!(has_error(&src, needle), "{body}: {:#?}", reports_of(&src));
+        }
+    }
+
+    #[test]
     fn arc_of_a_type_that_grows_at_each_level_is_rejected() {
         // Each level of `Deep.0` is a new type, so the cycle rule does not
         // end the check.
@@ -5611,11 +5672,10 @@ pub struct Rect { pub w: i64 }",
                  type `Arc<Leaf>` there",
             ),
             (
-                "struct S { a: Arc<[Leaf; 2]> }",
-                "member `a.the array element` is a plain `[shared]` rc box whose refcount \
-                 is not atomic; every member of an `Arc` inner must be `Sync`\n\
-                 note: `Leaf` does not lift to its `Arc` form at this position; write the \
-                 type `Arc<Leaf>` there",
+                "struct S { a: [Buf; 2] }",
+                "member `a.the array element` is an opaque `#[ffi]` record, whose foreign \
+                 box is never atomic; every member of an `Arc` inner must be `Sync`\n\
+                 note: an `#[ffi]` record has no `Arc` form: the foreign code owns its count",
             ),
             (
                 "struct S { m: Mutex<Leaf> }",

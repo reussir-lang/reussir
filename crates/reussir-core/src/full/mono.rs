@@ -5465,6 +5465,29 @@ mod tests {
     }
 
     #[test]
+    fn arc_generic_instance_reads_an_array_element_as_written() {
+        let src = r#"
+            struct Label { id: i64 }
+            fn first<T>(a: Arc<[T; 4]>) -> T { core::intrinsic::array::get(a, 0) }
+            fn bad(a: Arc<[Label; 4]>) -> Label { first(a) }
+            fn good(a: Arc<[Arc<Label>; 4]>) -> Arc<Label> { first(a) }
+            fn scalar(a: Arc<[i64; 4]>) -> i64 { first(a) }
+        "#;
+        let reports = mono_reports(src);
+        assert!(
+            reports.iter().any(|m| m.contains(
+                "the instantiation `first<Label>` grounds an `Arc` whose contents are not \
+                 `Sync`: member `the array element` of `Arc<[T; 4]>` has the type `T`, which \
+                 does not lift in generic code; here `T` is `Label`, and it is a plain \
+                 `[shared]` rc box whose refcount is not atomic\n\
+                 note: use `Arc<Label>` for `T`"
+            )),
+            "{reports:#?}"
+        );
+        assert_eq!(reports.len(), 1, "{reports:#?}");
+    }
+
+    #[test]
     fn arc_ground_code_lifts_the_member_of_a_generic_record() {
         // Ground code reads `Cons.0` of `Arc<List<Label>>` at `Arc<Label>`,
         // and a generic function accepts the list if `T` is `Arc<Label>`.

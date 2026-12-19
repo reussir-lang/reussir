@@ -5921,6 +5921,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 } else {
                     inner
                 };
+                let elem = self.array_element_ty(elem, atomic, span);
                 self.infer_array_op(base, bty, elem, dims, &name, &fc.args[1..], span)
             }
             None => {
@@ -5930,6 +5931,17 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 );
                 self.poison(span)
             }
+        }
+    }
+
+    /// The type at which an element of an array is read, written and
+    /// constructed. An element of an `Arc` array is a member of the atomic
+    /// box: it has its [`Self::arc_member_ty`].
+    fn array_element_ty(&mut self, elem: Ty<'tcx>, atomic: bool, span: Option<Span>) -> Ty<'tcx> {
+        if atomic {
+            self.arc_member_ty(elem, span)
+        } else {
+            elem
         }
     }
 
@@ -5954,7 +5966,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return self.poison(span);
         };
         let arr = self.eval_type(targ);
-        let Some((elem, dims, _)) = arr.array() else {
+        let Some((elem, dims, atomic)) = arr.array() else {
             if !matches!(arr.kind(), TyKind::Bottom) {
                 self.error(
                     Some(targ.span()),
@@ -6009,6 +6021,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             );
             return self.poison(span);
         }
+        let elem = self.array_element_ty(elem, atomic, span);
         match op {
             ArrayFn::Splat => {
                 let v = self.check_expr(payload_arg, elem);
