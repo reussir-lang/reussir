@@ -239,11 +239,11 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// wrappers). Plain "type mismatch" reads as noise here — the user either
     /// fed a bare value where the atomic world demands an arc'd one (the
     /// creation side) or is surprised that a field read through an `Arc` came
-    /// out arc'd (the projection side) — so explain the §3.3 rule the way
+    /// out arc'd (the projection side) — so explain the lift rule the way
     /// rustc explains lifetimes: what clashed, why the type is what it is,
     /// and what to do about it. Returns `None` for any other mismatch.
     fn arc_reconciliation_error(&mut self, expected: Ty<'tcx>, found: Ty<'tcx>) -> Option<String> {
-        // Peel matching `Nullable` wrappers: a promoted `Nullable<Arc<T>>`
+        // Peel matching `Nullable` wrappers: a lifted `Nullable<Arc<T>>`
         // member mismatches a bare `Nullable<T>` the same way.
         let (mut e, mut f) = (expected, found);
         while let (TyKind::Nullable(ei), TyKind::Nullable(fi)) = (e.kind(), f.kind()) {
@@ -269,21 +269,15 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             self.ty_display(expected),
             self.ty_display(found),
         );
-        // When the type is genuinely recursive, the arc'd side usually exists
-        // because of the SCC promotion — name the group and the rule.
-        if let TyKind::Record { def, .. } = *inner.kind()
-            && self.def_is_recursive(def)
-        {
-            let group = self.arc_recursive_group(def);
-            let mut names: Vec<&str> = group
-                .iter()
-                .filter_map(|d| self.records.get(d).map(|r| self.sym(r.name)))
-                .collect();
-            names.sort_unstable();
+        // The `Arc` side frequently comes from a member read, matched or
+        // constructed through an `Arc` box: tell the rule.
+        if crate::semi::traits::sync::lifts_below_arc(
+            &crate::semi::ty_eval::ElabSyncEnv { el: self },
+            inner,
+        ) {
             message.push_str(&format!(
-                "\nnote: fields of the recursive group `{}` are promoted to \
-                 `Arc` inside an arc'd box",
-                names.join("`, `"),
+                "\nnote: below an `Arc`, a member of type `{shown}` is lifted to \
+                 its `Arc` form, `Arc<{shown}>`"
             ));
         }
         if arc_is_expected {
@@ -306,26 +300,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             message.push_str("\nnote: a value read out of an arc'd box keeps its `Arc` coloring");
         }
         Some(message)
-    }
-
-    /// Whether `def` sits on a genuine recursion: some chain of record member
-    /// references starting from its members returns to it. (Unlike
-    /// [`Elaborator::arc_recursive_group`], which always contains its root,
-    /// this distinguishes a recursive record from a plain one.)
-    fn def_is_recursive(&self, def: DefId) -> bool {
-        use crate::semi::traits::sync::SyncEnv;
-        let env = crate::semi::ty_eval::ElabSyncEnv { el: self };
-        let mut stack = env.member_record_defs(def).unwrap_or_default();
-        let mut seen = rustc_hash::FxHashSet::default();
-        while let Some(next) = stack.pop() {
-            if next == def {
-                return true;
-            }
-            if seen.insert(next) {
-                stack.extend(env.member_record_defs(next).unwrap_or_default());
-            }
-        }
-        false
     }
 
     /// The flexivity coloring at the head of `ty`, peeling a `Nullable` wrapper
@@ -2043,8 +2017,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 indices.push(idx);
                 let field_ty = self.infer.shallow_resolve(field_ty);
                 let field_ty = if arced {
-                    let group = self.arc_recursive_group(def);
-                    self.arc_promote_member_ty(&group, field_ty)
+                    self.arc_member_ty(field_ty)
                 } else {
                     field_ty
                 };
@@ -3647,10 +3620,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// One projection step of an access chain: see through the arc coloring,
     /// resolve the field, and produce `(index, member type as seen through
     /// the base)`. Reads see through the arc coloring, but the coloring is
-    /// the atomic *context* of everything inside: a bare shared field read
-    /// through an arc'd base comes out at its promoted (`Arc`) type — the
-    /// §3.3 whole-subtree rule at the typing level. Diagnostics are emitted
-    /// here; `None` means the caller poisons.
+    /// the atomic *context* of everything inside: a member read through an
+    /// arc'd base comes out at its [`Self::arc_member_ty`]. Diagnostics are
+    /// emitted here; `None` means the caller poisons.
     fn project_step(
         &mut self,
         raw: Ty<'tcx>,
@@ -3700,8 +3672,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         };
         let field_ty = self.infer.shallow_resolve(field_ty);
         let out = if arced {
-            let group = self.arc_recursive_group(*def);
-            self.arc_promote_member_ty(&group, field_ty)
+            self.arc_member_ty(field_ty)
         } else {
             field_ty
         };
@@ -6891,9 +6862,14 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             _ => Vec::new(),
         };
         if arc {
-            let group = self.arc_recursive_group(record.def);
+            let integer = self.lang.bigint_of(record.def).is_some();
             for (_, ty) in &mut fields {
-                *ty = self.arc_promote_member_ty(&group, *ty);
+                *ty = match ty.kind() {
+                    // The constructors of a built-in integer stay in the
+                    // atomic world: one integer is never counted both ways.
+                    TyKind::BigInt(_) if integer => self.tcx.mk_arc(*ty),
+                    _ => self.arc_member_ty(*ty),
+                };
             }
         }
         fields

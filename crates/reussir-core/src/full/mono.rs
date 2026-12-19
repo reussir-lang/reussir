@@ -1227,22 +1227,6 @@ impl<'tcx> SyncEnv<'tcx> for MonoSyncEnv<'_, 'tcx> {
         })
     }
 
-    fn member_record_defs(&self, def: DefId) -> Option<Vec<DefId>> {
-        let rec = self.record_defs.get(&def)?;
-        let fields = rec.fields.as_ref()?;
-        let mut out = Vec::new();
-        let mut walk = |t: Ty<'tcx>| crate::semi::traits::sync::collect_record_defs(t, &mut out);
-        match fields {
-            RecordFields::Named(fs) => fs.iter().for_each(|(_, t, _, _)| walk(*t)),
-            RecordFields::Unnamed(fs) => fs.iter().for_each(|(t, _, _)| walk(*t)),
-            RecordFields::Variants(vs) => vs
-                .iter()
-                .for_each(|v| v.fields.iter().for_each(|t| walk(*t))),
-            RecordFields::Unit | RecordFields::Opaque => {}
-        }
-        Some(out)
-    }
-
     fn foreign(&self, def: DefId) -> bool {
         self.record_defs.get(&def).is_some_and(|r| r.ffi.is_some())
     }
@@ -5154,31 +5138,30 @@ mod tests {
     #[test]
     fn arc_generic_rejects_non_sync_instantiation() {
         // The kind is admissible (a `[shared]` record) but the contents are
-        // not `Sync`: `S` holds a bare shared `Q` *outside its recursive
-        // group*, so §3.3 promotion does not apply and the plain box
-        // refutes. Semi defers the generic inner; grounding it here is the
-        // backstop. A recursive instantiation, by contrast, promotes and is
-        // accepted.
+        // not `Sync`: `S` holds a `[value]` record with a plain box, and the
+        // members of a `[value]` record do not lift. Semi defers the generic
+        // inner; grounding it here is the backstop. A `[shared]` record
+        // member lifts, so `Wrap` and `List<i32>` are accepted.
         let src = r#"
             struct Q { x: i64 }
-            struct S { p: Q }
+            struct [value] V { q: Q }
+            struct S { p: V }
+            struct Wrap { q: Q }
             enum List<T> { Nil, Cons(T, List<T>) }
             fn passthrough<T>(a: Arc<T>) -> Arc<T> { a }
             extern "C" trampoline "bad_s" = passthrough<S>;
+            extern "C" trampoline "ok_wrap" = passthrough<Wrap>;
             extern "C" trampoline "ok_list" = passthrough<List<i32>>;
         "#;
         let reports = mono_reports(src);
         assert!(
             reports.iter().any(
                 |m| m.contains("grounds an `Arc` whose contents are not `Sync`")
-                    && m.contains("member `p`")
+                    && m.contains("member `p.q`")
             ),
             "{reports:#?}"
         );
-        assert!(
-            !reports.iter().any(|m| m.contains("Cons")),
-            "the recursive instantiation must promote, not refute: {reports:#?}"
-        );
+        assert_eq!(reports.len(), 1, "{reports:#?}");
     }
 
     #[test]
@@ -5191,7 +5174,8 @@ mod tests {
         // check.
         let src = r#"
             struct Q { x: i64 }
-            struct S { p: Q }
+            struct [value] V { q: Q }
+            struct S { p: V }
             struct Holder<T> { link: Nullable<Arc<T>> }
             fn keep<T>(h: Holder<T>) -> Holder<T> { h }
             extern "C" trampoline "unsync_member" = keep<S>;
@@ -5201,7 +5185,7 @@ mod tests {
         assert!(
             reports.iter().any(
                 |m| m.contains("grounds an `Arc` whose contents are not `Sync`")
-                    && m.contains("member `p`")
+                    && m.contains("member `p.q`")
             ),
             "{reports:#?}"
         );

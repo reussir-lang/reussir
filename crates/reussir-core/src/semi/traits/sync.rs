@@ -16,10 +16,11 @@
 //!
 //! - [`sync_verdict`]: is `τ` `Sync`? A bare `[shared]` record never is — its
 //!   own box count is not atomic — no matter what its members are.
-//! - [`wf_arc`]: is `Arc<X>` well-formed? The stratified rule: the arc
-//!   supplies atomicity for exactly the one box it wraps, so every *member*
-//!   of `X` (element for arrays, argument type for closures) must already be
-//!   `Sync` on its own. This runs *after* the kind gate
+//! - [`wf_arc`]: is `Arc<X>` well-formed? The `Arc` makes the count of the
+//!   box it wraps atomic, and a member that [lifts](lifts_below_arc) is
+//!   checked in its `Arc` form. Each other member of `X` (the element of an
+//!   array, an argument type of a closure) must be `Sync` as written. This
+//!   runs *after* the kind gate
 //!   ([`crate::semi::ty_eval::arc_inner_rejection`]) has admitted `X` as a
 //!   shared rc box.
 //!
@@ -52,12 +53,6 @@ pub trait SyncEnv<'tcx> {
     /// populated yet — the verdict blocks and the mono backstop re-checks.
     fn members(&self, def: DefId, args: &'tcx [Ty<'tcx>]) -> Option<Vec<(String, Ty<'tcx>)>>;
 
-    /// The defs of record heads referenced anywhere in `def`'s declared
-    /// member types (through nullables, value members, type arguments, …) —
-    /// the def-level reference graph the recursive-group (SCC) computation
-    /// walks. `None` when the fields are not populated yet.
-    fn member_record_defs(&self, def: DefId) -> Option<Vec<DefId>>;
-
     /// Whether `def` is an opaque `#[ffi]` record: its box is the foreign
     /// non-atomic `Rc`, so it is never `Sync` and cannot re-color atomic.
     fn foreign(&self, _def: DefId) -> bool {
@@ -65,83 +60,18 @@ pub trait SyncEnv<'tcx> {
     }
 }
 
-/// Collect the def of every record head appearing anywhere in `ty`, for the
-/// [`SyncEnv::member_record_defs`] implementations: the def-level reference
-/// graph the recursive-group computation walks.
-pub fn collect_record_defs<'tcx>(ty: Ty<'tcx>, out: &mut Vec<DefId>) {
+/// Whether a member of type `ty` lifts below an `Arc` box: it is read,
+/// matched and constructed in its `Arc` form, `Arc<ty>`. A `[shared]` record
+/// that is not `#[ffi]` lifts. No other kind does
+/// (*agentic-note*: design-thread-safety-s3-5).
+pub fn lifts_below_arc<'tcx>(env: &dyn SyncEnv<'tcx>, ty: Ty<'tcx>) -> bool {
+    use crate::semi::ctxt::DefaultCap;
     match *ty.kind() {
-        TyKind::Record { def, args, .. } => {
-            out.push(def);
-            for &arg in args {
-                collect_record_defs(arg, out);
-            }
+        TyKind::Record { def, .. } => {
+            env.default_cap(def) == Some(DefaultCap::Shared) && !env.foreign(def)
         }
-        TyKind::Arc(inner) | TyKind::Nullable(inner) => collect_record_defs(inner, out),
-        TyKind::DevArray {
-            elem, placement, ..
-        } => {
-            collect_record_defs(elem, out);
-            collect_record_defs(placement, out);
-        }
-        TyKind::Future(ps) | TyKind::Tuple(ps) => {
-            ps.iter().for_each(|&p| collect_record_defs(p, out))
-        }
-        TyKind::Cell { elem, .. } | TyKind::Array { elem, .. } | TyKind::Tensor { elem, .. } => {
-            collect_record_defs(elem, out)
-        }
-        TyKind::Closure { params, ret } => {
-            for &p in params {
-                collect_record_defs(p, out);
-            }
-            collect_record_defs(ret, out);
-        }
-        _ => {}
+        _ => false,
     }
-}
-
-/// The recursive group of `root`: every def `D` such that `root` reaches `D`
-/// and `D` reaches `root` through the def-level member-reference graph
-/// (`root` itself included). §3.3's SCC promotion re-colors exactly these
-/// under an `Arc`. Type arguments are ignored at this level, so polymorphic
-/// recursion collapses onto its def. Returns `None` (blocked) when any
-/// reachable def's fields are not populated yet.
-pub fn recursive_group<'tcx>(env: &dyn SyncEnv<'tcx>, root: DefId) -> Option<FxHashSet<DefId>> {
-    // Forward reachability from `root`.
-    let mut forward = FxHashSet::default();
-    let mut stack = vec![root];
-    while let Some(def) = stack.pop() {
-        if !forward.insert(def) {
-            continue;
-        }
-        for next in env.member_record_defs(def)? {
-            stack.push(next);
-        }
-    }
-    // Keep the defs that reach back: walk each candidate's forward set for
-    // `root`. Record graphs are small; quadratic is fine.
-    let mut group = FxHashSet::default();
-    for &candidate in &forward {
-        let mut seen = FxHashSet::default();
-        let mut stack = vec![candidate];
-        let mut reaches_root = false;
-        while let Some(def) = stack.pop() {
-            if def == root {
-                reaches_root = true;
-                break;
-            }
-            if !seen.insert(def) {
-                continue;
-            }
-            for next in env.member_record_defs(def)? {
-                stack.push(next);
-            }
-        }
-        if reaches_root {
-            group.insert(candidate);
-        }
-    }
-    group.insert(root);
-    Some(group)
 }
 
 /// Why a type is not `Sync`.
@@ -219,27 +149,14 @@ pub enum SyncVerdict<'tcx> {
 
 /// Is `τ` `Sync`?
 pub fn sync_verdict<'tcx>(env: &dyn SyncEnv<'tcx>, ty: Ty<'tcx>) -> SyncVerdict<'tcx> {
-    let mut cx = Cx {
-        env,
-        on_path: FxHashSet::default(),
-        path: Vec::new(),
-        group: FxHashSet::default(),
-    };
-    cx.check(ty)
+    Cx::new(env).check(ty)
 }
 
-/// Is `Arc<inner>` well-formed — every member of `inner` `Sync`? Run after
-/// the kind gate has admitted `inner` as a shared rc box; inners the gate
-/// rejects report there and yield `Sync` here to avoid double diagnostics.
+/// Is `Arc<inner>` well-formed? Run after the kind gate has admitted `inner`
+/// as a shared rc box; inners the gate rejects report there and yield `Sync`
+/// here to avoid double diagnostics.
 pub fn wf_arc<'tcx>(env: &dyn SyncEnv<'tcx>, inner: Ty<'tcx>) -> SyncVerdict<'tcx> {
-    let mut cx = Cx {
-        env,
-        on_path: FxHashSet::default(),
-        path: Vec::new(),
-        group: FxHashSet::default(),
-    };
-    cx.on_path.insert(inner);
-    cx.wf(inner)
+    Cx::new(env).arc(inner)
 }
 
 struct Cx<'e, 'tcx> {
@@ -248,18 +165,25 @@ struct Cx<'e, 'tcx> {
     /// a cycle and coinductively succeeds.
     on_path: FxHashSet<Ty<'tcx>>,
     path: Vec<String>,
-    /// The recursive group of the shared record whose members are currently
-    /// being folded under an `Arc` (§3.3): a bare shared member whose def is
-    /// in the group is checked *as its arc'd version* — the automatic SCC
-    /// promotion — instead of refuting as a plain box. Empty outside an arc'd
-    /// fold, and cleared while folding a `[value]` member's own members: a
-    /// value intermediate can escape the box by value, where nothing carries
-    /// the coloring, so its same-group links must be written as explicit
-    /// `Arc` members instead.
-    group: FxHashSet<DefId>,
+    /// Whether the type in check is a member of a `[shared]` record below an
+    /// `Arc`, also through `Nullable`. Such a member is checked in its `Arc`
+    /// form if it [lifts](lifts_below_arc). The member of a `[value]` record
+    /// or a tuple, an array element, a closure argument and a cell element
+    /// are checked as written: nothing gives them the `Arc` form when the
+    /// program reads them.
+    lift: bool,
 }
 
-impl<'tcx> Cx<'_, 'tcx> {
+impl<'e, 'tcx> Cx<'e, 'tcx> {
+    fn new(env: &'e dyn SyncEnv<'tcx>) -> Self {
+        Cx {
+            env,
+            on_path: FxHashSet::default(),
+            path: Vec::new(),
+            lift: false,
+        }
+    }
+
     fn refute(&self, leaf: Ty<'tcx>, reason: NotSyncReason) -> SyncVerdict<'tcx> {
         SyncVerdict::NotSync(Witness {
             path: self.path.clone(),
@@ -268,15 +192,27 @@ impl<'tcx> Cx<'_, 'tcx> {
         })
     }
 
+    /// Check one labeled part of the type in check. `lift` tells whether the
+    /// part is a member that can take its `Arc` form.
+    fn part(&mut self, lift: bool, label: String, ty: Ty<'tcx>) -> SyncVerdict<'tcx> {
+        let saved = std::mem::replace(&mut self.lift, lift);
+        self.path.push(label);
+        let verdict = self.check(ty);
+        self.path.pop();
+        self.lift = saved;
+        verdict
+    }
+
     /// Fold a labeled member list: the first definite failure wins; a block
     /// only surfaces when nothing fails outright.
-    fn fold(&mut self, members: impl IntoIterator<Item = (String, Ty<'tcx>)>) -> SyncVerdict<'tcx> {
+    fn fold(
+        &mut self,
+        lift: bool,
+        members: impl IntoIterator<Item = (String, Ty<'tcx>)>,
+    ) -> SyncVerdict<'tcx> {
         let mut blocked = false;
         for (label, ty) in members {
-            self.path.push(label);
-            let verdict = self.check(ty);
-            self.path.pop();
-            match verdict {
+            match self.part(lift, label, ty) {
                 SyncVerdict::Sync => {}
                 SyncVerdict::Blocked => blocked = true,
                 refuted @ SyncVerdict::NotSync(_) => return refuted,
@@ -289,8 +225,23 @@ impl<'tcx> Cx<'_, 'tcx> {
         }
     }
 
+    /// `Sync(Arc<inner>)`, which is the well-formedness of `Arc<inner>`.
+    /// Coinduction: an inner already in check on this path is a cycle and
+    /// holds; a real violation shows at a finite unfolding elsewhere.
+    fn arc(&mut self, inner: Ty<'tcx>) -> SyncVerdict<'tcx> {
+        if !self.on_path.insert(inner) {
+            return SyncVerdict::Sync;
+        }
+        let verdict = self.wf(inner);
+        self.on_path.remove(&inner);
+        verdict
+    }
+
     fn check(&mut self, ty: Ty<'tcx>) -> SyncVerdict<'tcx> {
         use crate::semi::ctxt::DefaultCap;
+        if self.lift && lifts_below_arc(self.env, ty) {
+            return self.arc(ty);
+        }
         match *ty.kind() {
             TyKind::Int(_)
             | TyKind::Fp(_)
@@ -311,13 +262,15 @@ impl<'tcx> Cx<'_, 'tcx> {
             TyKind::Ptr { .. } | TyKind::GenericAddrSpace | TyKind::Simd { .. } => {
                 SyncVerdict::Sync
             }
-            TyKind::Tuple(fields) => {
-                let saved = std::mem::take(&mut self.group);
-                let verdict = self.fold(fields.iter().enumerate().map(|(i, &ty)| (format!("tuple field {i}"), ty)));
-                self.group = saved;
-                verdict
-            }
+            TyKind::Tuple(fields) => self.fold(
+                false,
+                fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &ty)| (format!("tuple field {i}"), ty)),
+            ),
             TyKind::Generic(_) | TyKind::Assoc { .. } | TyKind::Hole(_) => SyncVerdict::Blocked,
+            // A member below `Nullable` keeps its member position.
             TyKind::Nullable(inner) => self.check(inner),
             // The cell verdict follows the kind lattice (thread-safety
             // design §4): a plain/exclusive cell is unsynchronized and
@@ -333,13 +286,11 @@ impl<'tcx> Cx<'_, 'tcx> {
                     CellKind::Plain => self.refute(ty, NotSyncReason::PlainCell),
                     CellKind::Exclusive => self.refute(ty, NotSyncReason::ExclusiveCell),
                     CellKind::Atomic => SyncVerdict::Sync,
-                    CellKind::Mutex | CellKind::Flatlock | CellKind::Rwlock => {
-                        self.path
-                            .push(format!("the `{}` element", kind.surface_name()));
-                        let verdict = self.check(elem);
-                        self.path.pop();
-                        verdict
-                    }
+                    CellKind::Mutex | CellKind::Flatlock | CellKind::Rwlock => self.part(
+                        false,
+                        format!("the `{}` element", kind.surface_name()),
+                        elem,
+                    ),
                 }
             }
             // Bare shared rc boxes: never `Sync`, regardless of contents —
@@ -348,50 +299,22 @@ impl<'tcx> Cx<'_, 'tcx> {
             // array does: it is a scope-confined view of that box's data.
             TyKind::Future(_) | TyKind::Token => self.refute(ty, NotSyncReason::KernelValue),
             TyKind::BigInt(_) => self.refute(ty, NotSyncReason::BigInt),
-            TyKind::Array { .. } | TyKind::DevArray { .. } | TyKind::Tensor { .. } | TyKind::Closure { .. } => {
-                self.refute(ty, NotSyncReason::NonAtomicBox)
-            }
+            TyKind::Array { .. }
+            | TyKind::DevArray { .. }
+            | TyKind::Tensor { .. }
+            | TyKind::Closure { .. } => self.refute(ty, NotSyncReason::NonAtomicBox),
             TyKind::Record { def, args, .. } => match self.env.default_cap(def) {
                 None => SyncVerdict::Blocked,
-                // A bare shared member of the current arc'd recursive group
-                // promotes (§3.3): it is checked as its own `Arc`, and the
-                // coinductive guard closes the cycle. Outside the group the
-                // bare box refutes — shareability is carried by the coloring.
-                Some(DefaultCap::Shared) if self.group.contains(&def) => {
-                    if !self.on_path.insert(ty) {
-                        return SyncVerdict::Sync;
-                    }
-                    let verdict = self.wf(ty);
-                    self.on_path.remove(&ty);
-                    verdict
-                }
                 Some(DefaultCap::Shared) => self.refute(ty, NotSyncReason::NonAtomicBox),
                 Some(DefaultCap::Regional) => self.refute(ty, NotSyncReason::Regional),
                 // A `[value]` record is inline storage: `Sync` iff its
-                // members are. Its fold runs *outside* the promotion group —
-                // a value intermediate can leave the box by value, where
-                // nothing carries the coloring.
+                // members are.
                 Some(DefaultCap::Value) => match self.env.members(def, args) {
                     None => SyncVerdict::Blocked,
-                    Some(members) => {
-                        let saved = std::mem::take(&mut self.group);
-                        let verdict = self.fold(members);
-                        self.group = saved;
-                        verdict
-                    }
+                    Some(members) => self.fold(false, members),
                 },
             },
-            TyKind::Arc(inner) => {
-                // Coinduction: an arc inner already being checked on this
-                // path is a cycle — assume it holds; a real violation shows
-                // up at a finite unfolding elsewhere.
-                if !self.on_path.insert(inner) {
-                    return SyncVerdict::Sync;
-                }
-                let verdict = self.wf(inner);
-                self.on_path.remove(&inner);
-                verdict
-            }
+            TyKind::Arc(inner) => self.arc(inner),
         }
     }
 
@@ -414,49 +337,25 @@ impl<'tcx> Cx<'_, 'tcx> {
                 }
                 Some(DefaultCap::Shared) => match self.env.members(def, args) {
                     None => SyncVerdict::Blocked,
-                    Some(members) => {
-                        // The members fold under this record's recursive
-                        // group: same-group bare shared links promote (§3.3).
-                        let Some(group) = recursive_group(self.env, def) else {
-                            return SyncVerdict::Blocked;
-                        };
-                        let saved = std::mem::replace(&mut self.group, group);
-                        let verdict = self.fold(members);
-                        self.group = saved;
-                        verdict
-                    }
+                    Some(members) => self.fold(true, members),
                 },
                 None => SyncVerdict::Blocked,
                 // Value/regional inners: the kind gate's error.
                 Some(_) => SyncVerdict::Sync,
             },
-            // Array elements and closure arguments are not record-member
-            // positions, so the SCC promotion does not apply inside them —
-            // their fold runs outside any group.
             TyKind::DevArray { .. } => SyncVerdict::Sync,
-            TyKind::Array { elem, .. } => {
-                let saved = std::mem::take(&mut self.group);
-                self.path.push("the array element".to_owned());
-                let verdict = self.check(elem);
-                self.path.pop();
-                self.group = saved;
-                verdict
-            }
+            TyKind::Array { elem, .. } => self.part(false, "the array element".to_owned(), elem),
             // Argument types only: applied arguments become captures, so the
             // type-level bound covers every later partial application. The
             // creation-site check of *environment* captures lands with arc'd
             // closure construction.
-            TyKind::Closure { params, .. } => {
-                let saved = std::mem::take(&mut self.group);
-                let verdict = self.fold(
-                    params
-                        .iter()
-                        .enumerate()
-                        .map(|(i, &p)| (format!("closure argument {i}"), p)),
-                );
-                self.group = saved;
-                verdict
-            }
+            TyKind::Closure { params, .. } => self.fold(
+                false,
+                params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &p)| (format!("closure argument {i}"), p)),
+            ),
             TyKind::Generic(_) | TyKind::Assoc { .. } | TyKind::Hole(_) | TyKind::Bottom => {
                 SyncVerdict::Blocked
             }
@@ -478,10 +377,12 @@ mod tests {
     /// opaque record) pre-instantiated — the tests use no generics.
     type TestRecord<'tcx> = (DefaultCap, Option<Vec<(String, Ty<'tcx>)>>);
 
-    /// A synthetic record table: `def ↦ (cap, members)`.
+    /// A synthetic record table: `def ↦ (cap, members)`, and the `#[ffi]`
+    /// records.
     #[derive(Default)]
     struct TestEnv<'tcx> {
         records: FxHashMap<DefId, TestRecord<'tcx>>,
+        foreign: FxHashSet<DefId>,
     }
 
     impl<'tcx> SyncEnv<'tcx> for TestEnv<'tcx> {
@@ -491,14 +392,8 @@ mod tests {
         fn members(&self, def: DefId, _args: &'tcx [Ty<'tcx>]) -> Option<Vec<(String, Ty<'tcx>)>> {
             self.records.get(&def).and_then(|(_, m)| m.clone())
         }
-        fn member_record_defs(&self, def: DefId) -> Option<Vec<DefId>> {
-            let (_, members) = self.records.get(&def)?;
-            let members = members.as_ref()?;
-            let mut out = Vec::new();
-            for (_, ty) in members {
-                collect_record_defs(*ty, &mut out);
-            }
-            Some(out)
+        fn foreign(&self, def: DefId) -> bool {
+            self.foreign.contains(&def)
         }
     }
 
@@ -601,15 +496,135 @@ mod tests {
                 SyncVerdict::Sync
             ));
 
-            // [shared] Holder { p: Pair } — a bare shared member refutes.
+            // [shared] Holder { p: Pair, q: Nullable<Pair> }: each member is
+            // checked in its `Arc` form, and `Arc<Pair>` is well-formed.
             env.records.insert(
                 DefId(1),
-                (DefaultCap::Shared, Some(vec![("p".into(), pair)])),
+                (
+                    DefaultCap::Shared,
+                    Some(vec![
+                        ("p".into(), pair),
+                        ("q".into(), tcx.mk_nullable(pair)),
+                    ]),
+                ),
             );
-            let SyncVerdict::NotSync(w) = wf_arc(&env, rec(tcx, 1)) else {
+            let holder = rec(tcx, 1);
+            assert!(matches!(wf_arc(&env, holder), SyncVerdict::Sync));
+            // The bare record is not `Sync` where no `Arc` is above it.
+            assert!(matches!(
+                sync_verdict(&env, holder),
+                SyncVerdict::NotSync(_)
+            ));
+        });
+    }
+
+    #[test]
+    fn lifted_member_is_checked_in_its_arc_form() {
+        with_tcx(|tcx: &TyCtxt| {
+            let mut env = TestEnv::default();
+            let i32t = tcx.mk_int(IntTy::Signed(32));
+            // [shared] Leaf { c: Cell<i32> }, [shared] Mid { leaf: Leaf },
+            // [shared] Top { m: Mid }: the witness path goes through each
+            // lifted member to the cell.
+            env.records.insert(
+                DefId(0),
+                (
+                    DefaultCap::Shared,
+                    Some(vec![("c".into(), tcx.mk_cell(i32t, CellKind::Plain))]),
+                ),
+            );
+            env.records.insert(
+                DefId(1),
+                (DefaultCap::Shared, Some(vec![("leaf".into(), rec(tcx, 0))])),
+            );
+            env.records.insert(
+                DefId(2),
+                (DefaultCap::Shared, Some(vec![("m".into(), rec(tcx, 1))])),
+            );
+            let SyncVerdict::NotSync(w) = wf_arc(&env, rec(tcx, 2)) else {
                 panic!("expected NotSync");
             };
-            assert_eq!(w.path, vec!["p".to_owned()]);
+            assert_eq!(
+                w.path,
+                vec!["m".to_owned(), "leaf".to_owned(), "c".to_owned()]
+            );
+            assert_eq!(w.reason, NotSyncReason::PlainCell);
+        });
+    }
+
+    #[test]
+    fn members_that_do_not_lift_are_checked_as_written() {
+        with_tcx(|tcx: &TyCtxt| {
+            let mut env = TestEnv::default();
+            env.records
+                .insert(DefId(0), (DefaultCap::Shared, Some(vec![])));
+            let leaf = rec(tcx, 0);
+            env.records.insert(
+                DefId(1),
+                (DefaultCap::Value, Some(vec![("leaf".into(), leaf)])),
+            );
+            env.records
+                .insert(DefId(2), (DefaultCap::Shared, Some(vec![])));
+            env.foreign.insert(DefId(2));
+            let i32t = tcx.mk_int(IntTy::Signed(32));
+            // Each row: a member of a `[shared]` record below an `Arc`, and
+            // the path to the plain box that it holds.
+            let rows = [
+                (rec(tcx, 1), vec!["m", "leaf"]),
+                (tcx.mk_tuple(&[i32t, leaf]), vec!["m", "tuple field 1"]),
+                (tcx.mk_array(leaf, &[4]), vec!["m"]),
+                (
+                    tcx.mk_arc(tcx.mk_array(leaf, &[4])),
+                    vec!["m", "the array element"],
+                ),
+                (
+                    tcx.mk_cell(leaf, CellKind::Mutex),
+                    vec!["m", "the `Mutex` element"],
+                ),
+                (rec(tcx, 2), vec!["m"]),
+                (tcx.mk_nullable(rec(tcx, 2)), vec!["m"]),
+            ];
+            for (member, path) in rows {
+                env.records.insert(
+                    DefId(3),
+                    (DefaultCap::Shared, Some(vec![("m".into(), member)])),
+                );
+                let verdict = wf_arc(&env, rec(tcx, 3));
+                let SyncVerdict::NotSync(w) = verdict else {
+                    panic!("expected NotSync for {member:?}, got {verdict:?}");
+                };
+                assert_eq!(w.path, path, "{member:?}");
+                assert_eq!(w.reason, NotSyncReason::NonAtomicBox, "{member:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn lifted_recursion_is_coinductively_wf() {
+        with_tcx(|tcx: &TyCtxt| {
+            let mut env = TestEnv::default();
+            // [shared] Tree { kids: Nullable<Forest> },
+            // [shared] Forest { head: Tree, tail: Nullable<Forest> }.
+            let (tree, forest) = (rec(tcx, 0), rec(tcx, 1));
+            env.records.insert(
+                DefId(0),
+                (
+                    DefaultCap::Shared,
+                    Some(vec![("kids".into(), tcx.mk_nullable(forest))]),
+                ),
+            );
+            env.records.insert(
+                DefId(1),
+                (
+                    DefaultCap::Shared,
+                    Some(vec![
+                        ("head".into(), tree),
+                        ("tail".into(), tcx.mk_nullable(forest)),
+                    ]),
+                ),
+            );
+            assert!(matches!(wf_arc(&env, tree), SyncVerdict::Sync));
+            assert!(matches!(wf_arc(&env, forest), SyncVerdict::Sync));
         });
     }
 

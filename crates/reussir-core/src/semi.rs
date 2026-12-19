@@ -5415,21 +5415,50 @@ pub struct Rect { pub w: i64 }",
     }
 
     #[test]
-    fn rejects_arc_whose_member_is_a_bare_shared_record() {
-        // The stratified wf rule: the arc colors exactly one box, so a bare
-        // `[shared]` member *outside the recursive group* refutes — it is
-        // not part of the spine the coloring floods, so it must already be
-        // `Sync` (an `Arc` member) on its own.
+    fn arc_lifts_each_shared_record_member() {
+        // A `[shared]` member of any record lifts below an `Arc`: it is
+        // read, matched and constructed in its `Arc` form, also below
+        // `Nullable` and through a second lifted member.
         let src = "struct Q { x: i64 }\n\
+                   enum Opt<T> { None, Some(T) }\n\
+                   struct S { p: Q, o: Opt<Q>, n: Nullable<Q> }\n\
+                   fn f(s: Arc<S>) -> Arc<Q> { s.p }\n\
+                   fn g(s: Arc<S>) -> Arc<Opt<Q>> { s.o }\n\
+                   fn h(s: Arc<S>) -> Nullable<Arc<Q>> { s.n }\n\
+                   fn x(s: Arc<S>) -> i64 { s.p.x }\n\
+                   fn m(s: Arc<S>) -> Arc<Q> {\n\
+                       match s.o { Opt::Some(q) => q, Opt::None => s.p }\n\
+                   }\n\
+                   fn mk(q: Arc<Q>) -> Arc<S> {\n\
+                       Arc<S> { p: q, o: Arc<Opt<Q>>::Some(q), n: Nullable::NonNull(q) }\n\
+                   }";
+        assert!(reports_of(src).is_empty(), "{:#?}", reports_of(src));
+        // The plain record has the declared member types.
+        let plain = "struct Q { x: i64 }\n\
+                     struct S { p: Q }\n\
+                     fn f(s: S) -> Q { s.p }";
+        assert!(reports_of(plain).is_empty(), "{:#?}", reports_of(plain));
+        // A plain value does not enter an `Arc` box.
+        let bad = "struct Q { x: i64 }\n\
                    struct S { p: Q }\n\
+                   fn f() -> Arc<S> { Arc<S> { p: Q { x: 1 } } }";
+        assert!(
+            has_error(
+                bad,
+                "cannot reconcile thread-safety: expected `Arc<Q>`, found `Q`"
+            ),
+            "{:#?}",
+            reports_of(bad)
+        );
+    }
+
+    #[test]
+    fn arc_does_not_lift_an_ffi_record_member() {
+        let src = "#[ffi(rust = \"::std::string::String\")] struct Buf;\n\
+                   struct S { b: Buf }\n\
                    fn f(s: Arc<S>) -> i32 { 0 }";
         assert!(
-            has_error(src, "every member of an `Arc` inner must be `Sync`"),
-            "{:#?}",
-            reports_of(src)
-        );
-        assert!(
-            has_error(src, "member `p` is a plain `[shared]` rc box"),
+            has_error(src, "`Arc<S>` is ill-formed: member `b` is"),
             "{:#?}",
             reports_of(src)
         );
@@ -5454,8 +5483,8 @@ pub struct Rect { pub w: i64 }",
         // A mismatch that is *only* the arc coloring gets the reconciliation
         // diagnostic instead of a bare "type mismatch" — on both sides of
         // the confusion. Creation side: feeding a bare value where the
-        // atomic world demands an arc'd one names the SCC promotion and
-        // says how to fix it …
+        // atomic world demands an arc'd one names the lift rule and says
+        // how to fix it …
         let creation = "enum List<T> { Nil, Cons(T, List<T>) }\n\
                         fn f(x: i32) -> i32 { Arc<List<i32>>::Cons(x, List::Nil); 0 }";
         assert!(
@@ -5469,7 +5498,8 @@ pub struct Rect { pub w: i64 }",
         assert!(
             has_error(
                 creation,
-                "fields of the recursive group `List` are promoted to `Arc`"
+                "below an `Arc`, a member of type `List<i32>` is lifted to its `Arc` form, \
+                 `Arc<List<i32>>`"
             ),
             "{:#?}",
             reports_of(creation)
@@ -5497,22 +5527,17 @@ pub struct Rect { pub w: i64 }",
             "{:#?}",
             reports_of(projection)
         );
-        // A non-recursive pair still reconciles, without the SCC note.
-        let flat = "struct Pair { a: i32 }\n\
-                    fn f(p: Pair) -> Arc<Pair> { p }";
+        // An array does not lift, so its mismatch has no lift note.
+        let flat = "fn f(a: [i32; 2]) -> Arc<[i32; 2]> { a }";
         assert!(
             has_error(
                 flat,
-                "cannot reconcile thread-safety: expected `Arc<Pair>`, found `Pair`"
+                "cannot reconcile thread-safety: expected `Arc<[i32; 2]>`, found `[i32; 2]`"
             ),
             "{:#?}",
             reports_of(flat)
         );
-        assert!(
-            !has_error(flat, "recursive group"),
-            "{:#?}",
-            reports_of(flat)
-        );
+        assert!(!has_error(flat, "is lifted to"), "{:#?}", reports_of(flat));
     }
 
     #[test]
@@ -5551,9 +5576,9 @@ pub struct Rect { pub w: i64 }",
 
     #[test]
     fn value_intermediate_requires_explicit_arc_member() {
-        // A `[value]` record in the recursive group folds *outside* the
-        // promotion group: loaded out of the box by value, nothing carries
-        // its coloring, so a bare same-group link inside it refutes …
+        // The members of a `[value]` record do not lift: loaded out of the
+        // box by value, nothing carries its coloring, so a plain box inside
+        // it refutes …
         let bad = "struct [value] V { l: List }\n\
                    enum List { Nil, Cons(V) }\n\
                    fn f(l: Arc<List>) -> i32 { 0 }";
@@ -5596,8 +5621,9 @@ pub struct Rect { pub w: i64 }",
     fn rejects_arc_wf_at_the_ctor_site() {
         // The coloring site checks too: no annotation is needed to trip it.
         let src = "struct Q { x: i64 }\n\
-                   struct S { p: Q }\n\
-                   fn f() -> i32 { Arc<S> { p: Q { x: 1 } }; 0 }";
+                   struct [value] V { q: Q }\n\
+                   struct S { p: V }\n\
+                   fn f() -> i32 { Arc<S> { p: V { q: Q { x: 1 } } }; 0 }";
         assert!(
             has_error(src, "every member of an `Arc` inner must be `Sync`"),
             "{:#?}",
@@ -5615,7 +5641,7 @@ pub struct Rect { pub w: i64 }",
             let interner = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
             let mut elab = Elaborator::new(tcx, &interner);
             for src in [
-                "struct Q { x: i64 }\nstruct S { p: Q }",
+                "struct Q { x: i64 }\nstruct [value] V { q: Q }\nstruct S { p: V }",
                 "fn f(s: Arc<S>) -> i32 { 0 }",
             ] {
                 let parse = reussir_syntax::parse_with_interner(src, interner.clone());

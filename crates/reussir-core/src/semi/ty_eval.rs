@@ -45,7 +45,7 @@ use crate::semi::const_eval::{ConstScalar, ConstValue};
 use crate::semi::infer::{Instantiation, shape::Dim};
 use crate::semi::lang::FormerItem;
 use crate::semi::resolve::DefKind;
-use crate::semi::traits::sync::{SyncEnv, SyncVerdict, wf_arc};
+use crate::semi::traits::sync::{SyncEnv, SyncVerdict, lifts_below_arc, wf_arc};
 use crate::semi::ty::{DefId, Flexivity, FpTy, GenericId, IntTy, Ty, TyKind};
 use crate::surface::{self, FpType, IntegralType, TypeKind};
 
@@ -1227,71 +1227,28 @@ impl<'tcx> SyncEnv<'tcx> for ElabSyncEnv<'_, '_, 'tcx> {
         })
     }
 
-    fn member_record_defs(&self, def: DefId) -> Option<Vec<DefId>> {
-        let rec = self.el.records.get(&def)?;
-        let fields = rec.fields.as_ref()?;
-        let mut out = Vec::new();
-        let mut walk = |t: Ty<'tcx>| crate::semi::traits::sync::collect_record_defs(t, &mut out);
-        match fields {
-            RecordFields::Named(fs) => fs.iter().for_each(|(_, t, _, _)| walk(*t)),
-            RecordFields::Unnamed(fs) => fs.iter().for_each(|(t, _, _)| walk(*t)),
-            RecordFields::Variants(vs) => vs
-                .iter()
-                .for_each(|v| v.fields.iter().for_each(|t| walk(*t))),
-            RecordFields::Unit | RecordFields::Opaque => {}
-        }
-        Some(out)
-    }
-
     fn foreign(&self, def: DefId) -> bool {
         self.el.records.get(&def).is_some_and(|r| r.ffi.is_some())
     }
 }
 
 impl<'a, 'tcx> Elaborator<'a, 'tcx> {
-    /// The recursive group (SCC) of `def` over the record member-reference
-    /// graph — the defs whose bare shared links re-color under an `Arc` of
-    /// any group member (§3.3). Empty when fields are not populated yet (the
-    /// promotion then simply does not fire; mono re-derives it ground).
-    pub(crate) fn arc_recursive_group(&self, def: DefId) -> rustc_hash::FxHashSet<DefId> {
-        crate::semi::traits::sync::recursive_group(&ElabSyncEnv { el: self }, def)
-            .unwrap_or_default()
-    }
-
-    /// §3.3 SCC promotion of a member/field type read or written through an
-    /// arc'd box: a bare shared record head in `group` becomes its own `Arc`
-    /// (through a `Nullable` wrapper); everything else is untouched. This is
-    /// the typing half of the whole-subtree rule — representationally the
-    /// declaration stays bare and the box's atomic context derives the links.
-    pub(crate) fn arc_promote_member_ty(
-        &self,
-        group: &rustc_hash::FxHashSet<DefId>,
-        ty: Ty<'tcx>,
-    ) -> Ty<'tcx> {
+    /// The type at which a member of type `ty` is read, matched and
+    /// constructed through an `Arc` box. A member that lifts has its `Arc`
+    /// form, also below `Nullable`. The declaration does not change: the
+    /// atomic box gives its kind to each link below it
+    /// (*agentic-note*: design-thread-safety-s3-5).
+    pub(crate) fn arc_member_ty(&self, ty: Ty<'tcx>) -> Ty<'tcx> {
         match *ty.kind() {
-            TyKind::Record { def, .. }
-                if group.contains(&def)
-                    && self
-                        .records
-                        .get(&def)
-                        .is_some_and(|r| r.default_cap == DefaultCap::Shared) =>
-            {
-                self.tcx.mk_arc(ty)
-            }
-            // The built-in integers' own constructors stay in the atomic
-            // world: under `Arc<Nat>`/`Arc<Int>` their `Nat` payloads are
-            // `Arc<Nat>`, since one integer is never counted both ways.
-            TyKind::BigInt(_) if group.iter().any(|&def| self.lang.bigint_of(def).is_some()) => {
-                self.tcx.mk_arc(ty)
-            }
             TyKind::Nullable(inner) => {
-                let promoted = self.arc_promote_member_ty(group, inner);
-                if promoted == inner {
+                let lifted = self.arc_member_ty(inner);
+                if lifted == inner {
                     ty
                 } else {
-                    self.tcx.mk_nullable(promoted)
+                    self.tcx.mk_nullable(lifted)
                 }
             }
+            _ if lifts_below_arc(&ElabSyncEnv { el: self }, ty) => self.tcx.mk_arc(ty),
             _ => ty,
         }
     }
