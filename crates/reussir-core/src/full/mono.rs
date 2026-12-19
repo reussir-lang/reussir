@@ -2771,9 +2771,9 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             witness.reason,
             NotSyncReason::NonAtomicBox | NotSyncReason::BigInt
         );
-        let lifted = Some(param.ground)
-            .filter(|_| boxed && below.is_empty())
-            .and_then(|ground| self.arc_form(ground, witness.leaf));
+        let lifted = (boxed && below.is_empty())
+            .then(|| self.arc_form(param.ground, witness.leaf))
+            .flatten();
         let (leaf, note) = match (below, lifted, witness.repair(show)) {
             ([], Some(lifted), _) if witness.leaf == param.ground => (
                 format!("it is {reason}"),
