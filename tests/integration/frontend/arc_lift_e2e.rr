@@ -1,0 +1,174 @@
+// An `Arc` record with members that lift, at run time. Each box below the
+// `Arc<Config>` is built with its `Arc` constructor. Each printed line is one
+// kind of read: a field, a variant payload, a list walk, a nullable link, a
+// nested projection, a struct pattern, a member that outlives its record, a
+// member that two records share, and a member that moves to a different
+// record (*agentic-note*: design-thread-safety-s3-5).
+
+// RUN: %rrc %s -o %t.o --relocation-mode pic
+// RUN: %cc %t.o %S/arc_lift_e2e.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.exe | %FileCheck %s
+// RUN: %rrc %s -o %t.opt.o --relocation-mode pic -Oaggressive
+// RUN: %cc %t.opt.o %S/arc_lift_e2e.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe | %FileCheck %s
+
+// CHECK: field = 101
+// CHECK-NEXT: option = 102
+// CHECK-NEXT: list = 10
+// CHECK-NEXT: nullable = 103
+// CHECK-NEXT: nested = 104105106
+// CHECK-NEXT: pattern = 315
+// CHECK-NEXT: variant = 107
+// CHECK-NEXT: pinned = 108
+// CHECK-NEXT: outlive = 201
+// CHECK-NEXT: shared member = 36
+// CHECK-NEXT: move = 612
+// CHECK-NEXT: read all = 92
+
+pub struct Label { id: i64 }
+pub enum Option<T> { None, Some(T) }
+pub enum List<T> { Nil, Cons(T, List<T>) }
+pub struct Range { low: Label, high: Label }
+pub struct Section { range: Range, owner: Label }
+pub enum Mode { Fast, Slow(Label) }
+pub struct Config {
+    tag: Label,
+    name: Option<Label>,
+    items: List<Label>,
+    next: Nullable<Label>,
+    section: Section,
+    mode: Mode,
+    pinned: Arc<Label>
+}
+pub struct Other { l: Label }
+pub struct Twice { a: Label, b: Label }
+
+fn items(n: i64) -> Arc<List<Label>> {
+    if n > 0 {
+        Arc<List<Label>>::Cons(Arc<Label> { id: n }, items(n - 1))
+    } else {
+        Arc<List<Label>>::Nil
+    }
+}
+
+// Each box is built with its `Arc` constructor, from the leaves up.
+fn build(base: i64) -> Arc<Config> {
+    Arc<Config> {
+        tag: Arc<Label> { id: base + 1 },
+        name: Arc<Option<Label>>::Some(Arc<Label> { id: base + 2 }),
+        items: items(4),
+        next: Nullable::NonNull(Arc<Label> { id: base + 3 }),
+        section: Arc<Section> {
+            range: Arc<Range> {
+                low: Arc<Label> { id: base + 4 },
+                high: Arc<Label> { id: base + 5 }
+            },
+            owner: Arc<Label> { id: base + 6 }
+        },
+        mode: Arc<Mode>::Slow(Arc<Label> { id: base + 7 }),
+        pinned: Arc<Label> { id: base + 8 }
+    }
+}
+
+fn sum(l: Arc<List<Label>>) -> i64 {
+    match l {
+        List::Nil => 0,
+        List::Cons(h, t) => h.id + sum(t)
+    }
+}
+
+pub fn test_field() -> i64 { build(100).tag.id }
+extern "C" trampoline "test_field_ffi" = test_field;
+
+pub fn test_option() -> i64 {
+    match build(100).name {
+        Option::Some(l) => l.id,
+        Option::None => 0
+    }
+}
+extern "C" trampoline "test_option_ffi" = test_option;
+
+pub fn test_list() -> i64 { sum(build(100).items) }
+extern "C" trampoline "test_list_ffi" = test_list;
+
+pub fn test_nullable() -> i64 {
+    match build(100).next {
+        Nullable::NonNull(l) => l.id,
+        Nullable::Null => 0
+    }
+}
+extern "C" trampoline "test_nullable_ffi" = test_nullable;
+
+pub fn test_nested() -> i64 {
+    let c = build(100);
+    c.section.range.low.id * 1000000 + c.section.range.high.id * 1000 + c.section.owner.id
+}
+extern "C" trampoline "test_nested_ffi" = test_nested;
+
+pub fn test_pattern() -> i64 {
+    match build(100).section {
+        Section { range: Range { low, high }, owner } => low.id + high.id + owner.id
+    }
+}
+extern "C" trampoline "test_pattern_ffi" = test_pattern;
+
+pub fn test_variant() -> i64 {
+    match build(100).mode {
+        Mode::Slow(l) => l.id,
+        Mode::Fast => 0
+    }
+}
+extern "C" trampoline "test_variant_ffi" = test_variant;
+
+pub fn test_pinned() -> i64 { build(100).pinned.id }
+extern "C" trampoline "test_pinned_ffi" = test_pinned;
+
+fn take_tag(c: Arc<Config>) -> Arc<Label> { c.tag }
+
+// The member stays alive after the release of the record that held it.
+pub fn test_outlive() -> i64 {
+    let t = take_tag(build(200));
+    t.id
+}
+extern "C" trampoline "test_outlive_ffi" = test_outlive;
+
+// One `Arc<Label>` is a member of two records and of a local.
+pub fn test_shared_member() -> i64 {
+    let l = Arc<Label> { id: 9 };
+    let t = Arc<Twice> { a: l, b: l };
+    let o = Arc<Other> { l: t.a };
+    t.a.id + t.b.id + o.l.id + l.id
+}
+extern "C" trampoline "test_shared_member_ffi" = test_shared_member;
+
+// A lifted member moves into a different `Arc` record.
+pub fn test_move() -> i64 {
+    let c = build(300);
+    let o = Arc<Other> { l: c.section.owner };
+    o.l.id + c.section.owner.id
+}
+extern "C" trampoline "test_move_ffi" = test_move;
+
+fn read_all(c: Arc<Config>) -> i64 {
+    let name = match c.name {
+        Option::Some(l) => l.id,
+        Option::None => 0
+    };
+    let next = match c.next {
+        Nullable::NonNull(l) => l.id,
+        Nullable::Null => 0
+    };
+    let mode = match c.mode {
+        Mode::Slow(l) => l.id,
+        Mode::Fast => 0
+    };
+    c.tag.id + name + sum(c.items) + next + c.section.range.low.id + c.section.range.high.id
+        + c.section.owner.id + mode + c.pinned.id
+}
+
+// Two uses of one handle: the second use needs a retain of the root box.
+pub fn test_read_all() -> i64 {
+    let c = build(0);
+    read_all(c) + read_all(c)
+}
+extern "C" trampoline "test_read_all_ffi" = test_read_all;

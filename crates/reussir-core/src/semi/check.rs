@@ -26,6 +26,13 @@ enum FieldErr {
     Private { field: String, record: String },
 }
 
+/// A constructor below `Arc<…>`, with the type that the context expects of
+/// it, if one is known.
+#[derive(Clone, Copy)]
+struct ArcCtor<'tcx> {
+    expected: Option<Ty<'tcx>>,
+}
+
 /// A call can name a constructor even when the path ends in a lowercase name.
 #[derive(Clone, Copy)]
 pub(super) enum Constructor {
@@ -239,11 +246,11 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// wrappers). Plain "type mismatch" reads as noise here — the user either
     /// fed a bare value where the atomic world demands an arc'd one (the
     /// creation side) or is surprised that a field read through an `Arc` came
-    /// out arc'd (the projection side) — so explain the §3.3 rule the way
+    /// out arc'd (the projection side) — so explain the lift rule the way
     /// rustc explains lifetimes: what clashed, why the type is what it is,
     /// and what to do about it. Returns `None` for any other mismatch.
     fn arc_reconciliation_error(&mut self, expected: Ty<'tcx>, found: Ty<'tcx>) -> Option<String> {
-        // Peel matching `Nullable` wrappers: a promoted `Nullable<Arc<T>>`
+        // Peel matching `Nullable` wrappers: a lifted `Nullable<Arc<T>>`
         // member mismatches a bare `Nullable<T>` the same way.
         let (mut e, mut f) = (expected, found);
         while let (TyKind::Nullable(ei), TyKind::Nullable(fi)) = (e.kind(), f.kind()) {
@@ -269,21 +276,15 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             self.ty_display(expected),
             self.ty_display(found),
         );
-        // When the type is genuinely recursive, the arc'd side usually exists
-        // because of the SCC promotion — name the group and the rule.
-        if let TyKind::Record { def, .. } = *inner.kind()
-            && self.def_is_recursive(def)
-        {
-            let group = self.arc_recursive_group(def);
-            let mut names: Vec<&str> = group
-                .iter()
-                .filter_map(|d| self.records.get(d).map(|r| self.sym(r.name)))
-                .collect();
-            names.sort_unstable();
+        // The `Arc` side frequently comes from a member read, matched or
+        // constructed through an `Arc` box: tell the rule.
+        if crate::semi::traits::sync::lifts_below_arc(
+            &crate::semi::ty_eval::ElabSyncEnv { el: self },
+            inner,
+        ) {
             message.push_str(&format!(
-                "\nnote: fields of the recursive group `{}` are promoted to \
-                 `Arc` inside an arc'd box",
-                names.join("`, `"),
+                "\nnote: below an `Arc`, a member of type `{shown}` is lifted to \
+                 its `Arc` form, `Arc<{shown}>`"
             ));
         }
         if arc_is_expected {
@@ -297,6 +298,12 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 TyKind::Closure { .. } => {
                     format!("write a closure literal where `Arc<{shown}>` is expected")
                 }
+                TyKind::BigInt(_) => {
+                    format!(
+                        "write an integer literal or an operation on `Arc<{shown}>` values \
+                         where `Arc<{shown}>` is expected, or construct it as `Arc<{shown}>::…`"
+                    )
+                }
                 _ => format!("construct it as `Arc<{shown}>::…` from the start"),
             };
             message.push_str(&format!(
@@ -306,26 +313,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             message.push_str("\nnote: a value read out of an arc'd box keeps its `Arc` coloring");
         }
         Some(message)
-    }
-
-    /// Whether `def` sits on a genuine recursion: some chain of record member
-    /// references starting from its members returns to it. (Unlike
-    /// [`Elaborator::arc_recursive_group`], which always contains its root,
-    /// this distinguishes a recursive record from a plain one.)
-    fn def_is_recursive(&self, def: DefId) -> bool {
-        use crate::semi::traits::sync::SyncEnv;
-        let env = crate::semi::ty_eval::ElabSyncEnv { el: self };
-        let mut stack = env.member_record_defs(def).unwrap_or_default();
-        let mut seen = rustc_hash::FxHashSet::default();
-        while let Some(next) = stack.pop() {
-            if next == def {
-                return true;
-            }
-            if seen.insert(next) {
-                stack.extend(env.member_record_defs(next).unwrap_or_default());
-            }
-        }
-        false
     }
 
     /// The flexivity coloring at the head of `ty`, peeling a `Nullable` wrapper
@@ -404,6 +391,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             surface::ExprKind::SeqLit(_) if !self.inside_kernel => {
                 self.infer_seq_lit(e, Some(expected))
             }
+            surface::ExprKind::CtorCallExpr(cc) => {
+                self.infer_ctor_call(&cc, Some(e.span()), Some(expected))
+            }
             _ => self.infer_expr(e),
         };
         self.expect(h.ty, expected, h.span);
@@ -472,7 +462,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             surface::ExprKind::UnaryOpExpr(op, e) => self.infer_unop(*op, e, span),
             surface::ExprKind::Cast(ty, e) => self.infer_cast(ty, e, span),
             surface::ExprKind::FuncCallExpr(fc) => self.infer_func_call(fc, span, None),
-            surface::ExprKind::CtorCallExpr(cc) => self.infer_ctor_call(cc, span),
+            surface::ExprKind::CtorCallExpr(cc) => self.infer_ctor_call(cc, span, None),
             surface::ExprKind::CallExpr(callee, args) => {
                 // `e.f(x)` is a postfix call: the method wins when one
                 // exists, the closure-valued field otherwise. A
@@ -598,7 +588,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             let expanded = self.expand_path(path);
             let path = expanded.as_ref().unwrap_or(path);
             if let Some(ctor) = self.lookup_ctor(path) {
-                return self.infer_resolved_ctor(ctor, path, &[], CtorArgs::Unit, span);
+                return self.infer_resolved_ctor(ctor, path, &[], CtorArgs::Unit, span, None);
             }
             let hint = self.variable_suggestion(path.basename);
             self.error(
@@ -612,7 +602,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         if let Some(done) = self.try_type_assoc_const(path, span) {
             return done;
         }
-        self.infer_ctor(path, &[], CtorArgs::Unit, span)
+        self.infer_ctor(path, &[], CtorArgs::Unit, span, None)
     }
 
     /// The `Type::NAME` / `G::NAME` spellings of an associated const: the
@@ -1536,6 +1526,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 &fc.ty_args,
                 CtorArgs::Tuple(&fc.args),
                 span,
+                expected,
             );
         }
         if let Some(done) = self.infer_intrinsic(fc, function, span, expected) {
@@ -2043,8 +2034,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 indices.push(idx);
                 let field_ty = self.infer.shallow_resolve(field_ty);
                 let field_ty = if arced {
-                    let group = self.arc_recursive_group(def);
-                    self.arc_promote_member_ty(&group, field_ty)
+                    self.arc_member_ty(field_ty, span)
                 } else {
                     field_ty
                 };
@@ -3647,10 +3637,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// One projection step of an access chain: see through the arc coloring,
     /// resolve the field, and produce `(index, member type as seen through
     /// the base)`. Reads see through the arc coloring, but the coloring is
-    /// the atomic *context* of everything inside: a bare shared field read
-    /// through an arc'd base comes out at its promoted (`Arc`) type — the
-    /// §3.3 whole-subtree rule at the typing level. Diagnostics are emitted
-    /// here; `None` means the caller poisons.
+    /// the atomic *context* of everything inside: a member read through an
+    /// arc'd base comes out at its [`Self::arc_member_ty`]. Diagnostics are
+    /// emitted here; `None` means the caller poisons.
     fn project_step(
         &mut self,
         raw: Ty<'tcx>,
@@ -3700,8 +3689,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         };
         let field_ty = self.infer.shallow_resolve(field_ty);
         let out = if arced {
-            let group = self.arc_recursive_group(*def);
-            self.arc_promote_member_ty(&group, field_ty)
+            self.arc_member_ty(field_ty, span)
         } else {
             field_ty
         };
@@ -3772,8 +3760,14 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     // ----- constructors -----
 
     /// A constructor-call expression; see [`Self::infer_ctor`] for the dispatch rules.
-    fn infer_ctor_call(&mut self, cc: &surface::CtorCall, span: Option<Span>) -> Expr<'tcx> {
-        self.infer_ctor(&cc.name, &cc.ty_args, cc.into(), span)
+    /// `expected` is the type that the context expects, if one is known.
+    fn infer_ctor_call(
+        &mut self,
+        cc: &surface::CtorCall,
+        span: Option<Span>,
+        expected: Option<Ty<'tcx>>,
+    ) -> Expr<'tcx> {
+        self.infer_ctor(&cc.name, &cc.ty_args, cc.into(), span, expected)
     }
 
     /// The built-in `core` package's intrinsics, spelled
@@ -5950,6 +5944,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 } else {
                     inner
                 };
+                let elem = self.array_element_ty(elem, atomic, span);
                 self.infer_array_op(base, bty, elem, dims, &name, &fc.args[1..], span)
             }
             None => {
@@ -5959,6 +5954,17 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 );
                 self.poison(span)
             }
+        }
+    }
+
+    /// The type at which an element of an array is read, written and
+    /// constructed. An element of an `Arc` array is a member of the atomic
+    /// box: it has its [`Self::arc_member_ty`].
+    fn array_element_ty(&mut self, elem: Ty<'tcx>, atomic: bool, span: Option<Span>) -> Ty<'tcx> {
+        if atomic {
+            self.arc_member_ty(elem, span)
+        } else {
+            elem
         }
     }
 
@@ -5983,7 +5989,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return self.poison(span);
         };
         let arr = self.eval_type(targ);
-        let Some((elem, dims, _)) = arr.array() else {
+        let Some((elem, dims, atomic)) = arr.array() else {
             if !matches!(arr.kind(), TyKind::Bottom) {
                 self.error(
                     Some(targ.span()),
@@ -6038,6 +6044,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             );
             return self.poison(span);
         }
+        let elem = self.array_element_ty(elem, atomic, span);
         match op {
             ArrayFn::Splat => {
                 let v = self.check_expr(payload_arg, elem);
@@ -6371,6 +6378,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         ty_args: &[Option<surface::Type>],
         args: CtorArgs<'_>,
         span: Option<Span>,
+        expected: Option<Ty<'tcx>>,
     ) -> Expr<'tcx> {
         let expanded = self.expand_path(path);
         let path = expanded.as_ref().unwrap_or(path);
@@ -6378,7 +6386,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             self.unknown_ctor(path, span);
             return self.poison(span);
         };
-        self.infer_resolved_ctor(ctor, path, ty_args, args, span)
+        self.infer_resolved_ctor(ctor, path, ty_args, args, span, expected)
     }
 
     fn infer_resolved_ctor(
@@ -6388,6 +6396,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         ty_args: &[Option<surface::Type>],
         args: CtorArgs<'_>,
         span: Option<Span>,
+        expected: Option<Ty<'tcx>>,
     ) -> Expr<'tcx> {
         if self.inside_kernel {
             self.error(
@@ -6403,15 +6412,17 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
         let value = match ctor {
             Constructor::Nullable => self.infer_nullable(path.basename, ty_args, args, span),
-            Constructor::Arc(variant) => self.infer_arc_ctor(ty_args, variant, args, span),
+            Constructor::Arc(variant) => {
+                self.infer_arc_ctor(ty_args, variant, args, span, expected)
+            }
             Constructor::Variant(def, variant) => {
                 let name = *path.segments.last().expect("a variant path is qualified");
                 self.record_use(name);
-                self.infer_variant(def, name, variant, ty_args, args, false, span)
+                self.infer_variant(def, name, variant, ty_args, args, None, span)
             }
             Constructor::Struct(def) => {
                 self.record_use(path.basename);
-                self.infer_struct_def(def, path.basename, ty_args, args, false, span)
+                self.infer_struct_def(def, path.basename, ty_args, args, None, span)
             }
         };
         if let Some(alias) = alias {
@@ -6479,6 +6490,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         variant: Option<TokenKey>,
         args: CtorArgs<'_>,
         span: Option<Span>,
+        expected: Option<Ty<'tcx>>,
     ) -> Expr<'tcx> {
         let [Some(inner)] = ty_args else {
             self.error(
@@ -6520,10 +6532,37 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
         self.record_use(ipath.basename);
         let iargs: Vec<Option<surface::Type>> = iargs.iter().cloned().map(Some).collect();
+        let arc = Some(ArcCtor { expected });
         match variant {
-            None => self.infer_struct_def(def, ipath.basename, &iargs, args, true, span),
-            Some(v) => self.infer_variant(def, ipath.basename, v, &iargs, args, true, span),
+            None => self.infer_struct_def(def, ipath.basename, &iargs, args, arc, span),
+            Some(v) => self.infer_variant(def, ipath.basename, v, &iargs, args, arc, span),
         }
+    }
+
+    /// Give each type argument that an `Arc` constructor omits the type that
+    /// the context expects, before the member types are read: a type
+    /// argument tells whether a member lifts. The check of the constructor
+    /// against the expected type reports a mismatch.
+    fn unify_arc_ctor_expected(
+        &mut self,
+        record: &super::ctxt::Record<'tcx>,
+        inst: &Instantiation<'tcx>,
+        arc: Option<ArcCtor<'tcx>>,
+    ) {
+        let Some(ArcCtor {
+            expected: Some(expected),
+        }) = arc
+        else {
+            return;
+        };
+        let (inner, true) = self.peel_arc_with_flag(expected) else {
+            return;
+        };
+        if !matches!(*inner.kind(), TyKind::Record { def, .. } if def == record.def) {
+            return;
+        }
+        let result = self.record_ty(record, inst);
+        let _ = self.infer.unify(result, inner);
     }
 
     /// (NULL) the built-in nullable constructors: `Nullable::NonNull(e)` with `e ⇒ T`
@@ -6590,7 +6629,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         name: TokenKey,
         ty_args: &[Option<surface::Type>],
         args: CtorArgs<'_>,
-        arc: bool,
+        arc: Option<ArcCtor<'tcx>>,
         span: Option<Span>,
     ) -> Expr<'tcx> {
         if self.lang.is_former_anchor(def) {
@@ -6640,7 +6679,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let Some(decl) = &record.fields else {
             return self.poison(span);
         };
-        let fields = self.ctor_field_types(&record, None, &inst, Flexivity::Flex, arc);
+        self.unify_arc_ctor_expected(&record, &inst, arc);
+        let arc = arc.is_some();
+        let fields = self.ctor_field_types(&record, None, &inst, Flexivity::Flex, arc, span);
         let (checked, prelude) =
             self.check_ctor_args(name, decl.struct_form(), args, &fields, span);
         let ty_args = self.inst_args(&record.ty_params, &inst);
@@ -6670,7 +6711,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         variant: TokenKey,
         ty_args: &[Option<surface::Type>],
         args: CtorArgs<'_>,
-        arc: bool,
+        arc: Option<ArcCtor<'tcx>>,
         span: Option<Span>,
     ) -> Expr<'tcx> {
         let record = self.records[&def].clone();
@@ -6689,7 +6730,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         self.require_bigint(def, span);
         self.check_ctor_arity(record.name, ty_args.len(), record.ty_params.len(), span);
         let inst = self.instantiate(&record.ty_params, ty_args, span);
-        let fields = self.ctor_field_types(&record, Some(vidx), &inst, Flexivity::Flex, arc);
+        self.unify_arc_ctor_expected(&record, &inst, arc);
+        let arc = arc.is_some();
+        let fields = self.ctor_field_types(&record, Some(vidx), &inst, Flexivity::Flex, arc, span);
         let (checked, prelude) =
             self.check_ctor_args(variant, variants[vidx].form.form(), args, &fields, span);
         let ty_args = self.inst_args(&record.ty_params, &inst);
@@ -6865,6 +6908,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         inst: &Instantiation<'tcx>,
         base_flex: Flexivity,
         arc: bool,
+        span: Option<Span>,
     ) -> Vec<(Option<TokenKey>, Ty<'tcx>)> {
         let mut fields: Vec<_> = match (&record.fields, variant) {
             (Some(RecordFields::Named(fs)), None) => fs
@@ -6891,9 +6935,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             _ => Vec::new(),
         };
         if arc {
-            let group = self.arc_recursive_group(record.def);
             for (_, ty) in &mut fields {
-                *ty = self.arc_promote_member_ty(&group, *ty);
+                *ty = self.arc_member_ty(*ty, span);
             }
         }
         fields

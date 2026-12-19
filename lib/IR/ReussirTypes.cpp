@@ -1794,10 +1794,45 @@ MLIR_DATA_LAYOUT_EXPAND_PREFERRED_ALIGN(
 // `Sync` discipline guarantees nothing nonatomic is ever stored inside an
 // atomically counted box, so a member link's atomic kind is the *join* of
 // what the member type writes and what the parent context (`parentAtomic`,
-// the projecting rc/ref's atomic kind) inherits down. Derived shared links
-// and nullable-wrapped links flood atomic under an atomic parent; an
-// explicit atomic rc member (an `Arc` island inside a normal record) is
-// already written atomic and stands on its own.
+// the projecting rc/ref's atomic kind) inherits down. Derived shared links,
+// nullable-wrapped links and integer handles flood atomic under an atomic
+// parent; an explicit atomic rc member (an `Arc` island inside a normal
+// record) is already written atomic and stands on its own. An array type
+// spells the link type of its element, so an array member under an atomic
+// parent has the array type with atomic elements.
+static mlir::Type getElementTypeBelowAtomicBox(mlir::Type type);
+
+// The array type that an atomic box holds: each element has its atomic form.
+// The two array types have the same layout.
+// *agentic-note*: design-thread-safety-s3-5
+static ArrayType getArrayTypeBelowAtomicBox(ArrayType type) {
+  return type.cloneWith(std::nullopt,
+                        getElementTypeBelowAtomicBox(type.getElementType()));
+}
+
+// The atomic form of an array element type. A shared link to a record, an
+// array or a closure becomes atomic, also below `Nullable`. An array link
+// gives the same form to its own elements. An integer handle gets its atomic
+// form. All other element types stay as written.
+static mlir::Type getElementTypeBelowAtomicBox(mlir::Type type) {
+  if (auto nullableTy = llvm::dyn_cast<NullableType>(type))
+    return NullableType::get(
+        type.getContext(), getElementTypeBelowAtomicBox(nullableTy.getPtrTy()));
+  auto rcTy = llvm::dyn_cast<RcType>(type);
+  if (!rcTy)
+    return getAtomicRCGMPIntegerType(type);
+  if (rcTy.getCapability() != Capability::shared ||
+      rcTy.getAtomicKind() == AtomicKind::atomic)
+    return type;
+  mlir::Type element = rcTy.getElementType();
+  if (!llvm::isa<RecordType, ArrayType, ClosureType>(element))
+    return type;
+  if (auto arrayTy = llvm::dyn_cast<ArrayType>(element))
+    element = getArrayTypeBelowAtomicBox(arrayTy);
+  return RcType::get(type.getContext(), element, Capability::shared,
+                     AtomicKind::atomic);
+}
+
 mlir::Type getProjectedType(mlir::Type type, bool fieldCap, Capability refCap,
                             AtomicKind parentAtomic) {
   Capability targetCap =
@@ -1829,6 +1864,9 @@ mlir::Type getProjectedType(mlir::Type type, bool fieldCap, Capability refCap,
                                     (cellTy && cellTy.requiresAtomicSharedBox())
                                 ? AtomicKind::atomic
                                 : AtomicKind::normal;
+    auto arrayTy = llvm::dyn_cast<ArrayType>(type);
+    if (arrayTy && parentAtomic == AtomicKind::atomic)
+      type = getArrayTypeBelowAtomicBox(arrayTy);
     return RcType::get(type.getContext(), type, Capability::shared, atomicKind);
   }
   if (targetCap == Capability::regional)
@@ -1846,6 +1884,10 @@ mlir::Type getProjectedType(mlir::Type type, bool fieldCap, Capability refCap,
             RcType::get(type.getContext(), rcTy.getElementType(),
                         Capability::shared, AtomicKind::atomic));
     }
+    // An integer handle is a counted word like a shared link. The atomic
+    // parent gives it the atomic form.
+    // *agentic-note*: design-thread-safety-s3-5
+    return getAtomicRCGMPIntegerType(type);
   }
   return type;
 }

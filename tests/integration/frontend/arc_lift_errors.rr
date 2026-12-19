@@ -1,0 +1,112 @@
+// The members that do not lift below an `Arc` box, and the closed world of
+// the `Arc` forms (*agentic-note*: design-thread-safety-s3-5). Each message
+// names the member path from the root and the reason.
+
+// RUN: %not %rrc %s --emit hir -o - 2>&1 | %FileCheck %s
+
+import core::intrinsic::cell;
+
+pub struct Label { id: i64 }
+pub enum Option<T> { None, Some(T) }
+
+// `Cell` and `RefCell` have no `Arc` form, at any depth.
+pub struct CellC { cell: Cell<i64> }
+pub struct CellB { c: CellC }
+pub struct CellA { b: CellB }
+// CHECK-DAG: `Arc<CellA>` is ill-formed: member `b.c.cell` is a plain `Cell`, which is unsynchronized; every member of an `Arc` inner must be `Sync`
+// CHECK-DAG: Note: a cell does not lift, because an `Arc` gives it no lock; use `Mutex<i64>`, `RwLock<i64>` or `FlatLock<i64>`
+pub fn cell_three_levels_down(a: Arc<CellA>) -> i64 { 0 }
+
+pub struct Deep { r: RefCell<i64> }
+pub struct Mid { deep: Deep }
+pub struct ThroughOption { o: Option<Mid> }
+// CHECK-DAG: `Arc<ThroughOption>` is ill-formed: member `o.Some.0.deep.r` is a `RefCell`, whose in-use guard is not atomic; every member of an `Arc` inner must be `Sync`
+pub fn refcell_below_container(c: Arc<ThroughOption>) -> i64 { 0 }
+
+// The container lifts, its payload does not.
+pub struct CellPayload { o: Option<Cell<i64>> }
+// CHECK-DAG: `Arc<CellPayload>` is ill-formed: member `o.Some.0` is a plain `Cell`, which is unsynchronized; every member of an `Arc` inner must be `Sync`
+pub fn cell_as_payload(c: Arc<CellPayload>) -> i64 { 0 }
+
+// Each arm of a variant is a member.
+pub enum Entry { Good(Label), Bad(Cell<i64>) }
+pub struct WithEntry { e: Entry }
+// CHECK-DAG: `Arc<WithEntry>` is ill-formed: member `e.Bad.0` is a plain `Cell`, which is unsynchronized; every member of an `Arc` inner must be `Sync`
+pub fn cell_in_one_arm(c: Arc<WithEntry>) -> i64 { 0 }
+
+// The box of an opaque `#[ffi]` record is the `Rc` of the foreign runtime.
+#[ffi(rust = "::reussir_rt::collections::vec::Vec")]
+pub struct Vec<T>;
+pub struct Store { v: Vec<i64> }
+pub struct WithStore { store: Store }
+// CHECK-DAG: `Arc<WithStore>` is ill-formed: member `store.v` is an opaque `#[ffi]` record, whose foreign box is never atomic; every member of an `Arc` inner must be `Sync`
+// CHECK-DAG: Note: an `#[ffi]` record has no `Arc` form: the foreign code owns its count
+pub fn ffi_two_levels_down(c: Arc<WithStore>) -> i64 { 0 }
+
+pub struct FfiPayload { o: Option<Vec<i64>> }
+// CHECK-DAG: `Arc<FfiPayload>` is ill-formed: member `o.Some.0` is an opaque `#[ffi]` record, whose foreign box is never atomic; every member of an `Arc` inner must be `Sync`
+pub fn ffi_as_payload(c: Arc<FfiPayload>) -> i64 { 0 }
+
+// A regional object stays in its region.
+pub struct [regional] Node { value: i64, next: [field] Node }
+pub struct RegionInner { n: Node }
+pub struct WithRegion { inner: RegionInner }
+// CHECK-DAG: `Arc<WithRegion>` is ill-formed: member `inner.n` is a regional object; every member of an `Arc` inner must be `Sync`
+pub fn regional_two_levels_down(c: Arc<WithRegion>) -> i64 { 0 }
+
+// Lifting does not go into a `[value]` record or a tuple: a copy of the
+// aggregate cannot carry the coloring of a box inside it.
+pub struct [value] V { l: Label }
+pub struct ValueInner { v: V }
+pub struct WithValue { inner: ValueInner }
+// CHECK-DAG: `Arc<WithValue>` is ill-formed: member `inner.v.l` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+// CHECK-DAG: Note: `Label` does not lift to its `Arc` form at this position; write the type `Arc<Label>` there
+pub fn value_record_with_plain_box(c: Arc<WithValue>) -> i64 { 0 }
+
+pub struct WithTuple { t: (Label, i64) }
+// CHECK-DAG: `Arc<WithTuple>` is ill-formed: member `t.tuple field 0` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+pub fn tuple_with_plain_box(c: Arc<WithTuple>) -> i64 { 0 }
+
+// The element of a sync cell is checked as written.
+pub struct WithMutex { slot: Mutex<Option<Label>> }
+// CHECK-DAG: `Arc<WithMutex>` is ill-formed: member `slot.the `Mutex` element` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+pub fn mutex_of_plain_container(c: Arc<WithMutex>) -> i64 { 0 }
+
+// An explicit `Arc` member is checked by its own rule.
+pub struct ArcOfCell { h: Arc<CellC> }
+// CHECK-DAG: `Arc<ArcOfCell>` is ill-formed: member `h.cell` is a plain `Cell`, which is unsynchronized; every member of an `Arc` inner must be `Sync`
+pub fn arc_member_with_cell(c: Arc<ArcOfCell>) -> i64 { 0 }
+
+// The world of the `Arc` forms is closed. A read does not give the plain
+// type …
+pub struct Config { tag: Label, next: Nullable<Label>, name: Option<Label> }
+// CHECK-DAG: cannot reconcile thread-safety: expected `Label`, found `Arc<Label>`
+// CHECK-DAG: Note 1: below an `Arc`, a member of type `Label` is lifted to its `Arc` form, `Arc<Label>`
+pub fn read_is_not_plain(c: Arc<Config>) -> Label { c.tag }
+// CHECK-DAG: cannot reconcile thread-safety: expected `Nullable<Label>`, found `Nullable<Arc<Label>>`
+pub fn nullable_read_is_not_plain(c: Arc<Config>) -> Nullable<Label> { c.next }
+
+// … a constructor does not take a plain value …
+// CHECK-DAG: cannot reconcile thread-safety: expected `Arc<Label>`, found `Label`
+// CHECK-DAG: cannot reconcile thread-safety: expected `Arc<Option<Label>>`, found `Option<Label>`
+pub fn constructor_refuses_plain() -> Arc<Config> {
+    Arc<Config> { tag: Label { id: 1 }, next: Nullable::Null, name: Option::None }
+}
+
+// … and a function written for the plain record does not take the `Arc`
+// form.
+fn id_of(l: Label) -> i64 { l.id }
+pub fn no_function_lifting(c: Arc<Config>) -> i64 { id_of(c.tag) }
+
+// A closure member lifts as a box. Each parameter of the closure is checked
+// as written.
+pub struct WithClosure { f: (Label) -> i64 }
+// CHECK-DAG: `Arc<WithClosure>` is ill-formed: member `f.closure argument 0` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+pub fn closure_with_plain_parameter(c: Arc<WithClosure>) -> i64 { 0 }
+
+// A closure literal for a lifted closure member is an `Arc` closure.
+pub struct WithScale { f: (i64) -> i64 }
+// CHECK-DAG: an `Arc` closure cannot capture `l`: it is a plain `[shared]` rc box whose refcount is not atomic
+pub fn closure_captures_plain_box(l: Label) -> Arc<WithScale> {
+    Arc<WithScale> { f: |x: i64| x + l.id }
+}
