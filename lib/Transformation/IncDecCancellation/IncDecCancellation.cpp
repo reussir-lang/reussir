@@ -88,6 +88,14 @@ void eraseOrReplaceDecOp(ReussirRcDecOp decOp) {
   }
 }
 
+// Whether `op` releases an atomic box (the `rc.fetch_sub` of an expanded
+// decrement). After the release, a different thread can free the box and
+// each member that only the box kept alive. A retain must thus stay before
+// the release: a scan for a release to cancel stops at this op.
+bool releasesAtomicBox(mlir::Operation *op) {
+  return llvm::isa<ReussirRcFetchSubOp>(op);
+}
+
 // Cancel a retain on paths that immediately release it, keeping the retain
 // at the entry of the other path. In particular, a borrowed lookup need only
 // retain its result when the key matches, not on every node it visits.
@@ -253,7 +261,7 @@ void cancelCountedWordRetains(mlir::func::FuncOp func,
     mlir::Value word = getRCGMPRetainedValue(retain);
     for (mlir::Operation *next = retain->getNextNode(); next;
          next = next->getNextNode()) {
-      if (isUnsafeRcOperation(next))
+      if (isUnsafeRcOperation(next) || releasesAtomicBox(next))
         break;
       if (auto ifOp = llvm::dyn_cast<mlir::scf::IfOp>(next)) {
         if (!ifOp->hasAttr(kExpandedDecrementAttr))
@@ -299,7 +307,7 @@ llvm::LogicalResult runIncDecCancellation(mlir::func::FuncOp func) {
     // iterate all succeeding operations in the same block
     mlir::Operation *next = op->getNextNode();
     while (next) {
-      if (isUnsafeRcOperation(next))
+      if (isUnsafeRcOperation(next) || releasesAtomicBox(next))
         break;
       if (auto ifOp = llvm::dyn_cast<mlir::scf::IfOp>(next)) {
         // This is a similar situation as other aborting cases.

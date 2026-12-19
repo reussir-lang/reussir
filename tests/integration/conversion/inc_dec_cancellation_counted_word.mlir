@@ -26,6 +26,25 @@ module attributes { dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i64, dense<64> :
     return %k : !rcgmp.mpz
   }
 
+  // The node is an atomic box. After its release, a different thread can
+  // free the node and the member, so the retain stays before the release.
+  // CHECK-LABEL: func.func @keep_member_of_atomic_node
+  // CHECK: %[[K:.+]] = reussir.ref.load
+  // CHECK-NEXT: rcgmp.retain %[[K]]
+  // CHECK: reussir.rc.fetch_sub
+  // CHECK: scf.if
+  // CHECK: rcgmp.release
+  // CHECK-NOT: rcgmp.retain
+  // CHECK: return
+  func.func @keep_member_of_atomic_node(%n : !reussir.rc<!node atomic>) -> !rcgmp.mpz<atomic> {
+    %b = reussir.rc.borrow(%n : !reussir.rc<!node atomic>) : !reussir.ref<!node shared atomic>
+    %p = reussir.ref.project(%b : !reussir.ref<!node shared atomic>) [0] : !reussir.ref<!rcgmp.mpz<atomic> shared atomic>
+    %k = reussir.ref.load(%p : !reussir.ref<!rcgmp.mpz<atomic> shared atomic>) : !rcgmp.mpz<atomic>
+    rcgmp.retain %k : !rcgmp.mpz<atomic>
+    %t = reussir.rc.dec(%n : !reussir.rc<!node atomic>) : !reussir.nullable<!reussir.token<align: 8, size: 24>>
+    return %k : !rcgmp.mpz<atomic>
+  }
+
   // A call between the retain and the release may consume the member, so
   // the pair stays.
   // CHECK-LABEL: func.func @call_blocks_cancellation
