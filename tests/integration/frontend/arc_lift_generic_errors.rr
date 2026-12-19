@@ -6,6 +6,8 @@
 
 // RUN: %not %rrc %s --emit mir -o - 2>&1 | %FileCheck %s --implicit-check-not=Error:
 
+import core::intrinsic::array;
+
 pub struct Label { id: i64 }
 pub enum Option<T> { None, Some(T) }
 pub enum List<T> { Nil, Cons(T, List<T>) }
@@ -82,6 +84,20 @@ fn first<T>(w: Arc<W<T>>) -> T { w.x }
 pub fn plain_array(w: Arc<W<[i64; 4]>>) -> [i64; 4] { first(w) }
 pub fn plain_closure(w: Arc<W<(i64) -> i64>>) -> (i64) -> i64 { first(w) }
 
+// The element of an `Arc` array is a member of the box: the ground array
+// holds it in its `Arc` form.
+// CHECK: Error: the instantiation `element<Label>` grounds an `Arc` whose contents are not `Sync`: member `the array element` of `Arc<[T; 4]>` has the type `T`, which does not lift in generic code; here `T` is `Label`, and it is a plain `[shared]` rc box whose refcount is not atomic
+// CHECK-NEXT: arc_lift_generic_errors.rr:[[#@LINE+2]]:
+// CHECK: Note: use `Arc<Label>` for `T`
+fn element<T>(a: Arc<[T; 4]>) -> T { array::get(a, 0) }
+pub fn array_element(a: Arc<[Label; 4]>) -> Label { element(a) }
+
+pub struct Row<T> { cells: [T; 4] }
+// CHECK: Error: the instantiation `cell<Label>` grounds an `Arc` whose contents are not `Sync`: member `cells.the array element` of `Arc<Row<T>>` has the type `T`, which does not lift in generic code; here `T` is `Label`, and it is a plain `[shared]` rc box whose refcount is not atomic
+// CHECK-NEXT: arc_lift_generic_errors.rr:[[#@LINE+1]]:
+fn cell<T>(r: Arc<Row<T>>) -> T { array::get(r.cells, 0) }
+pub fn array_member_element(r: Arc<Row<Label>>) -> Label { cell(r) }
+
 // Each instance on the path from the ground call has a report. The report
 // of an instance that another instance makes comes last.
 // CHECK: Error: the instantiation `outer<Label>` grounds an `Arc` whose contents are not `Sync`: member `x` of `Arc<W<U>>` has the type `U`, which does not lift in generic code; here `U` is `Label`, and it is a plain `[shared]` rc box whose refcount is not atomic
@@ -100,10 +116,14 @@ pub fn accepted(
     b: Arc<W<Arc<Label>>>,
     c: Arc<W<Nullable<Arc<Label>>>>,
     d: Arc<W<Mutex<Arc<Label>>>>,
-    e: Arc<W<Arc<[i64; 4]>>>
+    e: Arc<W<Arc<[i64; 4]>>>,
+    f: Arc<[Arc<Label>; 4]>,
+    g: Arc<Row<i64>>
 ) -> i64 {
     let n = first(c);
     let m = first(d);
     let r = first(e);
+    let l = element(f);
+    let k = cell(g);
     first(a) + first(b).id + free<Label>(a)
 }

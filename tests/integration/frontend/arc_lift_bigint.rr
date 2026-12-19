@@ -11,6 +11,8 @@
 
 // BAD: cannot reconcile thread-safety: expected `Arc<Nat>`, found `Nat`
 
+import core::intrinsic::array;
+
 pub struct Config { n: Nat, i: Int }
 
 // HIR: pub fn #arclift::n(v0 (c): Arc<#arclift::Config>) -> Arc<Nat>
@@ -27,3 +29,8 @@ pub fn make() -> Arc<Config> { Arc<Config> { n: 5, i: -3 } }
 
 // HIR: pub fn #arclift::next(v0 (c): Arc<#arclift::Config>) -> Arc<#arclift::Config>
 pub fn next(c: Arc<Config>) -> Arc<Config> { Arc<Config> { n: c.n + 1, i: c.i - 1 } }
+
+// An integer element of an `Arc` array lifts in the same way.
+// HIR: pub fn #arclift::first(v0 (a): Arc<[Nat; 4]>) -> Arc<Nat>
+// HIR-NEXT: array#get(v0 : Arc<[Nat; 4]>, 0 : i64) : Arc<Nat>
+pub fn first(a: Arc<[Nat; 4]>) -> Arc<Nat> { array::get(a, 0) }

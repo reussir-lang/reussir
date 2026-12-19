@@ -1,0 +1,79 @@
+// The elements of an `Arc` array lift (*agentic-note*:
+// design-thread-safety-s3-5). The element type is written bare. A read, a
+// write and a constructor use the `Arc` form of the element. An array member
+// below an `Arc` box follows the same rule, so a record can hold an array of
+// records of its own type.
+
+// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
+// RUN: %rrc %s --emit mlir --no-source-locations -o - | %FileCheck %s --check-prefix=MLIR
+// RUN: %rrc %s -o %t.o --relocation-mode pic
+
+import core::intrinsic::array;
+import core::intrinsic::cell;
+
+pub struct Label { id: i64 }
+
+// HIR: pub fn #first(v0 (a): Arc<[#Label; 4]>) -> Arc<#Label>
+// HIR-NEXT: array#get(v0 : Arc<[#Label; 4]>, 0 : i64) : Arc<#Label>
+pub fn first(a: Arc<[Label; 4]>) -> Arc<Label> { array::get(a, 0) }
+
+// HIR: pub fn #put(v0 (a): Arc<[#Label; 4]>, v1 (l): Arc<#Label>) -> Arc<[#Label; 4]>
+// HIR-NEXT: array#set(v0 : Arc<[#Label; 4]>, 1 : i64, v1 : Arc<#Label>) : Arc<[#Label; 4]>
+pub fn put(a: Arc<[Label; 4]>, l: Arc<Label>) -> Arc<[Label; 4]> { array::set(a, 1, l) }
+
+// HIR: pub fn #fill(v0 (l): Arc<#Label>) -> Arc<[#Label; 4]>
+// HIR-NEXT: array#splat(v0 : Arc<#Label>) : Arc<[#Label; 4]>
+pub fn fill(l: Arc<Label>) -> Arc<[Label; 4]> { array::splat<Arc<[Label; 4]>>(l) }
+
+// The extent is not part of the rule.
+// HIR: pub fn #dynamic_first(v0 (a): Arc<[#Label; ?]>) -> Arc<#Label>
+pub fn dynamic_first(a: Arc<[Label; ?]>) -> Arc<Label> { array::get(a, 0) }
+// HIR: pub fn #at(v0 (a): Arc<[#Label; 2, 3]>) -> Arc<#Label>
+pub fn at(a: Arc<[Label; 2, 3]>) -> Arc<Label> { array::get(a, 1, 2) }
+
+// An array member lifts with its elements.
+pub struct Config { labels: [Label; 4], slot: Mutex<Arc<[Label; 4]>> }
+
+// HIR: pub fn #labels(v0 (c): Arc<#Config>) -> Arc<[#Label; 4]>
+// HIR-NEXT: proj(v0 : Arc<#Config>, 0) : Arc<[#Label; 4]>
+pub fn labels(c: Arc<Config>) -> Arc<[Label; 4]> { c.labels }
+
+// HIR: pub fn #member_first(v0 (c): Arc<#Config>) -> Arc<#Label>
+pub fn member_first(c: Arc<Config>) -> Arc<Label> { array::get(c.labels, 0) }
+
+// An `Arc` array is `Sync` as written, so it can be the element of a cell.
+// HIR: pub fn #slot_first(v0 (c): Arc<#Config>) -> Arc<#Label>
+pub fn slot_first(c: Arc<Config>) -> Arc<Label> { array::get(cell::get(c.slot), 0) }
+
+// HIR: pub fn #build() -> Arc<#Config>
+pub fn build() -> Arc<Config> {
+    let a = array::splat<Arc<[Label; 4]>>(Arc<Label> { id: 1 });
+    Arc<Config> { labels: a, slot: cell::alloc<Mutex<Arc<[Label; 4]>>>(a) }
+}
+
+// A record with an array of records of its own type: the check of
+// `Arc<Node>` ends at the second visit of `Arc<Node>`.
+pub enum Node { Leaf(i64), Branch([Node; 4]) }
+
+// HIR: pub fn #leftmost(v0 (n): Arc<#Node>) -> i64
+// HIR: array#get({{.*}} : Arc<[#Node; 4]>, 0 : i64) : Arc<#Node>
+pub fn leftmost(n: Arc<Node>) -> i64 {
+    match n {
+        Node::Leaf(v) => v,
+        Node::Branch(kids) => leftmost(array::get(kids, 0))
+    }
+}
+
+// `Arc<[Label; 4]>` and `Arc<[Arc<Label>; 4]>` are two types for the type
+// checker and one type for the backend.
+// HIR: pub fn #spelled_first(v0 (a): Arc<[Arc<#Label>; 4]>) -> Arc<#Label>
+pub fn spelled_first(a: Arc<[Arc<Label>; 4]>) -> Arc<Label> { array::get(a, 0) }
+
+// A plain array keeps its plain elements.
+// HIR: pub fn #plain_first(v0 (a): [#Label; 4]) -> #Label
+// HIR-NEXT: array#get(v0 : [#Label; 4], 0 : i64) : #Label
+pub fn plain_first(a: [Label; 4]) -> Label { array::get(a, 0) }
+
+// MLIR-DAG: func.func @_RC5first(%arg0: !reussir.rc<!reussir.array<4 x !reussir.rc<!reussir.record<compound "_RC5Label" {i64}> atomic>> atomic>)
+// MLIR-DAG: func.func @_RC13spelled_first(%arg0: !reussir.rc<!reussir.array<4 x !reussir.rc<!reussir.record<compound "_RC5Label" {i64}> atomic>> atomic>)
+// MLIR-DAG: func.func @_RC11plain_first(%arg0: !reussir.rc<!reussir.array<4 x !reussir.rc<!reussir.record<compound "_RC5Label" {i64}>>>>)

@@ -1,0 +1,80 @@
+// The closed world of an `Arc` array whose elements lift, and the elements
+// that do not lift (*agentic-note*: design-thread-safety-s3-5). Each report
+// of an element names the path through `the array element`.
+
+// RUN: %not %rrc %s --emit hir -o - 2>&1 | %FileCheck %s
+
+import core::intrinsic::array;
+
+pub struct Label { id: i64 }
+pub enum List<T> { Nil, Cons(T, List<T>) }
+
+// A read does not give the plain element …
+// CHECK-DAG: cannot reconcile thread-safety: expected `Label`, found `Arc<Label>`
+pub fn read_is_not_plain(a: Arc<[Label; 4]>) -> Label { array::get(a, 0) }
+
+// … and a write or a constructor does not take one.
+// CHECK-DAG: arc_lift_array_errors.rr:[[#@LINE+1]]:{{.*}}
+pub fn write_refuses_plain(a: Arc<[Label; 4]>, l: Label) -> Arc<[Label; 4]> { array::set(a, 1, l) }
+// CHECK-DAG: arc_lift_array_errors.rr:[[#@LINE+1]]:{{.*}}
+pub fn constructor_refuses_plain(l: Label) -> Arc<[Label; 4]> { array::splat<Arc<[Label; 4]>>(l) }
+// CHECK-DAG: cannot reconcile thread-safety: expected `Arc<Label>`, found `Label`
+
+// The bare spelling and the `Arc` spelling of the element are two types.
+// CHECK-DAG: type mismatch: expected `Arc<[Arc<Label>; 4]>`, found `Arc<[Label; 4]>`
+pub fn to_arc_spelling(a: Arc<[Label; 4]>) -> Arc<[Arc<Label>; 4]> { a }
+// CHECK-DAG: type mismatch: expected `Arc<[Label; 4]>`, found `Arc<[Arc<Label>; 4]>`
+pub fn from_arc_spelling(a: Arc<[Arc<Label>; 4]>) -> Arc<[Label; 4]> { a }
+
+// The check goes through an element that lifts.
+pub struct Bad { c: Cell<i64> }
+// CHECK-DAG: `Arc<[Bad; 4]>` is ill-formed: member `the array element.c` is a plain `Cell`, which is unsynchronized; every member of an `Arc` inner must be `Sync`
+pub fn element_with_cell(a: Arc<[Bad; 4]>) -> i64 { 0 }
+
+pub struct WithBad { a: [Bad; 4] }
+// CHECK-DAG: `Arc<WithBad>` is ill-formed: member `a.the array element.c` is a plain `Cell`, which is unsynchronized; every member of an `Arc` inner must be `Sync`
+pub fn member_array_of_elements_with_cell(c: Arc<WithBad>) -> i64 { 0 }
+
+// The element of a cell below an array element stays as written.
+pub struct Guarded { slot: Mutex<Label> }
+// CHECK-DAG: `Arc<[Guarded; 4]>` is ill-formed: member `the array element.slot.the `Mutex` element` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+pub fn element_with_mutex_of_plain_record(a: Arc<[Guarded; 4]>) -> i64 { 0 }
+
+// An `#[ffi]` record has no `Arc` form.
+#[ffi(rust = "::reussir_rt::collections::vec::Vec")]
+pub struct Vec<T>;
+// CHECK-DAG: `Arc<[Vec<i64>; 2]>` is ill-formed: member `the array element` is an opaque `#[ffi]` record, whose foreign box is never atomic; every member of an `Arc` inner must be `Sync`
+pub fn ffi_elements(a: Arc<[Vec<i64>; 2]>) -> i64 { 0 }
+
+// A plain array in a position that stays as written does not lift.
+pub struct WithClosure { f: ([Label; 4]) -> i64 }
+// CHECK-DAG: `Arc<WithClosure>` is ill-formed: member `f.closure argument 0` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+pub fn array_as_closure_parameter(c: Arc<WithClosure>) -> i64 { 0 }
+
+pub struct WithMutex { slot: Mutex<[Label; 4]> }
+// CHECK-DAG: `Arc<WithMutex>` is ill-formed: member `slot.the `Mutex` element` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+pub fn array_as_mutex_element(c: Arc<WithMutex>) -> i64 { 0 }
+
+// A hash trie holds its children in arrays of nodes, and they lift. Its
+// bucket entry is a `[value]` record, whose members stay as written.
+pub struct [value] Entry<K, V> { key: K, value: V }
+pub enum Trie<K, V> {
+    Empty,
+    Leaf(u64, K, V),
+    A4(u32, [Trie<K, V>; 4]),
+    Bucket(u64, List<Entry<K, V>>)
+}
+// CHECK-DAG: `Arc<Trie<i64, Label>>` is ill-formed: member `Bucket.1.Cons.0.value` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+pub fn trie_with_plain_record_value(t: Arc<Trie<i64, Label>>) -> i64 { 0 }
+
+// An element that is read before its type is known does not lift. If the
+// type is then inferred to be one that lifts, the read is refused.
+pub enum Holder<T> { Empty, Full([T; 4]) }
+// CHECK-DAG: type annotations needed: the type of a member was not known where it was used through an `Arc`, and it is inferred to be `Label`
+pub fn element_type_inferred_later(d: Label) -> Label {
+    let h = Arc<Holder>::Empty;
+    match h {
+        Holder::Full(a) => array::get(a, 0),
+        Holder::Empty => d
+    }
+}
