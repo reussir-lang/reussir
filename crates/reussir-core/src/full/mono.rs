@@ -2655,7 +2655,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             NotSyncReason::NonAtomicBox | NotSyncReason::BigInt
         );
         let (leaf, note) = match (below, witness.repair(show)) {
-            ([], Some(_)) if boxed => (
+            ([], Some(_)) if boxed && witness.leaf == param.ground => (
                 format!("it is {reason}"),
                 format!("\nnote: use `Arc<{ground}>` for `{written}`"),
             ),
@@ -5441,6 +5441,8 @@ mod tests {
             fn array(b: Arc<Bx<[i64; 2]>>) -> [i64; 2] { get(b) }
             fn closure(b: Arc<Bx<i64 -> i64>>) -> i64 { let f = get(b); f(1) }
             fn good(b: Arc<Bx<Arc<[i64; 2]>>>) -> Arc<[i64; 2]> { get(b) }
+            struct Label { id: i64 }
+            fn nullable(b: Arc<Bx<Nullable<Label>>>) -> Nullable<Label> { get(b) }
         "#;
         let reports = mono_reports(src);
         for instance in ["[i64; 2]", "i64 -> i64"] {
@@ -5453,7 +5455,13 @@ mod tests {
             );
             assert!(reports.iter().any(|m| m.contains(&needle)), "{reports:#?}");
         }
-        assert_eq!(reports.len(), 2, "{reports:#?}");
+        // The box is below the `Nullable` that `T` is bound to.
+        let nullable = "here `T` is `Nullable<Label>`, and it is a plain `[shared]` rc box \
+                        whose refcount is not atomic\n\
+                        note: `Label` does not lift to its `Arc` form at this position; write \
+                        the type `Arc<Label>` there";
+        assert!(reports.iter().any(|m| m.contains(nullable)), "{reports:#?}");
+        assert_eq!(reports.len(), 3, "{reports:#?}");
     }
 
     #[test]
