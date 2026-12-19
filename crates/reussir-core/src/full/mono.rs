@@ -348,30 +348,70 @@ fn switch_subtrees<'e, 'tcx>(cases: &'e SwitchCases<'tcx>) -> Vec<&'e DecisionTr
     }
 }
 
-/// The length of the longest path that `tree` reads from its scrutinee.
-fn tree_read_depth(tree: &DecisionTree<'_>) -> usize {
-    let bound = |bindings: &[(hir::VarId, hir::PatVarRef)]| {
-        bindings
-            .iter()
-            .map(|(_, path)| path.0.len())
-            .max()
-            .unwrap_or(0)
-    };
+/// A path that a pattern or a chain of projections reads from its scrutinee
+/// or its base.
+struct MemberRead<'e> {
+    path: &'e [u32],
+    /// The variant that the pattern chose for the enum at each path above.
+    arms: Vec<(&'e [u32], usize)>,
+    /// A constructor switch reads the tag in the box at `path`. A binding, a
+    /// projection and the other switches take the value at `path` as it is.
+    reads_box: bool,
+}
+
+impl<'e> MemberRead<'e> {
+    fn new(path: &'e [u32], arms: &[(&'e [u32], usize)], reads_box: bool) -> Self {
+        MemberRead {
+            path,
+            arms: arms.to_vec(),
+            reads_box,
+        }
+    }
+}
+
+/// Collect each path that `tree` reads from its scrutinee. `arms` has the
+/// variant of each constructor switch on the way to `tree`.
+fn tree_reads<'e>(
+    tree: &'e DecisionTree<'_>,
+    arms: &mut Vec<(&'e [u32], usize)>,
+    reads: &mut Vec<MemberRead<'e>>,
+) {
+    let bound = |(_, path): &'e (hir::VarId, hir::PatVarRef)| &path.0[..];
     match tree {
-        DecisionTree::Uncovered | DecisionTree::Unreachable => 0,
-        DecisionTree::Leaf { bindings, .. } => bound(bindings),
+        DecisionTree::Uncovered | DecisionTree::Unreachable => {}
+        DecisionTree::Leaf { bindings, .. } => {
+            let paths = bindings.iter().map(bound);
+            reads.extend(paths.map(|path| MemberRead::new(path, arms, false)));
+        }
         DecisionTree::Guard {
             bindings,
             success,
             failure,
             ..
-        } => bound(bindings)
-            .max(tree_read_depth(success))
-            .max(tree_read_depth(failure)),
-        DecisionTree::Switch { scrutinee, cases } => switch_subtrees(cases)
-            .into_iter()
-            .map(tree_read_depth)
-            .fold(scrutinee.0.len(), usize::max),
+        } => {
+            let paths = bindings.iter().map(bound);
+            reads.extend(paths.map(|path| MemberRead::new(path, arms, false)));
+            tree_reads(success, arms, reads);
+            tree_reads(failure, arms, reads);
+        }
+        DecisionTree::Switch {
+            scrutinee,
+            cases: SwitchCases::Ctor(trees),
+        } => {
+            reads.push(MemberRead::new(&scrutinee.0, arms, true));
+            for (variant, tree) in trees.iter().enumerate() {
+                arms.push((&scrutinee.0, variant));
+                tree_reads(tree, arms, reads);
+                arms.pop();
+            }
+        }
+        // A switch on a scalar, a string or a `Nullable`.
+        DecisionTree::Switch { scrutinee, cases } => {
+            reads.push(MemberRead::new(&scrutinee.0, arms, false));
+            for tree in switch_subtrees(cases) {
+                tree_reads(tree, arms, reads);
+            }
+        }
     }
 }
 
@@ -2680,13 +2720,13 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
     }
 
     /// The `Arc` check of generic code for the members that a pattern or a
-    /// projection reads. `ty` is the type of the scrutinee or of the base
-    /// before `subst`, and the read goes at most `depth` members down. A
-    /// declared `Arc` member on that way has no expression of its type.
+    /// chain of projections reads. `ty` is the type of the scrutinee or of
+    /// the base before `subst`. A declared `Arc` member that a read goes
+    /// through has no expression of its type.
     fn check_arc_members_read(
         &mut self,
         ty: Ty<'tcx>,
-        depth: usize,
+        reads: &[MemberRead<'_>],
         subst: &Subst<'tcx>,
         span: Option<Span>,
     ) {
@@ -2694,15 +2734,81 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             return;
         }
         let mut arcs = Vec::new();
-        self.collect_member_arcs(ty, depth, &mut arcs);
+        for read in reads {
+            self.collect_arc_on_path(ty, 0, read, &mut arcs);
+        }
         for arc in arcs {
             self.check_arc_members_as_written(arc, subst, span);
         }
     }
 
+    /// Collect the first `Arc` type that `read` goes through on its way from
+    /// `ty`, the type at position `at` of the path. The check of an `Arc`
+    /// type covers each member below it. A read that ends at an `Arc` member
+    /// moves the member and does not go through it.
+    fn collect_arc_on_path(
+        &self,
+        ty: Ty<'tcx>,
+        at: usize,
+        read: &MemberRead<'_>,
+        arcs: &mut Vec<Ty<'tcx>>,
+    ) {
+        let (above, rest) = read.path.split_at(at);
+        match (*ty.kind(), rest) {
+            // A `Nullable` and its inner type are at the same path.
+            (TyKind::Nullable(inner), _) => self.collect_arc_on_path(inner, at, read, arcs),
+            (_, []) if !read.reads_box => {}
+            (TyKind::Arc(_), _) if arcs.contains(&ty) => {}
+            (TyKind::Arc(_), _) => arcs.push(ty),
+            (_, []) => {}
+            (_, [index, ..]) => {
+                let variant = read
+                    .arms
+                    .iter()
+                    .rev()
+                    .find_map(|&(path, variant)| (path == above).then_some(variant));
+                match self.member_as_written(ty, variant, *index as usize) {
+                    Some(member) => self.collect_arc_on_path(member, at + 1, read, arcs),
+                    // The way from here is not known: take each `Arc` type
+                    // that the rest of the path can reach.
+                    None => self.collect_member_arcs(ty, rest.len(), arcs),
+                }
+            }
+        }
+    }
+
+    /// The type as written of member `index` of the tuple or record `ty`.
+    /// `variant` is the variant that a pattern chose, if `ty` is an enum.
+    fn member_as_written(
+        &self,
+        ty: Ty<'tcx>,
+        variant: Option<usize>,
+        index: usize,
+    ) -> Option<Ty<'tcx>> {
+        let (def, args) = match *ty.kind() {
+            TyKind::Tuple(fields) => return fields.get(index).copied(),
+            TyKind::Record { def, args, .. } => (def, args),
+            _ => return None,
+        };
+        let record = self.record_defs.get(&def)?;
+        let member = match record.fields.as_ref()? {
+            RecordFields::Named(fields) => fields.get(index)?.1,
+            RecordFields::Unnamed(fields) => fields.get(index)?.0,
+            RecordFields::Variants(variants) => *variants.get(variant?)?.fields.get(index)?,
+            RecordFields::Unit | RecordFields::Opaque => return None,
+        };
+        let subst: Subst<'tcx> = record
+            .ty_params
+            .iter()
+            .map(|(_, generic)| *generic)
+            .zip(args.iter().copied())
+            .collect();
+        let member = subst_ty(self.tcx, member, &subst);
+        Some(self.ground.written(self.traits.env.unwrap_or(&[]), member))
+    }
+
     /// Collect the first `Arc` type on each way from `ty` through at most
-    /// `depth` declared members. The check of an `Arc` type covers each
-    /// member below it.
+    /// `depth` declared members.
     fn collect_member_arcs(&self, ty: Ty<'tcx>, depth: usize, arcs: &mut Vec<Ty<'tcx>>) {
         match *ty.kind() {
             TyKind::Arc(_) => arcs.push(ty),
@@ -3398,7 +3504,8 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             ),
             ExprKind::RegionRun(e) => M::RegionRun(self.lower_ref(e, subst)),
             ExprKind::Proj(e, idx) => {
-                self.check_arc_members_read(e.ty, idx.len(), subst, e.span);
+                let read = MemberRead::new(idx, &[], false);
+                self.check_arc_members_read(e.ty, &[read], subst, e.span);
                 let base = self.lower_ref(e, subst);
                 M::Proj(base, self.tcx.alloc_slice(idx))
             }
@@ -3624,7 +3731,9 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                     return M::Poison;
                 }
                 self.check_match_keys(tree, scrut_ty, &mut Vec::new(), scrut.span);
-                self.check_arc_members_read(scrut.ty, tree_read_depth(tree), subst, scrut.span);
+                let mut reads = Vec::new();
+                tree_reads(tree, &mut Vec::new(), &mut reads);
+                self.check_arc_members_read(scrut.ty, &reads, subst, scrut.span);
                 M::Match(self.lower_ref(scrut, subst), self.lower_tree(tree, subst))
             }
         }
@@ -5648,6 +5757,66 @@ mod tests {
         "#;
         let reports = mono_reports(src);
         assert!(reports.is_empty(), "{reports:#?}");
+    }
+
+    #[test]
+    fn arc_generic_instance_checks_only_the_arc_member_on_the_read_path() {
+        let decls = "struct Label { id: i64 }
+            struct Bx<T> { v: T }
+            enum Opt<T> { No, Yes(T) }
+            struct [value] Holder<T> { b: Arc<Bx<T>>, n: i64, o: Arc<Opt<T>> }
+            enum Either<T> { Boxed(Arc<Bx<T>>), Pair((i64, i64)) }";
+        // Each read stays off the `Arc` members, or goes through the
+        // payload of a variant that has none.
+        let accepted = [
+            "fn read<T>(h: Holder<T>) -> i64 { h.n }
+             fn test(h: Holder<Label>) -> i64 { read(h) }",
+            "fn read<T>(h: Holder<T>) -> i64 { match h { Holder { n, .. } => n } }
+             fn test(h: Holder<Label>) -> i64 { read(h) }",
+            "fn read<T>(e: Either<T>) -> i64 {
+                 match e { Either::Pair((x, _)) => x, _ => 0 }
+             }
+             fn test(e: Either<Label>) -> i64 { read(e) }",
+        ];
+        for body in accepted {
+            let reports = mono_reports(&format!("{decls}\n{body}"));
+            assert!(reports.is_empty(), "{body}: {reports:#?}");
+        }
+        // Each read goes through an `Arc` member to a member below it, or
+        // reads the tag in its box.
+        let rejected = [
+            (
+                "fn read<T>(h: Holder<T>) -> T { h.b.v }
+                 fn test(h: Holder<Label>) -> Label { read(h) }",
+                "member `v` of `Arc<Bx<T>>`",
+            ),
+            (
+                "fn read<T>(h: Holder<T>) -> T { match h { Holder { b: Bx { v }, .. } => v } }
+                 fn test(h: Holder<Label>) -> Label { read(h) }",
+                "member `v` of `Arc<Bx<T>>`",
+            ),
+            (
+                "fn read<T>(h: Holder<T>) -> i64 {
+                     match h { Holder { o: Opt::Yes(_), .. } => 1, _ => 0 }
+                 }
+                 fn test(h: Holder<Label>) -> i64 { read(h) }",
+                "member `Yes.0` of `Arc<Opt<T>>`",
+            ),
+            (
+                "fn read<T>(e: Either<T>, d: T) -> T {
+                     match e { Either::Boxed(Bx { v }) => v, _ => d }
+                 }
+                 fn test(e: Either<Label>, d: Label) -> Label { read(e, d) }",
+                "member `v` of `Arc<Bx<T>>`",
+            ),
+        ];
+        for (body, needle) in rejected {
+            let reports = mono_reports(&format!("{decls}\n{body}"));
+            assert!(
+                reports.len() == 1 && reports[0].contains(needle),
+                "{body}: {reports:#?}"
+            );
+        }
     }
 
     #[test]
