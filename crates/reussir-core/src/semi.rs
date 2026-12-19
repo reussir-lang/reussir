@@ -3024,8 +3024,8 @@ mod tests {
     fn arc_bigints_stay_apart_from_bare_integers() {
         check_with_bigint(
             "pub fn f(n: Nat) -> Arc<Nat> { n as Arc<Nat> }\n\
-             struct [shared] Holder { v: Nat }\n\
-             pub fn g(h: Arc<Holder>) -> i64 { 0 }",
+             pub struct [shared] Holder { v: Nat }\n\
+             pub fn g(h: Arc<Holder>) -> Nat { h.v }",
             |elab, _| {
                 let messages: Vec<&str> = elab.reports.iter().map(|r| r.message.as_str()).collect();
                 assert!(
@@ -3034,8 +3034,16 @@ mod tests {
                         .any(|m| m.contains("a built-in integer and its `Arc` coloring")),
                     "{messages:#?}"
                 );
+                // The `Nat` member lifts: `Arc<Holder>` is well-formed, and
+                // the read of `v` has the type `Arc<Nat>`.
                 assert!(
-                    messages.iter().any(|m| m.contains("member `v`")),
+                    !messages.iter().any(|m| m.contains("is ill-formed")),
+                    "{messages:#?}"
+                );
+                assert!(
+                    messages
+                        .iter()
+                        .any(|m| m.contains("expected `Nat`, found `Arc<Nat>`")),
                     "{messages:#?}"
                 );
             },
@@ -5527,7 +5535,7 @@ pub struct Rect { pub w: i64 }",
             "{:#?}",
             reports_of(projection)
         );
-        // An array does not lift, so its mismatch has no lift note.
+        // An array lifts also, so its mismatch has the lift note.
         let flat = "fn f(a: [i32; 2]) -> Arc<[i32; 2]> { a }";
         assert!(
             has_error(
@@ -5537,7 +5545,14 @@ pub struct Rect { pub w: i64 }",
             "{:#?}",
             reports_of(flat)
         );
-        assert!(!has_error(flat, "is lifted to"), "{:#?}", reports_of(flat));
+        assert!(
+            has_error(
+                flat,
+                "a member of type `[i32; 2]` is lifted to its `Arc` form"
+            ),
+            "{:#?}",
+            reports_of(flat)
+        );
     }
 
     #[test]

@@ -62,14 +62,17 @@ pub trait SyncEnv<'tcx> {
 
 /// Whether a member of type `ty` lifts below an `Arc` box: it is read,
 /// matched and constructed in its `Arc` form, `Arc<ty>`. A `[shared]` record
-/// that is not `#[ffi]` lifts. No other kind does
-/// (*agentic-note*: design-thread-safety-s3-5).
+/// that is not `#[ffi]` lifts. `Nat`, `Int`, an array and a closure lift
+/// also: the atomic box gives its kind to the handle or to the box of each.
+/// No other kind does (*agentic-note*: design-thread-safety-s3-5).
 pub fn lifts_below_arc<'tcx>(env: &dyn SyncEnv<'tcx>, ty: Ty<'tcx>) -> bool {
     use crate::semi::ctxt::DefaultCap;
     match *ty.kind() {
         TyKind::Record { def, .. } => {
             env.default_cap(def) == Some(DefaultCap::Shared) && !env.foreign(def)
         }
+        TyKind::BigInt(_) | TyKind::Array { .. } | TyKind::Closure { .. } => true,
+        // Scalars, `Arc`, cells, tuples, type parameters and kernel values.
         _ => false,
     }
 }
@@ -369,7 +372,7 @@ impl<'e, 'tcx> Cx<'e, 'tcx> {
 mod tests {
     use super::*;
     use crate::semi::ctxt::DefaultCap;
-    use crate::semi::ty::{CellKind, Flexivity, IntTy, Ty, TyCtxt};
+    use crate::semi::ty::{BigIntTy, CellKind, Flexivity, IntTy, Ty, TyCtxt};
     use crate::with_tcx;
     use rustc_hash::FxHashMap;
 
@@ -572,10 +575,14 @@ mod tests {
             let rows = [
                 (rec(tcx, 1), vec!["m", "leaf"]),
                 (tcx.mk_tuple(&[i32t, leaf]), vec!["m", "tuple field 1"]),
-                (tcx.mk_array(leaf, &[4]), vec!["m"]),
+                (tcx.mk_array(leaf, &[4]), vec!["m", "the array element"]),
                 (
                     tcx.mk_arc(tcx.mk_array(leaf, &[4])),
                     vec!["m", "the array element"],
+                ),
+                (
+                    tcx.mk_closure(&[leaf], i32t),
+                    vec!["m", "closure argument 0"],
                 ),
                 (
                     tcx.mk_cell(leaf, CellKind::Mutex),
@@ -595,6 +602,40 @@ mod tests {
                 };
                 assert_eq!(w.path, path, "{member:?}");
                 assert_eq!(w.reason, NotSyncReason::NonAtomicBox, "{member:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn integers_arrays_and_closures_lift() {
+        with_tcx(|tcx: &TyCtxt| {
+            let mut env = TestEnv::default();
+            let i32t = tcx.mk_int(IntTy::Signed(32));
+            let nat = tcx.mk_bigint(BigIntTy::Nat);
+            // Each member is not `Sync` as written, and its `Arc` form is
+            // well-formed.
+            let members = [
+                nat,
+                tcx.mk_bigint(BigIntTy::Int),
+                tcx.mk_array(i32t, &[4]),
+                tcx.mk_array(tcx.mk_arc(nat), &[2]),
+                tcx.mk_closure(&[i32t], nat),
+            ];
+            for member in members {
+                assert!(lifts_below_arc(&env, member), "{member:?}");
+                assert!(
+                    matches!(sync_verdict(&env, member), SyncVerdict::NotSync(_)),
+                    "{member:?}"
+                );
+                env.records.insert(
+                    DefId(0),
+                    (DefaultCap::Shared, Some(vec![("m".into(), member)])),
+                );
+                let verdict = wf_arc(&env, rec(tcx, 0));
+                assert!(
+                    matches!(verdict, SyncVerdict::Sync),
+                    "{member:?}: {verdict:?}"
+                );
             }
         });
     }
