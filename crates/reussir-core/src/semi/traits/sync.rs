@@ -38,7 +38,7 @@
 //!
 //! [`Blocked`]: SyncVerdict::Blocked
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::semi::traits::SELECT_DEPTH_LIMIT;
 use crate::semi::ty::{DefId, Ty, TyKind};
@@ -255,23 +255,33 @@ pub fn wf_arc<'tcx>(env: &dyn SyncEnv<'tcx>, inner: Ty<'tcx>) -> SyncVerdict<'tc
     Cx::new(env).arc(inner)
 }
 
+/// A verdict that [`Cx`] keeps for a type: it has no witness.
+#[derive(Clone, Copy)]
+enum Kept {
+    Sync,
+    Blocked,
+}
+
 struct Cx<'e, 'tcx> {
     env: &'e dyn SyncEnv<'tcx>,
-    /// Arc inners currently being wf-checked on this path: a re-encounter is
-    /// a cycle and coinductively succeeds.
-    on_path: FxHashSet<Ty<'tcx>>,
+    /// Arc inners currently being wf-checked on this path, each with its
+    /// position on the path: a re-encounter is a cycle and coinductively
+    /// succeeds.
+    on_path: FxHashMap<Ty<'tcx>, usize>,
     path: Vec<String>,
     /// For each record in check on this path: the number of its instances,
     /// and the nesting depth of the first.
     open: FxHashMap<DefId, (usize, usize)>,
     /// The nesting depth of each type that the limit measured.
     depths: FxHashMap<Ty<'tcx>, usize>,
-    /// The number of times that the cycle rule held.
-    cycles: usize,
-    /// The types that are `Sync` without the cycle rule, each with the
-    /// `lift` of its check. Such a result holds on each path. A type that
-    /// has one member type at many positions is thus checked one time.
-    proved: FxHashSet<(bool, Ty<'tcx>)>,
+    /// The lowest position on the path of an inner that the cycle rule met
+    /// again during the check in work.
+    cycle_floor: usize,
+    /// The verdict of each type whose check met again no inner that was on
+    /// the path before it, with the `lift` of the check. Such a verdict
+    /// holds on each path. A type that has one member type at many
+    /// positions is thus checked one time.
+    kept: FxHashMap<(bool, Ty<'tcx>), Kept>,
     /// Whether the type in check is a member of a `[shared]` record or an
     /// element of an array below an `Arc`, also through `Nullable`. Such a
     /// member is checked in its `Arc` form if it [lifts](lifts_below_arc).
@@ -287,12 +297,12 @@ impl<'e, 'tcx> Cx<'e, 'tcx> {
     fn new(env: &'e dyn SyncEnv<'tcx>) -> Self {
         Cx {
             env,
-            on_path: FxHashSet::default(),
+            on_path: FxHashMap::default(),
             path: Vec::new(),
             open: FxHashMap::default(),
             depths: FxHashMap::default(),
-            cycles: 0,
-            proved: FxHashSet::default(),
+            cycle_floor: usize::MAX,
+            kept: FxHashMap::default(),
             lift: false,
             param: None,
         }
@@ -416,10 +426,11 @@ impl<'e, 'tcx> Cx<'e, 'tcx> {
     /// Coinduction: an inner already in check on this path is a cycle and
     /// holds; a real violation shows at a finite unfolding elsewhere.
     fn arc(&mut self, inner: Ty<'tcx>) -> SyncVerdict<'tcx> {
-        if !self.on_path.insert(inner) {
-            self.cycles += 1;
+        if let Some(&at) = self.on_path.get(&inner) {
+            self.cycle_floor = self.cycle_floor.min(at);
             return SyncVerdict::Sync;
         }
+        self.on_path.insert(inner, self.on_path.len());
         let verdict = self.wf(inner);
         self.on_path.remove(&inner);
         verdict
@@ -427,14 +438,23 @@ impl<'e, 'tcx> Cx<'e, 'tcx> {
 
     fn check(&mut self, ty: Ty<'tcx>) -> SyncVerdict<'tcx> {
         let key = (self.lift, ty);
-        if self.proved.contains(&key) {
-            return SyncVerdict::Sync;
+        match self.kept.get(&key) {
+            Some(Kept::Sync) => return SyncVerdict::Sync,
+            Some(Kept::Blocked) => return SyncVerdict::Blocked,
+            None => {}
         }
-        let cycles = self.cycles;
+        let below = self.on_path.len();
+        let outer = std::mem::replace(&mut self.cycle_floor, usize::MAX);
         let verdict = self.check_impl(ty);
-        if matches!(verdict, SyncVerdict::Sync) && self.cycles == cycles {
-            self.proved.insert(key);
-        }
+        // Each cycle of this check is below `ty`.
+        let closed = self.cycle_floor >= below;
+        self.cycle_floor = self.cycle_floor.min(outer);
+        match verdict {
+            SyncVerdict::Sync if closed => self.kept.insert(key, Kept::Sync),
+            SyncVerdict::Blocked if closed => self.kept.insert(key, Kept::Blocked),
+            // A cycle through a type above `ty`, or a witness with its path.
+            SyncVerdict::Sync | SyncVerdict::Blocked | SyncVerdict::NotSync(_) => None,
+        };
         verdict
     }
 
@@ -575,6 +595,7 @@ mod tests {
     use crate::semi::ctxt::DefaultCap;
     use crate::semi::ty::{BigIntTy, CellKind, Flexivity, IntTy, Ty, TyCtxt};
     use crate::with_tcx;
+    use rustc_hash::FxHashSet;
 
     /// One synthetic record: its capability, and its members (`None` for an
     /// opaque record) pre-instantiated — the tests use no generics.
@@ -823,7 +844,7 @@ mod tests {
     /// `Nest<T> { Flat(T), Deep(Nest<G<T>>) }`: each level of `Deep.0` is a
     /// new instance, so the members follow the argument. `G<T>` is
     /// `(T, T)`, or `Cell<T>` if `cell` is set. `Root { g: Nest<i64> }` is
-    /// `DefId(1)`.
+    /// `DefId(1)`, and `Node { next: Nullable<Node> }` is `DefId(2)`.
     struct GrowEnv<'a, 'tcx> {
         tcx: &'a TyCtxt<'tcx>,
         cell: bool,
@@ -843,6 +864,10 @@ mod tests {
             let i64t = self.tcx.mk_int(IntTy::Signed(64));
             if def == DefId(1) {
                 return Some(vec![("g".to_owned(), self.nest(i64t))]);
+            }
+            if def == DefId(2) {
+                let node = self.tcx.mk_record(def, &[], Flexivity::Irrelevant);
+                return Some(vec![("next".to_owned(), self.tcx.mk_nullable(node))]);
             }
             let grown = if self.cell {
                 self.tcx.mk_cell(args[0], CellKind::Plain)
@@ -891,6 +916,30 @@ mod tests {
                 "member `Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.…` is nested in more \
                  instances of one record than the `Sync` check follows"
             );
+        });
+    }
+
+    #[test]
+    fn the_depth_limit_is_met_in_linear_time_for_each_kind_of_leaf() {
+        // At level `k` the member `Flat.0` is a tuple tree with `2^k` leaves
+        // and `k` different nodes. The check must come to each node one time,
+        // whatever the verdict of the leaf is.
+        with_tcx(|tcx: &TyCtxt| {
+            let env = GrowEnv { tcx, cell: false };
+            let node = tcx.mk_record(DefId(2), &[], Flexivity::Irrelevant);
+            let leaves = [
+                // `Blocked`: a type parameter with no instance in check.
+                tcx.mk_generic(crate::semi::ty::GenericId(0)),
+                // `Sync` through a cycle that is closed below the leaf.
+                tcx.mk_arc(node),
+            ];
+            for leaf in leaves {
+                let SyncVerdict::NotSync(w) = wf_arc(&env, env.nest(leaf)) else {
+                    panic!("expected NotSync for {leaf:?}");
+                };
+                assert_eq!(w.reason, NotSyncReason::DepthLimit, "{leaf:?}");
+                assert_eq!(w.path.len(), SELECT_DEPTH_LIMIT, "{leaf:?}");
+            }
         });
     }
 

@@ -5674,6 +5674,24 @@ pub struct Rect { pub w: i64 }",
             "{:#?}",
             reports_of(root)
         );
+        // The size of the type doubles at each level, in generic code and
+        // with a recursive leaf.
+        let doubles = [
+            "fn keep<T>(d: Arc<Dbl<T>>) -> i64 { 0 }",
+            "struct Node { next: Nullable<Node> }\n\
+             fn keep(d: Arc<Dbl<Arc<Node>>>) -> i64 { 0 }",
+        ];
+        for user in doubles {
+            let src = format!("enum Dbl<T> {{ Flat(T), Deep(Dbl<(T, T)>) }}\n{user}");
+            assert!(
+                has_error(
+                    &src,
+                    "is nested in more than 64 instances of the record `Dbl`"
+                ),
+                "{:#?}",
+                reports_of(&src)
+            );
+        }
         // A deep type that does not grow is not at the limit.
         let deep = format!(
             "struct W<T> {{ x: T }}\nfn hold(w: Arc<{}i64{}>) -> i64 {{ 0 }}",
