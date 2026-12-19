@@ -1,7 +1,6 @@
 // An array member and a closure member are one box each, so they lift below
 // an `Arc` box as a record member does (*agentic-note*:
-// design-thread-safety-s3-5). The element type of the array and the
-// signature of the closure stay as written.
+// design-thread-safety-s3-5). The signature of the closure stays as written.
 
 // RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
 // RUN: %rrc %s --emit mlir --no-source-locations -o - | %FileCheck %s --check-prefix=MLIR

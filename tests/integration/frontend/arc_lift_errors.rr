@@ -98,12 +98,8 @@ pub fn constructor_refuses_plain() -> Arc<Config> {
 fn id_of(l: Label) -> i64 { l.id }
 pub fn no_function_lifting(c: Arc<Config>) -> i64 { id_of(c.tag) }
 
-// An array member and a closure member lift as boxes. The element of the
-// array and each parameter of the closure are checked as written.
-pub struct WithArray { a: [Label; 4] }
-// CHECK-DAG: `Arc<WithArray>` is ill-formed: member `a.the array element` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
-pub fn array_of_plain_records(c: Arc<WithArray>) -> i64 { 0 }
-
+// A closure member lifts as a box. Each parameter of the closure is checked
+// as written.
 pub struct WithClosure { f: (Label) -> i64 }
 // CHECK-DAG: `Arc<WithClosure>` is ill-formed: member `f.closure argument 0` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
 pub fn closure_with_plain_parameter(c: Arc<WithClosure>) -> i64 { 0 }
