@@ -3299,6 +3299,24 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 is_link: true,
                 atomic: ref_atomic,
             })
+        } else if ref_atomic
+            && matches!(
+                field_ty.kind(),
+                TyKind::BigInt(_) | TyKind::Array { .. } | TyKind::Closure { .. }
+            )
+        {
+            // A bare integer, array or closure member below an atomic parent.
+            // The dialect derives the atomic form of the handle or the box,
+            // and the loaded value has the `Arc` form
+            // (*agentic-note*: design-thread-safety-s3-5).
+            let field_ty = self.tcx.mk_arc(field_ty);
+            Ok(ProjectedMember {
+                field_ty,
+                elem_ty: self.tys.storage_ty(field_ty)?,
+                proj_cap: ref_cap,
+                is_link: true,
+                atomic: ref_atomic,
+            })
         } else if self.tys.is_shared_record(field_ty) {
             // A bare shared member: the link derives from the parent context
             // (whole-subtree rule) — one declaration serves both colorings of
