@@ -2584,9 +2584,9 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                                  member"
                             ),
                         );
-                    } else {
-                        worklist.push((def, args));
+                        return;
                     }
+                    worklist.push((def, args));
                 }
                 for &arg in args {
                     self.discover_records(arg, span, worklist);
@@ -2762,6 +2762,9 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                         );
                     }
                     Some(_) => {}
+                    // The closure does not take the members of an instance
+                    // over the recursion limit, so the walk stops there too.
+                    None if !self.records.contains(&next) => {}
                     None => {
                         let succs = self.inline_value_instances(next.0, next.1);
                         color.insert(next, 1);
@@ -5233,14 +5236,32 @@ mod tests {
         // Each `Deep` member needs one more instance of `Dbl`, so the closure
         // of the record set does not end.
         let src = r#"
-            struct Pair<T> { a: T, b: T }
-            enum Dbl<T> { Flat(T), Deep(Dbl<Pair<T>>) }
+            pub struct Pair<T> { a: T, b: T }
+            pub enum Dbl<T> { Flat(T), Deep(Dbl<Pair<T>>) }
             pub fn hold(d: Dbl<i64>) -> i64 { 0 }
         "#;
         let reports = mono_reports(src);
         assert_eq!(reports.len(), 1, "{reports:#?}");
         assert!(
             reports[0].contains("recursion limit (128) while instantiating `Dbl`"),
+            "{reports:#?}"
+        );
+    }
+
+    #[test]
+    fn recursion_limit_ends_the_inline_value_walk() {
+        // `Wrap` stores each larger `Dbl` inline, so the infinite-size walk
+        // has the same chain as the closure of the record set.
+        let src = r#"
+            pub struct [value] Wrap<T> { x: T }
+            pub struct Pair<T> { a: T, b: T }
+            pub enum [value] Dbl<T> { Flat(T), Deep(Wrap<Dbl<Pair<T>>>) }
+            pub fn hold(d: Dbl<i64>) -> i64 { 0 }
+        "#;
+        let reports = mono_reports(src);
+        assert_eq!(reports.len(), 1, "{reports:#?}");
+        assert!(
+            reports[0].contains("recursion limit (128) while instantiating `Wrap`"),
             "{reports:#?}"
         );
     }
