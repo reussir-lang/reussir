@@ -5236,7 +5236,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
 
     /// The `memref<dims x elem>` view type of an array-typed `ty`.
     fn memref_of(&self, ty: Ty<'tcx>) -> Result<Type<'c>> {
-        let Some((elem, dims, _)) = ty.array() else {
+        let Some((elem, dims)) = self.tys.array_storage_of(ty) else {
             return err("array view requested for a non-array type");
         };
         let elem = self.tys.mlir_ty(elem)?;

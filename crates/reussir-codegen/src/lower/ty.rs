@@ -291,7 +291,7 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
                 } else if matches!(inner.kind(), TyKind::DevArray { .. }) {
                     Ok(self.rc_type_in(self.devarray_inner_of(inner)?, true))
                 } else if matches!(inner.kind(), TyKind::Array { .. }) {
-                    Ok(self.rc_type_in(self.array_inner_of(inner)?, true))
+                    Ok(self.rc_type_in(self.array_inner_of(ty)?, true))
                 } else if let TyKind::Closure { params, ret } = *inner.kind() {
                     self.closure_type_in(params, ret, true)
                 } else {
@@ -692,12 +692,53 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
             .ok_or_else(|| LoweringError("invalid device array target or shape".into()))
     }
 
+    /// The type that an element of type `elem` has in an array that an atomic
+    /// box holds. An element that lifts has its `Arc` form, also below
+    /// `Nullable`. The dialect derives the same array type for a bare array
+    /// member below an atomic box
+    /// (*agentic-note*: design-thread-safety-s3-5).
+    fn arc_array_elem(&self, elem: Ty<'tcx>) -> Ty<'tcx> {
+        match *elem.kind() {
+            TyKind::Nullable(inner) => {
+                let lifted = self.arc_array_elem(inner);
+                if lifted == inner {
+                    elem
+                } else {
+                    self.tcx.mk_nullable(lifted)
+                }
+            }
+            TyKind::BigInt(_) | TyKind::Array { .. } | TyKind::Closure { .. } => {
+                self.tcx.mk_arc(elem)
+            }
+            TyKind::Record { .. }
+                if self.is_shared_record(elem) && !self.is_opaque_record(elem) =>
+            {
+                self.tcx.mk_arc(elem)
+            }
+            // Scalars, `Arc`, cells, `[value]` records, tuples and kernel
+            // values stay as written.
+            _ => elem,
+        }
+    }
+
+    /// The element type in the storage of an array-typed `ty`, and the
+    /// extents. The elements of an `Arc` array have their `Arc` form.
+    pub(super) fn array_storage_of(&self, ty: Ty<'tcx>) -> Option<(Ty<'tcx>, &'tcx [u64])> {
+        let (elem, dims, atomic) = ty.array()?;
+        let elem = if atomic {
+            self.arc_array_elem(elem)
+        } else {
+            elem
+        };
+        Some((elem, dims))
+    }
+
     /// The `!reussir.array<dims x elem>` payload type of an array-typed `ty`
     /// (the type inside its `rc` box, and the element type of its views).
     /// Full type lowering: an rc element's slot is its `!reussir.rc<…>`
     /// pointer, a scalar's the scalar itself.
     pub(super) fn array_inner_of(&self, ty: Ty<'tcx>) -> Result<Type<'c>> {
-        let Some((elem, dims, _)) = ty.array() else {
+        let Some((elem, dims)) = self.array_storage_of(ty) else {
             return err("array payload requested for a non-array type");
         };
         let elem = self.mlir_ty(elem)?;
