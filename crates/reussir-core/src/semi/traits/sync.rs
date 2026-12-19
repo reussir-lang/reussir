@@ -59,6 +59,13 @@ pub trait SyncEnv<'tcx> {
     fn foreign(&self, _def: DefId) -> bool {
         false
     }
+
+    /// The ground type of `ty`, a type parameter or an associated type, in
+    /// the instance in check. `None` where no instance is in check: the
+    /// verdict blocks.
+    fn ground(&self, _ty: Ty<'tcx>) -> Option<Ty<'tcx>> {
+        None
+    }
 }
 
 /// Whether a member of type `ty` lifts below an `Arc` box: it is read,
@@ -122,6 +129,18 @@ impl NotSyncReason {
     }
 }
 
+/// A member that generic code reads at a type parameter or an associated
+/// type, and the type that an instance gives it.
+#[derive(Clone, Copy, Debug)]
+pub struct ParamMember<'tcx> {
+    /// The member type as the generic code writes it.
+    pub written: Ty<'tcx>,
+    /// The ground type in the instance.
+    pub ground: Ty<'tcx>,
+    /// The length of the member path to this member.
+    pub depth: usize,
+}
+
 /// The member path to a `!Sync` leaf, for diagnostics.
 #[derive(Clone, Debug)]
 pub struct Witness<'tcx> {
@@ -131,6 +150,8 @@ pub struct Witness<'tcx> {
     /// The offending type.
     pub leaf: Ty<'tcx>,
     pub reason: NotSyncReason,
+    /// The member of generic code that has the leaf, if one has it.
+    pub param: Option<ParamMember<'tcx>>,
 }
 
 /// The number of member labels that the report of a [`NotSyncReason::DepthLimit`]
@@ -229,6 +250,8 @@ struct Cx<'e, 'tcx> {
     /// are checked as written: nothing gives them the `Arc` form when the
     /// program reads them.
     lift: bool,
+    /// The member of generic code whose ground type is in check.
+    param: Option<ParamMember<'tcx>>,
 }
 
 impl<'e, 'tcx> Cx<'e, 'tcx> {
@@ -238,6 +261,7 @@ impl<'e, 'tcx> Cx<'e, 'tcx> {
             on_path: FxHashSet::default(),
             path: Vec::new(),
             lift: false,
+            param: None,
         }
     }
 
@@ -246,7 +270,33 @@ impl<'e, 'tcx> Cx<'e, 'tcx> {
             path: self.path.clone(),
             leaf,
             reason,
+            param: self.param,
         })
+    }
+
+    /// The ground type of a type parameter or an associated type, where an
+    /// instance is in check.
+    fn ground(&self, ty: Ty<'tcx>) -> Option<Ty<'tcx>> {
+        self.env.ground(ty).filter(|&ground| ground != ty)
+    }
+
+    /// Generic code reads a member of type `written` as written: no part of
+    /// the member lifts there. Thus its ground type is checked as written
+    /// (*agentic-note*: design-thread-safety-s3-5).
+    fn param_member(&mut self, written: Ty<'tcx>) -> SyncVerdict<'tcx> {
+        let Some(ground) = self.ground(written) else {
+            return SyncVerdict::Blocked;
+        };
+        let lift = std::mem::replace(&mut self.lift, false);
+        let param = self.param.replace(ParamMember {
+            written,
+            ground,
+            depth: self.path.len(),
+        });
+        let verdict = self.check(ground);
+        self.param = param;
+        self.lift = lift;
+        verdict
     }
 
     /// Check one labeled part of the type in check. `lift` tells whether the
@@ -332,7 +382,8 @@ impl<'e, 'tcx> Cx<'e, 'tcx> {
                     .enumerate()
                     .map(|(i, &ty)| (format!("tuple field {i}"), ty)),
             ),
-            TyKind::Generic(_) | TyKind::Assoc { .. } | TyKind::Hole(_) => SyncVerdict::Blocked,
+            TyKind::Generic(_) | TyKind::Assoc { .. } => self.param_member(ty),
+            TyKind::Hole(_) => SyncVerdict::Blocked,
             // A member below `Nullable` keeps its member position.
             TyKind::Nullable(inner) => self.check(inner),
             // The cell verdict follows the kind lattice (thread-safety
@@ -422,9 +473,13 @@ impl<'e, 'tcx> Cx<'e, 'tcx> {
                     .enumerate()
                     .map(|(i, &p)| (format!("closure argument {i}"), p)),
             ),
-            TyKind::Generic(_) | TyKind::Assoc { .. } | TyKind::Hole(_) | TyKind::Bottom => {
-                SyncVerdict::Blocked
-            }
+            // Generic code does not read below an `Arc` of a type parameter:
+            // the ground inner has the ground rule.
+            TyKind::Generic(_) | TyKind::Assoc { .. } => match self.ground(inner) {
+                Some(ground) => self.wf(ground),
+                None => SyncVerdict::Blocked,
+            },
+            TyKind::Hole(_) | TyKind::Bottom => SyncVerdict::Blocked,
             // Everything else is the kind gate's error.
             _ => SyncVerdict::Sync,
         }

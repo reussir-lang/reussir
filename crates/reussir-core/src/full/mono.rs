@@ -63,7 +63,7 @@ use crate::full::ffi as ffi_render;
 use crate::full::ffi::{FfiCtx, WrapperDecl, WrapperParam};
 use crate::full::mangle::Mangler;
 use crate::full::mir;
-use crate::full::subst::{Grounding, Subst};
+use crate::full::subst::{Grounding, Subst, subst_ty};
 use crate::literal;
 use crate::semi::ctxt::{
     DefaultCap, Elaborator, FfiImport, FfiPrelude, Record, RecordFields, Report, Severity,
@@ -71,7 +71,7 @@ use crate::semi::ctxt::{
 };
 use crate::semi::hir::{self, CmpOp, DecisionTree, Expr, ExprKind, Function, SwitchCases};
 use crate::semi::resolve::DefTable;
-use crate::semi::traits::sync::{SyncEnv, SyncVerdict, Witness, wf_arc};
+use crate::semi::traits::sync::{NotSyncReason, SyncEnv, SyncVerdict, Witness, wf_arc};
 use crate::semi::ty::{BigIntTy, FpTy, IntTy, bigint_cast_rejection};
 use crate::semi::ty::{DefId, Flexivity, Ty, TyCtxt, TyKind};
 use crate::semi::ty_eval::arc_inner_rejection;
@@ -441,6 +441,8 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
             }),
         ],
         sync_checked_records: FxHashSet::default(),
+        cur_instance: None,
+        reported_params: FxHashSet::default(),
         reports: Vec::new(),
         cur_file: FileId::ROOT,
         ids: mir::ExprIdGen::default(),
@@ -570,6 +572,8 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
             driver.error(func.span, "a kernel function cannot be a host trampoline, foreign function, intrinsic anchor, or transform anchor");
         }
         driver.reported_arcs.clear();
+        driver.cur_instance = Some((inst.def, inst.ty_args));
+        driver.reported_params.clear();
 
         // The call that first demanded the instance is the site to correct.
         let (origin_file, origin_span) = driver
@@ -606,10 +610,11 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
         let params: Vec<mir::Param<'tcx>> = func
             .params
             .iter()
-            .map(|(name, var, ty)| {
-                let ty = driver.ground.ty(*ty, &subst);
+            .map(|(name, var, written)| {
+                let ty = driver.ground.ty(*written, &subst);
                 driver.note_records(ty);
                 driver.check_arc_inners(ty, func.span);
+                driver.check_arc_members_as_written(*written, &subst, func.span);
                 if !func.is_kernel {
                     driver.reject_kernel_escape(ty, func.span, "a host function parameter");
                 }
@@ -633,6 +638,7 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
             }
         }
         driver.check_arc_inners(return_ty, func.span);
+        driver.check_arc_members_as_written(func.return_ty, &subst, func.span);
         if !func.is_kernel {
             driver.reject_kernel_escape(return_ty, func.span, "a host function result");
         }
@@ -1175,14 +1181,18 @@ fn is_regional_arg(ty: Ty<'_>) -> bool {
     )
 }
 
-/// [`SyncEnv`] over ground mono state: capabilities and members from the
-/// elaborated record table, member types grounded with [`subst_ty`]. Every
-/// type here is ground, so — unlike the semi-side env — nothing blocks on
-/// incomplete fields or generics.
+/// [`SyncEnv`] over mono state: capabilities and members from the elaborated
+/// record table. A type is ground, or it is a type of `instance` before the
+/// substitution.
 struct MonoSyncEnv<'a, 'tcx> {
     ground: &'a Grounding<'a, 'tcx>,
     record_defs: &'a FxHashMap<DefId, Record<'tcx>>,
     resolver: &'a dyn Resolver<TokenKey>,
+    /// The declared bounds of each generic.
+    bounds: crate::semi::traits::ParamEnv<'a>,
+    /// The substitution of the instance in check. `None` if each type in
+    /// check is ground.
+    instance: Option<&'a Subst<'tcx>>,
 }
 
 impl<'tcx> SyncEnv<'tcx> for MonoSyncEnv<'_, 'tcx> {
@@ -1199,16 +1209,21 @@ impl<'tcx> SyncEnv<'tcx> for MonoSyncEnv<'_, 'tcx> {
             .map(|(_, g)| *g)
             .zip(args.iter().copied())
             .collect();
-        let ground = |t: Ty<'tcx>| self.ground.ty(t, &subst);
+        // The arguments can have type parameters of the instance in check,
+        // so the member types are not grounded here.
+        let member = |t: Ty<'tcx>| {
+            self.ground
+                .written(self.bounds, subst_ty(self.ground.tcx, t, &subst))
+        };
         Some(match fields {
             RecordFields::Named(fs) => fs
                 .iter()
-                .map(|(n, t, _, _)| (self.resolver.resolve(*n).to_owned(), ground(*t)))
+                .map(|(n, t, _, _)| (self.resolver.resolve(*n).to_owned(), member(*t)))
                 .collect(),
             RecordFields::Unnamed(fs) => fs
                 .iter()
                 .enumerate()
-                .map(|(i, (t, _, _))| (i.to_string(), ground(*t)))
+                .map(|(i, (t, _, _))| (i.to_string(), member(*t)))
                 .collect(),
             RecordFields::Variants(vs) => vs
                 .iter()
@@ -1219,12 +1234,16 @@ impl<'tcx> SyncEnv<'tcx> for MonoSyncEnv<'_, 'tcx> {
                         .enumerate()
                         .map(move |(i, t)| (format!("{vname}.{i}"), *t))
                 })
-                .map(|(label, t)| (label, ground(t)))
+                .map(|(label, t)| (label, member(t)))
                 .collect(),
             // The foreign payload is invisible; `foreign` refutes before
             // members are ever consulted.
             RecordFields::Unit | RecordFields::Opaque => Vec::new(),
         })
+    }
+
+    fn ground(&self, ty: Ty<'tcx>) -> Option<Ty<'tcx>> {
+        self.instance.map(|subst| self.ground.ty(ty, subst))
     }
 
     fn foreign(&self, def: DefId) -> bool {
@@ -1267,6 +1286,12 @@ struct Driver<'a, 'tcx> {
     sync_traits: [Option<crate::semi::traits::TraitId>; 2],
     /// Record instances whose `Sync` bounds are checked.
     sync_checked_records: FxHashSet<(DefId, &'tcx [Ty<'tcx>])>,
+    /// The function or record instance in work, for diagnostics.
+    cur_instance: Option<(DefId, &'tcx [Ty<'tcx>])>,
+    /// The type parameters and associated types that the `Arc` check of
+    /// generic code reported for the instance in work: one report tells the
+    /// repair of each.
+    reported_params: FxHashSet<Ty<'tcx>>,
     reports: Vec<Report>,
     /// The declaration file of the item currently being instantiated; stamped
     /// onto reports so multi-file diagnostics point into the right source.
@@ -2255,11 +2280,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             if !needs_sync {
                 continue;
             }
-            let env = MonoSyncEnv {
-                ground: &self.ground,
-                record_defs: self.record_defs,
-                resolver: self.resolver,
-            };
+            let env = self.sync_env(None);
             let SyncVerdict::NotSync(witness) = crate::semi::traits::sync::sync_verdict(&env, ty)
             else {
                 continue;
@@ -2388,11 +2409,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                     // checks concrete annotations/ctors eagerly but defers
                     // anything a generic blocks — instantiation is where
                     // those ground.
-                    let env = MonoSyncEnv {
-                        ground: &self.ground,
-                        record_defs: self.record_defs,
-                        resolver: self.resolver,
-                    };
+                    let env = self.sync_env(None);
                     if let SyncVerdict::NotSync(w) = wf_arc(&env, inner)
                         && self.reported_arcs.insert(ty)
                     {
@@ -2464,11 +2481,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                                 );
                             }
                         } else {
-                            let env = MonoSyncEnv {
-                                ground: &self.ground,
-                                record_defs: self.record_defs,
-                                resolver: self.resolver,
-                            };
+                            let env = self.sync_env(None);
                             if let SyncVerdict::NotSync(w) =
                                 crate::semi::traits::sync::sync_verdict(&env, inner)
                                 && self.reported_arcs.insert(ty)
@@ -2543,11 +2556,65 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         }
     }
 
+    fn sync_env<'s>(&'s self, instance: Option<&'s Subst<'tcx>>) -> MonoSyncEnv<'s, 'tcx> {
+        MonoSyncEnv {
+            ground: &self.ground,
+            record_defs: self.record_defs,
+            resolver: self.resolver,
+            bounds: self.traits.env.unwrap_or(&[]),
+            instance,
+        }
+    }
+
     fn ty_printer(&self) -> crate::semi::ctxt::TyPrinter<'_> {
         crate::semi::ctxt::TyPrinter {
             generics: self.traits.env.unwrap_or(&[]),
             resolver: self.resolver,
             defs: self.defs,
+        }
+    }
+
+    /// The `Arc` check of generic code
+    /// (*agentic-note*: design-thread-safety-s3-5). `ty` is a type of the
+    /// instance in work before `subst`. Generic code reads a member below an
+    /// `Arc` at the type that it writes: a member whose type is a type
+    /// parameter or an associated type does not lift. Thus the ground type
+    /// of such a member must be `Sync` as written.
+    fn check_arc_members_as_written(
+        &mut self,
+        ty: Ty<'tcx>,
+        subst: &Subst<'tcx>,
+        span: Option<Span>,
+    ) {
+        let ty = self.ground.written(self.traits.env.unwrap_or(&[]), ty);
+        let mut arcs = Vec::new();
+        ty.walk(&mut |part| {
+            if let TyKind::Arc(inner) = *part.kind()
+                && inner.any(&mut |t| t.is_open())
+            {
+                arcs.push((part, inner));
+            }
+        });
+        for (arc, inner) in arcs {
+            let ground = self.ground.ty(arc, subst);
+            let rejection = arc_inner_rejection(
+                |def| self.record_defs.get(&def).map(|r| r.default_cap),
+                ground.unwrap_arc().0,
+            );
+            // The ground check reports an inner that is not a box.
+            if rejection.is_some() {
+                continue;
+            }
+            let verdict = wf_arc(&self.sync_env(Some(subst)), inner);
+            if let SyncVerdict::NotSync(witness) = verdict
+                && self.reported_arcs.insert(ground)
+                && witness
+                    .param
+                    .is_none_or(|param| self.reported_params.insert(param.written))
+            {
+                let message = self.arc_instance_message(arc, &witness);
+                self.error(span, message);
+            }
         }
     }
 
@@ -2558,6 +2625,55 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         witness
             .repair(|ty| printer.ty_display(ty))
             .map_or_else(String::new, |repair| format!("\nnote: {repair}"))
+    }
+
+    /// The report of `arc`, an `Arc` of generic code that the instance in
+    /// work makes ill-formed.
+    fn arc_instance_message(&self, arc: Ty<'tcx>, witness: &Witness<'tcx>) -> String {
+        let printer = self.ty_printer();
+        let show = |ty| printer.ty_display(ty);
+        let instance = self.cur_instance.map_or_else(String::new, |(def, args)| {
+            let path = self.defs.path(def).display(self.resolver);
+            let args: Vec<String> = args.iter().map(|&arg| show(arg)).collect();
+            match args.as_slice() {
+                [] => format!(" `{path}`"),
+                args => format!(" `{path}<{}>`", args.join(", ")),
+            }
+        });
+        let head =
+            format!("the instantiation{instance} grounds an `Arc` whose contents are not `Sync`");
+        let Some(param) = witness.param else {
+            let note = self.sync_repair_note(witness);
+            return format!("{head}: {}{note}", witness.describe());
+        };
+        let (member, below) = witness.path.split_at(param.depth);
+        let (written, ground) = (show(param.written), show(param.ground));
+        let reason = witness.reason.describe();
+        // The parameter itself is the leaf, or the leaf is a part of it.
+        let boxed = matches!(
+            witness.reason,
+            NotSyncReason::NonAtomicBox | NotSyncReason::BigInt
+        );
+        let (leaf, note) = match (below, witness.repair(show)) {
+            ([], Some(_)) if boxed => (
+                format!("it is {reason}"),
+                format!("\nnote: use `Arc<{ground}>` for `{written}`"),
+            ),
+            ([], repair) => (
+                format!("it is {reason}"),
+                repair.map_or_else(String::new, |repair| format!("\nnote: {repair}")),
+            ),
+            (below, repair) => (
+                format!("its member `{}` is {reason}", below.join(".")),
+                repair.map_or_else(String::new, |repair| format!("\nnote: {repair}")),
+            ),
+        };
+        format!(
+            "{head}: member `{}` of `{}` has the type `{written}`, which does not lift in \
+             generic code; here `{written}` is `{ground}`, and {leaf}{note}",
+            member.join("."),
+            show(arc),
+        )
     }
 
     /// Collect the records reachable from a ground type, pushing each *newly*
@@ -2640,6 +2756,8 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                     .collect(),
                 Some(RecordFields::Unit | RecordFields::Opaque) | None => Vec::new(),
             };
+            self.cur_instance = Some((def, args));
+            self.reported_params.clear();
             for field_ty in field_tys {
                 let ground = self.ground.ty(field_ty, &subst);
                 self.discover_records(ground, &mut worklist);
@@ -2650,6 +2768,9 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                 // legal and semi's wf check blocks on the generic. This walk
                 // is its only ground checkpoint.
                 self.check_arc_inners(ground, record.span);
+                // A pattern reads through a member with no expression of the
+                // member type, so the declaration is generic code also.
+                self.check_arc_members_as_written(field_ty, &subst, record.span);
                 self.reject_kernel_escape(ground, record.span, "a record member");
             }
         }
@@ -2845,6 +2966,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         }
         self.note_records(ty);
         self.check_arc_inners(ty, e.span);
+        self.check_arc_members_as_written(e.ty, subst, e.span);
         let kind = self.lower_kind(&e.kind, subst, e.span, ty);
         self.check_literal_range(&kind, ty, e.span);
         mir::Expr {
@@ -3638,11 +3760,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         span: Option<Span>,
     ) {
         for &(_, ty) in captures {
-            let env = MonoSyncEnv {
-                ground: &self.ground,
-                record_defs: self.record_defs,
-                resolver: self.resolver,
-            };
+            let env = self.sync_env(None);
             let SyncVerdict::NotSync(witness) = crate::semi::traits::sync::sync_verdict(&env, ty)
             else {
                 continue;
@@ -5181,6 +5299,182 @@ mod tests {
             "{reports:#?}"
         );
         assert_eq!(reports.len(), 1, "{reports:#?}");
+    }
+
+    #[test]
+    fn arc_generic_instance_reads_a_type_parameter_member_as_written() {
+        // `head` reads `Cons.0` at `T`. In `head<List<i64>>` the box below
+        // the `Arc` is atomic, and `T` is the plain `List<i64>`.
+        let src = r#"
+            pub enum List<T> { Nil, Cons(T, List<T>) }
+            fn head<T>(l: Arc<List<T>>, d: T) -> T {
+                match l { List::Nil => d, List::Cons(h, _) => h }
+            }
+            pub fn test(l: Arc<List<List<i64>>>, d: List<i64>) -> List<i64> { head(l, d) }
+        "#;
+        let reports = mono_reports(src);
+        assert!(
+            reports.iter().any(|m| m.contains(
+                "the instantiation `head<List<i64>>` grounds an `Arc` whose contents are \
+                 not `Sync`: member `Cons.0` of `Arc<List<T>>` has the type `T`, which does \
+                 not lift in generic code; here `T` is `List<i64>`, and it is a plain \
+                 `[shared]` rc box whose refcount is not atomic\n\
+                 note: use `Arc<List<i64>>` for `T`"
+            )),
+            "{reports:#?}"
+        );
+        assert_eq!(reports.len(), 1, "{reports:#?}");
+    }
+
+    #[test]
+    fn arc_generic_instance_checks_each_form_of_a_parameter_member() {
+        const DECLS: &str = r#"
+            struct Label { id: i64 }
+            enum List<T> { Nil, Cons(T, List<T>) }
+            enum Opt<T> { None, Some(T) }
+        "#;
+        // Each case has one instance that binds the member to the plain
+        // `Label`, and one that binds it to a type that is `Sync` as written.
+        let cases = [
+            // Below `Nullable`.
+            (
+                r#"
+                struct Slot<T> { v: Nullable<T> }
+                fn get<T>(s: Arc<Slot<T>>) -> Nullable<T> { s.v }
+                fn bad(s: Arc<Slot<Label>>) -> Nullable<Label> { get(s) }
+                fn good(s: Arc<Slot<Arc<Label>>>) -> Nullable<Arc<Label>> { get(s) }
+                "#,
+                "`get<Label>` grounds an `Arc` whose contents are not `Sync`: \
+                 member `v` of `Arc<Slot<T>>` has the type `T`",
+            ),
+            // Through a member that lifts.
+            (
+                r#"
+                struct W<T> { x: Opt<T> }
+                fn get<T>(w: Arc<W<T>>, d: T) -> T {
+                    match w.x { Opt::Some(v) => v, Opt::None => d }
+                }
+                fn bad(w: Arc<W<Label>>, d: Label) -> Label { get(w, d) }
+                fn good(w: Arc<W<i64>>, d: i64) -> i64 { get(w, d) }
+                "#,
+                "`get<Label>` grounds an `Arc` whose contents are not `Sync`: \
+                 member `x.Some.0` of `Arc<W<T>>` has the type `T`",
+            ),
+            // An associated type.
+            (
+                r#"
+                trait Fam { type Out; }
+                impl Fam for i64 { type Out = Label; }
+                impl Fam for i32 { type Out = Arc<Label>; }
+                fn head<F: Fam>(f: F, l: Arc<List<F::Out>>, d: F::Out) -> F::Out {
+                    match l { List::Nil => d, List::Cons(h, _) => h }
+                }
+                fn bad(x: i64, l: Arc<List<Label>>, d: Label) -> Label { head(x, l, d) }
+                fn good(x: i32, l: Arc<List<Arc<Label>>>, d: Arc<Label>) -> Arc<Label> {
+                    head(x, l, d)
+                }
+                "#,
+                "`head<i64>` grounds an `Arc` whose contents are not `Sync`: \
+                 member `Cons.0` of `Arc<List<F::Out>>` has the type `F::Out`",
+            ),
+            // An impl generic.
+            (
+                r#"
+                struct [value] Reader<T> { d: T }
+                impl<T> Reader<T> {
+                    fn head(self: Self, l: Arc<List<T>>) -> T {
+                        match l { List::Nil => self.d, List::Cons(h, _) => h }
+                    }
+                }
+                fn bad(l: Arc<List<Label>>, d: Label) -> Label { Reader<Label>{ d: d }.head(l) }
+                fn good(l: Arc<List<i64>>) -> i64 { Reader<i64>{ d: 0 }.head(l) }
+                "#,
+                "head<Label>` grounds an `Arc` whose contents are not `Sync`: \
+                 member `Cons.0` of `Arc<List<T>>` has the type `T`",
+            ),
+            // A generic of a trait method.
+            (
+                r#"
+                trait Tr { fn head<T>(self: Self, l: Arc<List<T>>, d: T) -> T; }
+                impl Tr for i64 {
+                    fn head<T>(self: Self, l: Arc<List<T>>, d: T) -> T {
+                        match l { List::Nil => d, List::Cons(h, _) => h }
+                    }
+                }
+                fn bad(l: Arc<List<Label>>, d: Label) -> Label { let k: i64 = 1; k.head(l, d) }
+                fn good(l: Arc<List<i64>>) -> i64 { let k: i64 = 1; k.head(l, 0) }
+                "#,
+                "head<Label>` grounds an `Arc` whose contents are not `Sync`: \
+                 member `Cons.0` of `Arc<List<T>>` has the type `T`",
+            ),
+            // A record member that the declaration writes below an `Arc`.
+            (
+                r#"
+                struct Holder<T> { l: Arc<List<T>> }
+                fn first<T>(h: Holder<T>, d: T) -> T {
+                    match h { Holder { l: List::Cons(x, _) } => x, _ => d }
+                }
+                fn bad(h: Holder<Label>, d: Label) -> Label { first(h, d) }
+                fn good(h: Holder<i64>) -> i64 { first(h, 0) }
+                "#,
+                "`Holder<Label>` grounds an `Arc` whose contents are not `Sync`: \
+                 member `Cons.0` of `Arc<List<T>>` has the type `T`",
+            ),
+        ];
+        for (body, needle) in cases {
+            let reports = mono_reports(&format!("{DECLS}{body}"));
+            assert!(
+                reports.iter().any(|m| m.contains(needle)),
+                "{needle}: {reports:#?}"
+            );
+            assert_eq!(reports.len(), 1, "{needle}: {reports:#?}");
+        }
+    }
+
+    #[test]
+    fn arc_generic_instance_checks_each_kind_that_lifts() {
+        // Ground code reads an array or a closure member in its `Arc` form
+        // also. `get` reads it at `T`.
+        let src = r#"
+            struct Bx<T> { v: T }
+            fn get<T>(b: Arc<Bx<T>>) -> T { b.v }
+            fn array(b: Arc<Bx<[i64; 2]>>) -> [i64; 2] { get(b) }
+            fn closure(b: Arc<Bx<i64 -> i64>>) -> i64 { let f = get(b); f(1) }
+            fn good(b: Arc<Bx<Arc<[i64; 2]>>>) -> Arc<[i64; 2]> { get(b) }
+        "#;
+        let reports = mono_reports(src);
+        for instance in ["[i64; 2]", "i64 -> i64"] {
+            let needle = format!(
+                "the instantiation `get<{instance}>` grounds an `Arc` whose contents are not \
+                 `Sync`: member `v` of `Arc<Bx<T>>` has the type `T`, which does not lift in \
+                 generic code; here `T` is `{instance}`, and it is a plain `[shared]` rc box \
+                 whose refcount is not atomic\n\
+                 note: use `Arc<{instance}>` for `T`"
+            );
+            assert!(reports.iter().any(|m| m.contains(&needle)), "{reports:#?}");
+        }
+        assert_eq!(reports.len(), 2, "{reports:#?}");
+    }
+
+    #[test]
+    fn arc_ground_code_lifts_the_member_of_a_generic_record() {
+        // Ground code reads `Cons.0` of `Arc<List<Label>>` at `Arc<Label>`,
+        // and a generic function accepts the list if `T` is `Arc<Label>`.
+        let src = r#"
+            struct Label { id: i64 }
+            enum List<T> { Nil, Cons(T, List<T>) }
+            fn head<T>(l: Arc<List<T>>, d: T) -> T {
+                match l { List::Nil => d, List::Cons(h, _) => h }
+            }
+            fn ground(l: Arc<List<Label>>, d: Arc<Label>) -> Arc<Label> {
+                match l { List::Nil => d, List::Cons(h, _) => h }
+            }
+            fn explicit(l: Arc<List<Arc<Label>>>, d: Arc<Label>) -> Arc<Label> { head(l, d) }
+            fn pass<T>(l: Arc<T>) -> Arc<T> { l }
+            fn opaque(l: Arc<List<Label>>) -> Arc<List<Label>> { pass(l) }
+        "#;
+        let reports = mono_reports(src);
+        assert!(reports.is_empty(), "{reports:#?}");
     }
 
     #[test]
