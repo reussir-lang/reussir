@@ -41,6 +41,14 @@ bool isRCGMPIntegerType(mlir::Type type) {
 #endif
 }
 
+mlir::Type getAtomicRCGMPIntegerType(mlir::Type type) {
+#ifdef REUSSIR_ENABLE_RCGMP
+  if (llvm::isa_and_present<mlir::rcgmp::MpzType>(type))
+    return mlir::rcgmp::MpzType::get(type.getContext(), /*atomic=*/true);
+#endif
+  return type;
+}
+
 #ifdef REUSSIR_ENABLE_RCGMP
 namespace {
 // An array of integers is viewed as a memref of handles. To the memref the

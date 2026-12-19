@@ -46,6 +46,10 @@ bool isTriviallyCopyable(mlir::Type type);
 // released through rcgmp's own operations. Always false when Reussir is built
 // without rcgmp.
 bool isRCGMPIntegerType(mlir::Type type);
+// The form of an `!rcgmp.mpz` handle that counts its heap object atomically,
+// `!rcgmp.mpz<atomic>`. The two forms have the same representation. Returns
+// `type` when it is not an integer handle.
+mlir::Type getAtomicRCGMPIntegerType(mlir::Type type);
 // Registers the models that let Reussir store `!rcgmp.mpz` handles, such as
 // array elements viewed as memrefs. Call wherever the rcgmp dialect is
 // registered; a no-op without rcgmp.
@@ -59,8 +63,9 @@ mlir::LogicalResult verifyAtomicElementType(
 // `parentAtomic` is the projecting rc/ref's atomic kind. Atomicity is a
 // whole-subtree property: a member link's atomic kind is the join of what
 // the member type writes and what the parent inherits down (an atomic parent
-// floods atomic through derived shared links, nullable wrappers, and value
-// records; an explicit atomic rc member stands on its own in normal space).
+// floods atomic through derived shared links, nullable wrappers, integer
+// handles, and value records; an explicit atomic rc member stands on its own
+// in normal space).
 mlir::Type getProjectedType(mlir::Type type, bool fieldCap, Capability refCap,
                             AtomicKind parentAtomic = AtomicKind::normal);
 mlir::Type memberStorageType(mlir::MLIRContext *context, mlir::Type rawMember,

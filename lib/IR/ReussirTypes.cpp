@@ -1794,10 +1794,10 @@ MLIR_DATA_LAYOUT_EXPAND_PREFERRED_ALIGN(
 // `Sync` discipline guarantees nothing nonatomic is ever stored inside an
 // atomically counted box, so a member link's atomic kind is the *join* of
 // what the member type writes and what the parent context (`parentAtomic`,
-// the projecting rc/ref's atomic kind) inherits down. Derived shared links
-// and nullable-wrapped links flood atomic under an atomic parent; an
-// explicit atomic rc member (an `Arc` island inside a normal record) is
-// already written atomic and stands on its own.
+// the projecting rc/ref's atomic kind) inherits down. Derived shared links,
+// nullable-wrapped links and integer handles flood atomic under an atomic
+// parent; an explicit atomic rc member (an `Arc` island inside a normal
+// record) is already written atomic and stands on its own.
 mlir::Type getProjectedType(mlir::Type type, bool fieldCap, Capability refCap,
                             AtomicKind parentAtomic) {
   Capability targetCap =
@@ -1846,6 +1846,10 @@ mlir::Type getProjectedType(mlir::Type type, bool fieldCap, Capability refCap,
             RcType::get(type.getContext(), rcTy.getElementType(),
                         Capability::shared, AtomicKind::atomic));
     }
+    // An integer handle is a counted word like a shared link. The atomic
+    // parent gives it the atomic form.
+    // *agentic-note*: design-thread-safety-s3-5
+    return getAtomicRCGMPIntegerType(type);
   }
   return type;
 }
