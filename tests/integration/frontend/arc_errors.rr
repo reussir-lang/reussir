@@ -48,7 +48,7 @@ struct Outside { value: i64 }
 struct [value] Mid { o: Outside }
 struct Carrier { m: Mid }
 // CHECK-DAG: `Arc<Carrier>` is ill-formed: member `m.o` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
-// CHECK-DAG: note: `Outside` does not lift to its `Arc` form at this position; write the type `Arc<Outside>` there
+// CHECK-DAG: Note: `Outside` does not lift to its `Arc` form at this position; write the type `Arc<Outside>` there
 fn value_record_member(c: Arc<Carrier>) -> i64 { 0 }
 
 // The arc constructors demand an explicit `[shared]` record inner.
