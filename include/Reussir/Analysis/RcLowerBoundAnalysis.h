@@ -35,6 +35,8 @@
 ///   - a value loaded from the immutable storage of a box, while the count
 ///     of that box stays positive: the box then keeps its reference.
 ///
+/// *agentic-note*: design-rc-lower-bound
+///
 //===----------------------------------------------------------------------===//
 
 #pragma once
