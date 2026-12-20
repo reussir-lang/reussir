@@ -1,0 +1,13 @@
+// Generated `while` programs (Inputs/while_state_gen.py). Each program shares
+// its loop state in a different way. The results at -Onone and -Oaggressive
+// must agree. The sanitizer suite runs other programs from the same generator
+// under ASan (sanitizer/while-state-generated-asan.rr).
+
+// RUN: %python %S/Inputs/while_state_gen.py %t.rr %t.c 40 1
+// RUN: %rrc %t.rr -o %t.o --relocation-mode pic -Onone
+// RUN: %cc %t.o %t.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.exe > %t.none.out
+// RUN: %rrc %t.rr -o %t.opt.o --relocation-mode pic -Oaggressive
+// RUN: %cc %t.opt.o %t.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe > %t.opt.out
+// RUN: diff %t.none.out %t.opt.out
