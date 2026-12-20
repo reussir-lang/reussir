@@ -1,0 +1,16 @@
+// REQUIRES: asan, linux
+// ASan leg of frontend/arc_member_retain.rr: a member with one reference
+// too many is a leak, and a member with one reference too few is a use
+// after free.
+
+// RUN: %rrc %S/../frontend/arc_member_retain.rr -o %t.none.ll -t llvm-ir --relocation-mode pic -Onone --sanitizer address --nullary-variant-encoding arch-independent
+// RUN: %cc %asan_flags -c -x ir %t.none.ll -o %t.none.o
+// RUN: %cc %asan_flags -pthread %t.none.o %S/Inputs/arc-member-retain-harness.c %reussir_rt_asan -o %t.none.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: %asan_env %t.none.exe | %FileCheck %s
+
+// RUN: %rrc %S/../frontend/arc_member_retain.rr -o %t.aggr.ll -t llvm-ir --relocation-mode pic -Oaggressive --sanitizer address --nullary-variant-encoding arch-independent
+// RUN: %cc %asan_flags -c -x ir %t.aggr.ll -o %t.aggr.o
+// RUN: %cc %asan_flags -pthread %t.aggr.o %S/Inputs/arc-member-retain-harness.c %reussir_rt_asan -o %t.aggr.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: %asan_env %t.aggr.exe | %FileCheck %s
+
+// CHECK: total = 7200
