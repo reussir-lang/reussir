@@ -264,12 +264,14 @@ bool EquivalenceAnalysis::decideEquivalent(TypedValue<RcType> lhs,
          lhsField->second == rhsField->second;
 }
 
-bool isImmutableRecordStorage(Value ref) {
+// The `ref.spilled` or the `rc.borrow` of a record box whose immutable
+// storage `ref` addresses, if any.
+static Operation *findImmutableStorageRoot(Value ref) {
   while (ref) {
     // Regional fields are the only storage `reussir.ref.store` writes.
     if (auto refType = llvm::dyn_cast<RefType>(ref.getType());
         refType && refType.getCapability() == Capability::field)
-      return false;
+      return nullptr;
     Operation *def = ref.getDefiningOp();
     if (auto project = llvm::dyn_cast_if_present<ReussirRefProjectOp>(def)) {
       ref = project.getRef();
@@ -283,17 +285,29 @@ bool isImmutableRecordStorage(Value ref) {
       auto dispatch = llvm::dyn_cast_if_present<ReussirRecordDispatchOp>(
           arg.getOwner()->getParentOp());
       if (!dispatch)
-        return false;
+        return nullptr;
       ref = dispatch.getVariant();
       continue;
     }
     if (llvm::isa_and_present<ReussirRefSpilledOp>(def))
-      return true;
-    if (auto borrow = llvm::dyn_cast_if_present<ReussirRcBorrowOp>(def))
-      return llvm::isa<RecordType>(borrow.getRcPtr().getType().getElementType());
-    return false;
+      return def;
+    if (auto borrow = llvm::dyn_cast_if_present<ReussirRcBorrowOp>(def);
+        borrow &&
+        llvm::isa<RecordType>(borrow.getRcPtr().getType().getElementType()))
+      return def;
+    return nullptr;
   }
-  return false;
+  return nullptr;
+}
+
+bool isImmutableRecordStorage(Value ref) {
+  return findImmutableStorageRoot(ref);
+}
+
+Value getImmutableStorageBox(Value ref) {
+  auto borrow = llvm::dyn_cast_if_present<ReussirRcBorrowOp>(
+      findImmutableStorageRoot(ref));
+  return borrow ? Value(borrow.getRcPtr()) : Value();
 }
 
 // Values of any other type agree when both are loaded from equivalent

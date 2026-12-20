@@ -94,6 +94,10 @@ private:
 /// never written while it is reachable, so loads from it can be shared.
 bool isImmutableRecordStorage(mlir::Value ref);
 
+/// The record box whose immutable storage `ref` addresses, or null. A value
+/// loaded from that storage is a member of the box.
+mlir::Value getImmutableStorageBox(mlir::Value ref);
+
 /// Register the Reussir equivalence analysis on the given aggregate, adapted
 /// to the `mlir::AliasAnalysis` vocabulary: equivalent values report
 /// MustAlias, everything else falls through as MayAlias so other registered
