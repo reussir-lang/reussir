@@ -104,7 +104,7 @@ bool retainCanPassRelease(ReussirRcIncOp inc, ReussirRcFetchSubOp release,
     bounds.emplace(inc->getParentOfType<mlir::func::FuncOp>());
   if (bounds->boundAfter(release, inc.getRcPtr(), aliasAnalysis) < 2)
     return false;
-  bounds->retainMovedAfter(release, inc.getRcPtr(), aliasAnalysis);
+  bounds->retainMovedAfter(release, inc.getRcPtr());
   return true;
 }
 

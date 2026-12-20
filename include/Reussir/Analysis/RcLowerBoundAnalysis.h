@@ -43,8 +43,8 @@
 #ifndef REUSSIR_ANALYSIS_RCLOWERBOUNDANALYSIS_H
 #define REUSSIR_ANALYSIS_RCLOWERBOUNDANALYSIS_H
 
+#include <immer/map.hpp>
 #include <llvm/ADT/DenseMap.h>
-#include <llvm/ADT/SmallVector.h>
 #include <mlir/Analysis/AliasAnalysis.h>
 #include <mlir/Dialect/Func/IR/FuncOps.h>
 
@@ -54,6 +54,15 @@ namespace reussir {
 
 class RcLowerBoundAnalysis {
 public:
+  struct ValueHash {
+    size_t operator()(mlir::Value value) const {
+      return mlir::hash_value(value);
+    }
+  };
+  /// The number of held references for each counted value. The map is
+  /// persistent: the maps of two program points share their equal parts.
+  using References = immer::map<mlir::Value, unsigned, ValueHash>;
+
   explicit RcLowerBoundAnalysis(mlir::func::FuncOp function);
 
   /// A lower bound on the count of the object of `value` after `release`
@@ -63,11 +72,9 @@ public:
 
   /// Records that one retain of `value` moved from before `release` to
   /// after it. Later queries count one reference less.
-  void retainMovedAfter(ReussirRcFetchSubOp release, mlir::Value value,
-                        mlir::AliasAnalysis &aliasAnalysis);
+  void retainMovedAfter(ReussirRcFetchSubOp release, mlir::Value value);
 
 private:
-  using References = llvm::SmallVector<std::pair<mlir::Value, unsigned>, 4>;
   // The references that the function holds before each `rc.fetch_sub`.
   llvm::DenseMap<mlir::Operation *, References> heldBefore;
 };

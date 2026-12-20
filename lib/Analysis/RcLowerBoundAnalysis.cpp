@@ -12,6 +12,7 @@
 #include "Reussir/Analysis/EquivalenceAnalysis.h"
 #include "Reussir/IR/ReussirDialect.h"
 
+#include <immer/algorithm.hpp>
 #include <mlir/Analysis/DataFlow/ConstantPropagationAnalysis.h>
 #include <mlir/Analysis/DataFlow/DeadCodeAnalysis.h>
 #include <mlir/Analysis/DataFlow/DenseAnalysis.h>
@@ -25,15 +26,12 @@ using namespace mlir;
 namespace reussir {
 namespace {
 
-using References = SmallVector<std::pair<Value, unsigned>, 4>;
+using References = RcLowerBoundAnalysis::References;
 
-void addReference(References &references, Value value) {
-  auto *found = llvm::find_if(
-      references, [&](const auto &entry) { return entry.first == value; });
-  if (found != references.end())
-    ++found->second;
-  else
-    references.emplace_back(value, 1);
+References addReference(References references, Value value) {
+  return std::move(references).update(value, [](unsigned count) {
+    return count + 1;
+  });
 }
 
 // The references that the function holds at one program point. No value
@@ -48,23 +46,31 @@ public:
     return incoming ? join(*incoming) : ChangeResult::NoChange;
   }
 
+  // Takes the smaller number for each value. `immer::diff` goes only into
+  // the parts that the two maps do not share, and each change keeps the
+  // other parts of this map.
   ChangeResult join(const References &incoming) {
     if (!references) {
       references = incoming;
       return ChangeResult::Change;
     }
+    References joined = *references;
     ChangeResult result = ChangeResult::NoChange;
-    for (auto &[value, count] : *references) {
-      const auto *found = llvm::find_if(
-          incoming, [&](const auto &entry) { return entry.first == value; });
-      unsigned other = found == incoming.end() ? 0 : found->second;
-      if (other < count) {
-        count = other;
-        result = ChangeResult::Change;
-      }
-    }
-    llvm::erase_if(*references,
-                   [](const auto &entry) { return entry.second == 0; });
+    // A value that only `incoming` holds stays at zero here.
+    auto onlyIncoming = [](const auto &) {};
+    auto onlyHeld = [&](const auto &held) {
+      joined = std::move(joined).erase(held.first);
+      result = ChangeResult::Change;
+    };
+    auto inBoth = [&](const auto &held, const auto &other) {
+      if (other.second >= held.second)
+        return;
+      joined = std::move(joined).set(held.first, other.second);
+      result = ChangeResult::Change;
+    };
+    immer::diff(*references, incoming,
+                immer::make_differ(onlyIncoming, onlyHeld, inBoth));
+    references = std::move(joined);
     return result;
   }
 
@@ -73,7 +79,7 @@ public:
       os << "<not reached>";
       return;
     }
-    for (auto [value, count] : *references)
+    for (const auto &[value, count] : *references)
       os << value << " : " << count << "\n";
   }
 
@@ -101,9 +107,9 @@ public:
       held = *before.references;
     if (auto inc = llvm::dyn_cast<ReussirRcIncOp>(op);
         inc && !inc.getUnsafe() && inc.isSingleAcquire())
-      addReference(held, inc.getRcPtr());
+      held = addReference(std::move(held), inc.getRcPtr());
     if (auto create = llvm::dyn_cast<ReussirRcCreateOp>(op))
-      addReference(held, create->getResult(0));
+      held = addReference(std::move(held), create->getResult(0));
     propagateIfChanged(after, after->join(held));
     return success();
   }
@@ -119,7 +125,7 @@ public:
     References held;
     for (Value result : call->getResults())
       if (llvm::isa<RcType>(result.getType()))
-        addReference(held, result);
+        held = addReference(std::move(held), result);
     propagateIfChanged(after, after->join(held));
   }
 
@@ -136,7 +142,7 @@ protected:
       for (BlockArgument argument : block->getArguments())
         if (llvm::isa<RcType>(argument.getType()) &&
             !isBorrowedArgument(argument))
-          addReference(held, argument);
+          held = addReference(std::move(held), argument);
     propagateIfChanged(lattice, lattice->join(held));
   }
 };
@@ -196,7 +202,7 @@ unsigned RcLowerBoundAnalysis::boundAfter(ReussirRcFetchSubOp release,
                                           AliasAnalysis &aliasAnalysis) const {
   unsigned bound = 0;
   if (auto found = heldBefore.find(release); found != heldBefore.end())
-    for (auto [held, count] : found->second)
+    for (const auto &[held, count] : found->second)
       if (mustAlias(aliasAnalysis, held, value))
         bound += count;
   // The release gives up one reference to its box. A counted reference to
@@ -214,17 +220,20 @@ unsigned RcLowerBoundAnalysis::boundAfter(ReussirRcFetchSubOp release,
   return bound;
 }
 
+// The dataflow counted the retain under `value` itself, or not at all.
 void RcLowerBoundAnalysis::retainMovedAfter(ReussirRcFetchSubOp release,
-                                            Value value,
-                                            AliasAnalysis &aliasAnalysis) {
+                                            Value value) {
   auto found = heldBefore.find(release);
   if (found == heldBefore.end())
     return;
-  auto *reference = llvm::find_if(found->second, [&](const auto &entry) {
-    return entry.second > 0 && mustAlias(aliasAnalysis, entry.first, value);
-  });
-  if (reference != found->second.end())
-    --reference->second;
+  References &held = found->second;
+  const unsigned *count = held.find(value);
+  if (!count)
+    return;
+  if (*count == 1)
+    held = std::move(held).erase(value);
+  else
+    held = std::move(held).set(value, *count - 1);
 }
 
 } // namespace reussir
