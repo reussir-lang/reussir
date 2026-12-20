@@ -30,11 +30,12 @@ module {
     reussir.rc.dec(%x : !R) {unsafe}
     return
   }
-  // CHECK-LABEL: @barrier(
-  // CHECK: reussir.rc.inc
-  // CHECK: reussir.rc.inc{{.*}}{unsafe}
-  // CHECK: reussir.rc.dec
-  func.func @barrier(%x: !R) {
+  // A manual retain releases nothing: the retain and the release on its two
+  // sides cancel, and the manual retain stays.
+  // CHECK-LABEL: @pair_across_manual_retain(
+  // CHECK-NEXT: reussir.rc.inc{{.*}}{unsafe}
+  // CHECK-NEXT: return
+  func.func @pair_across_manual_retain(%x: !R) {
     reussir.rc.inc(%x : !R)
     reussir.rc.inc(%x : !R) {unsafe}
     reussir.rc.dec(%x : !R)
