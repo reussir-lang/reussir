@@ -68,7 +68,7 @@ impl Automaton {
                 },
                 // 0 to 7: vectors.
                 _ => {
-                    let matched = stretches(self.matched(encoding::form(word), place * 64));
+                    let matched = stretches(self.matched(encoding::form(word), place * 4));
                     if encoding::stays_inside(word) {
                         Run::Inside(matched)
                     } else {
@@ -79,13 +79,13 @@ impl Automaton {
         } else { Run::Nothing }
     }
 
-    // The bytes that the vectors at `place` match in this form. A form
-    // with fewer than four vectors is given the first again in their place.
+    // The bytes that the vectors of the four bytes at `place` match in this
+    // form. A form with fewer than four has the first again in their place.
     fn matched(self: Self, form: u64, place: u64) -> Bits {
-        let first = array::get(self.vectors, place as i64) as u64;
-        let second = array::get(self.vectors, (place + 16) as i64) as u64;
-        let third = array::get(self.vectors, (place + 32) as i64) as u64;
-        let fourth = array::get(self.vectors, (place + 48) as i64) as u64;
+        let first = array::get(self.fours, place as i64) as u64;
+        let second = array::get(self.fours, (place + 1) as i64) as u64;
+        let third = array::get(self.fours, (place + 2) as i64) as u64;
+        let fourth = array::get(self.fours, (place + 3) as i64) as u64;
         if form <= 3 { Bits::single(first).insert(second).insert(third).insert(fourth) } else {
             let stretch = Bits::range(first, first + second);
             match form {
