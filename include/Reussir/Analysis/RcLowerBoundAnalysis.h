@@ -25,7 +25,8 @@
 ///     the result of `rc.create` start with one reference.
 ///   - An operation that only reads, computes, retains or builds a new
 ///     object keeps all numbers. Each other operation clears them, because it
-///     can release a reference or pass one to other code.
+///     can release a reference or pass one to other code. A manual retain
+///     keeps the numbers and is not counted.
 ///   - A merge point takes the smaller number.
 /// A move of a reference into a new object keeps the number: the function
 /// then holds the reference through that object.

@@ -1,0 +1,27 @@
+// A manual retain releases no reference. The retain of the member `a`
+// stands before the manual retain of `t`, and the release of `r` stands
+// after it. The retain still goes to the path where `r` stays alive: the
+// path that frees `r` changes no count of a member.
+
+// RUN: %rrc %s -t llvm-ir -o %t.ll
+// RUN: %FileCheck %s --input-file=%t.ll
+
+// CHECK-LABEL: define {{.*}}hold_between(
+// CHECK: br i1
+// CHECK: call void @__reussir_deallocate(ptr nonnull %0,
+// CHECK-NEXT: br label
+// CHECK-NOT: __reussir_deallocate
+// CHECK: ret
+
+import core::object as object;
+
+pub struct [shared] Leaf { value: i64 }
+pub struct [shared] Root { a: Leaf, b: Leaf }
+pub struct [value] Three { first: Leaf, second: Leaf, third: Leaf }
+
+pub fn hold_between(r: Root, t: Leaf) -> Three {
+    let m = r.a;
+    object::unsafe_inc(t);
+    let n = r.b;
+    Three { first: m, second: n, third: t }
+}

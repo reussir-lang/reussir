@@ -150,7 +150,7 @@ void cancelRetainsAfterAtomicRelease(
   mlir::DominanceInfo dominanceInfo(func);
   for (mlir::scf::IfOp branch : branches) {
     mlir::Operation *next = branch->getNextNode();
-    while (next && leavesCountsAlone(next) &&
+    while (next && (leavesCountsAlone(next) || isUnsafeRcRetain(next)) &&
            !llvm::isa<ReussirRcFetchOp, ReussirRcIsUniqueOp>(next)) {
       auto inc = llvm::dyn_cast<ReussirRcIncOp>(next);
       next = next->getNextNode();
@@ -231,7 +231,7 @@ bool armReleasesOnAllPaths(mlir::Region &region, mlir::TypedValue<RcType> rcPtr,
   if (!region.hasOneBlock())
     return false;
   for (mlir::Operation &op : region.front()) {
-    if (isUnsafeRcOperation(&op))
+    if (isUnsafeRcRelease(&op))
       return false;
     if (auto dec = llvm::dyn_cast<ReussirRcDecOp>(op)) {
       if (aliasAnalysis.alias(dec.getRcPtr(), rcPtr) ==
@@ -333,7 +333,7 @@ void cancelCountedWordRetains(mlir::func::FuncOp func,
     mlir::Value word = getRCGMPRetainedValue(retain);
     for (mlir::Operation *next = retain->getNextNode(); next;
          next = next->getNextNode()) {
-      if (isUnsafeRcOperation(next))
+      if (isUnsafeRcRelease(next))
         break;
       if (auto ifOp = llvm::dyn_cast<mlir::scf::IfOp>(next)) {
         if (!ifOp->hasAttr(kExpandedDecrementAttr))
@@ -354,7 +354,8 @@ void cancelCountedWordRetains(mlir::func::FuncOp func,
         }
         break;
       }
-      if (!leavesCountsAlone(next) && !llvm::isa<ReussirRefSpilledOp>(next))
+      if (!leavesCountsAlone(next) && !isUnsafeRcRetain(next) &&
+          !llvm::isa<ReussirRefSpilledOp>(next))
         break;
     }
   }
@@ -375,7 +376,9 @@ llvm::LogicalResult runIncDecCancellation(mlir::func::FuncOp func) {
     // iterate all succeeding operations in the same block
     mlir::Operation *next = op->getNextNode();
     while (next) {
-      if (isUnsafeRcOperation(next))
+      // A manual retain releases nothing: the scan goes past it. A manual
+      // release stops the scan as each release does.
+      if (isUnsafeRcRelease(next))
         break;
       if (auto release = llvm::dyn_cast<ReussirRcFetchSubOp>(next);
           release && !retainCanPassRelease(op, release, bounds, aliasAnalysis))

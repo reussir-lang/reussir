@@ -87,9 +87,11 @@ public:
 };
 
 // Whether `op` can neither release a reference nor pass one to other code.
-// `rc.create` and `token.alloc` only fill a new object.
+// `rc.create` and `token.alloc` only fill a new object. A manual retain
+// keeps the numbers, but its own reference is not counted: the program can
+// give that reference to other code through a raw pointer.
 bool keepsHeldReferences(Operation *op) {
-  return leavesCountsAlone(op) ||
+  return leavesCountsAlone(op) || isUnsafeRcRetain(op) ||
          llvm::isa<ReussirRcCreateOp, ReussirTokenAllocOp>(op);
 }
 
