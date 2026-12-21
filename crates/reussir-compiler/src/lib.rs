@@ -198,7 +198,6 @@ fn implied_target_features(triple: &str) -> &'static str {
 pub struct TargetMachine {
     machine: LLVMTargetMachineRef,
     triple: CString,
-    features: CString,
     data_layout: CString,
 }
 
@@ -275,30 +274,14 @@ impl TargetMachine {
             Ok(TargetMachine {
                 machine,
                 triple,
-                features,
                 data_layout,
             })
         }
     }
 
-    /// Whether the target feature `name` is enabled, as the last mention of
-    /// `+name` or `-name` in the feature string decides.
-    pub fn has_feature(&self, name: &str) -> bool {
-        let features = self.features.to_str().unwrap_or_default();
-        features
-            .split(',')
-            .rev()
-            .find_map(|f| match f.split_at_checked(1) {
-                Some(("+", n)) if n == name => Some(true),
-                Some(("-", n)) if n == name => Some(false),
-                _ => None,
-            })
-            .unwrap_or(false)
-    }
-
     /// Whether the subtarget has the feature `name`: by the feature string
-    /// or by what the CPU implies, which `has_feature` does not see.
-    fn subtarget_has(&self, name: &str) -> bool {
+    /// or by what the CPU implies.
+    fn has_feature(&self, name: &str) -> bool {
         let Ok(name) = CString::new(name) else {
             return false;
         };
@@ -314,17 +297,14 @@ impl TargetMachine {
     pub fn swizzle_lanes(&self) -> u32 {
         let triple = self.triple();
         if triple.starts_with("x86_64") || triple.starts_with("i686") {
-            return match (
-                self.subtarget_has("avx512vbmi"),
-                self.subtarget_has("ssse3"),
-            ) {
+            return match (self.has_feature("avx512vbmi"), self.has_feature("ssse3")) {
                 (true, _) => 64,
                 (false, true) => 16,
                 (false, false) => 0,
             };
         }
-        let neon = triple.starts_with("aarch64") && self.subtarget_has("neon");
-        let wasm = triple.starts_with("wasm") && self.subtarget_has("simd128");
+        let neon = triple.starts_with("aarch64") && self.has_feature("neon");
+        let wasm = triple.starts_with("wasm") && self.has_feature("simd128");
         if neon || wasm { 16 } else { 0 }
     }
 

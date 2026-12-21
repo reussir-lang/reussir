@@ -10,6 +10,12 @@
 // RUN: %FileCheck %s --check-prefix=SVE < %t.ll
 // RUN: %rrc %s --target-triple riscv64-unknown-linux-gnu --target-features=+v --emit llvm-ir -o %t.rv.ll
 // RUN: %FileCheck %s --check-prefix=SVE < %t.rv.ll
+// RUN: %rrc %s --target-triple aarch64-unknown-linux-gnu --target-cpu neoverse-v1 --emit llvm-ir -o %t.neoverse.ll
+// RUN: %FileCheck %s --check-prefix=SVE < %t.neoverse.ll
+// RUN: %rrc %s --target-triple riscv64-unknown-linux-gnu --target-cpu sifive-x280 --emit llvm-ir -o %t.x280.ll
+// RUN: %FileCheck %s --check-prefix=SVE < %t.x280.ll
+// RUN: %rrc %s --target-triple aarch64-unknown-linux-gnu --target-cpu neoverse-v1 --target-features=-sve --fallback-vscale 1 --emit llvm-ir -o %t.nosve.ll
+// RUN: %FileCheck %s --check-prefix=ONE < %t.nosve.ll
 // RUN: %rrc %s --target-triple x86_64-unknown-linux-gnu --emit llvm-ir -o %t.x86.ll
 // RUN: %FileCheck %s --check-prefix=FIXED < %t.x86.ll
 // RUN: %rrc %s --target-triple aarch64-unknown-linux-gnu --fallback-vscale 1 --emit llvm-ir -o %t.neon.ll
@@ -18,6 +24,9 @@
 // RUN: %FileCheck %s --check-prefix=SVE < %t.sve1.ll
 // RUN: %not %rrc %s --fallback-vscale 0 --emit llvm-ir -o %t.zero.ll 2>&1 | %FileCheck %s --check-prefix=ZERO
 // RUN: %not %rrc %S/Inputs/simd_scalable_errors.rr --emit mir -o - 2>&1 | %FileCheck %S/Inputs/simd_scalable_errors.rr --check-prefix=ERR
+
+// A CPU that has SVE or the RISC-V vector extension gives the target scalable
+// vectors, with or without the name of the feature in `--target-features`.
 
 // A target without scalable vectors takes a fixed scale, so the same source
 // compiles there with fixed vectors: 4 times the scalable extent unless
