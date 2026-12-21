@@ -1,0 +1,91 @@
+// A function reads a member of an `Arc` box and then releases the box. When
+// the function needs two references to the member, only one retain stands
+// before the release of the box. The second retain is on the path where the
+// box stays alive. On the path where the function frees the box, it takes
+// the reference of the box and does not release the member.
+// The sanitizer legs (arc-member-retain-asan.rr, arc-member-retain-tsan.rr)
+// run these functions on threads that share one box.
+
+// RUN: %rrc %s -t llvm-ir -o %t.ll
+// RUN: %FileCheck %s --input-file=%t.ll
+
+// CHECK-LABEL: define {{.*}}bound_once(
+// CHECK: %[[M:.+]] = load ptr, ptr
+// CHECK-NEXT: atomicrmw add ptr %[[M]], i32 1
+// CHECK-NEXT: atomicrmw sub ptr %0, i32 1
+// CHECK-NOT: atomicrmw sub ptr %[[M]]
+// CHECK: atomicrmw add ptr %[[M]], i32 1
+// CHECK-NOT: atomicrmw {{add|sub}} ptr %[[M]]
+// CHECK: ret
+
+// CHECK-LABEL: define {{.*}}read_twice(
+// CHECK: %[[M:.+]] = load ptr, ptr
+// CHECK-NEXT: atomicrmw add ptr %[[M]], i32 1
+// CHECK-NEXT: atomicrmw sub ptr %0, i32 1
+// CHECK-NOT: atomicrmw sub ptr %[[M]]
+// CHECK: atomicrmw add ptr %[[M]], i32 1
+// CHECK-NOT: atomicrmw {{add|sub}} ptr %[[M]]
+// CHECK: ret
+
+// The first reference is in the new box.
+// CHECK-LABEL: define {{.*}}new_box(
+// CHECK: %[[M:.+]] = load ptr, ptr
+// CHECK: atomicrmw add ptr %[[M]], i32 1
+// CHECK-NEXT: atomicrmw sub ptr %0, i32 1
+// CHECK-NOT: atomicrmw sub ptr %[[M]]
+// CHECK: atomicrmw add ptr %[[M]], i32 1
+// CHECK-NOT: atomicrmw {{add|sub}} ptr %[[M]]
+// CHECK: ret
+
+// One reference: the retain stays before the release, and the path that
+// frees the box releases the member.
+// CHECK-LABEL: define {{.*}}used_once(
+// CHECK: %[[M:.+]] = load ptr, ptr
+// CHECK-NEXT: atomicrmw add ptr %[[M]], i32 1
+// CHECK-NEXT: atomicrmw sub ptr %0, i32 1
+// CHECK-NOT: atomicrmw add ptr %[[M]]
+// CHECK: atomicrmw sub ptr %[[M]], i32 1
+// CHECK-NOT: atomicrmw add ptr %[[M]]
+// CHECK: ret
+
+pub struct Label { id: i64 }
+pub struct Wrap { x: Arc<Label> }
+pub struct Root { a: Arc<Label>, b: Arc<Label> }
+pub struct [value] Two { first: Arc<Label>, second: Arc<Label> }
+pub struct [value] Boxed { wrap: Arc<Wrap>, label: Arc<Label> }
+pub struct [value] Pair { keep: Arc<Root>, extra: Arc<Root> }
+
+pub fn make() -> Arc<Root> {
+    Arc<Root> { a: Arc<Label> { id: 1 }, b: Arc<Label> { id: 2 } }
+}
+extern "C" trampoline "make_ffi" = make;
+
+// Splits one reference into two, so that each thread owns one.
+pub fn dup(r: Arc<Root>) -> Pair { Pair { keep: r, extra: r } }
+extern "C" trampoline "dup_ffi" = dup;
+
+// The four functions below move `r` in. Each one returns each reference to
+// the member that it made.
+pub fn used_once(r: Arc<Root>) -> Arc<Label> { r.a }
+extern "C" trampoline "used_once_ffi" = used_once;
+
+pub fn bound_once(r: Arc<Root>) -> Two {
+    let t = r.a;
+    Two { first: t, second: t }
+}
+extern "C" trampoline "bound_once_ffi" = bound_once;
+
+pub fn read_twice(r: Arc<Root>) -> Two { Two { first: r.a, second: r.a } }
+extern "C" trampoline "read_twice_ffi" = read_twice;
+
+pub fn new_box(r: Arc<Root>) -> Boxed {
+    let w = Arc<Wrap> { x: r.a };
+    Boxed { wrap: w, label: r.a }
+}
+extern "C" trampoline "new_box_ffi" = new_box;
+
+pub fn label_id(l: Arc<Label>) -> i64 { l.id }
+extern "C" trampoline "label_id_ffi" = label_id;
+
+pub fn wrap_id(w: Arc<Wrap>) -> i64 { w.x.id }
+extern "C" trampoline "wrap_id_ffi" = wrap_id;
