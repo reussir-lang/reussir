@@ -80,13 +80,42 @@ func.func @fixed(%a: vector<8xi32>) -> vector<8xi32> {
   return %a : vector<8xi32>
 }
 
-// The mask operations that also take fixed vectors keep their form.
+// The active lane mask also takes fixed vectors and keeps its form.
 // CHECK-LABEL: func.func @masks(
 // CHECK: %[[M:.*]] = llvm.intr.get.active.lane.mask %{{.*}}, %{{.*}} : i64, i64 to vector<16xi1>
-// CHECK: reussir.vector.cttz_elts %[[M]] : vector<16xi1> -> i64
+// CHECK: llvm.bitcast %[[M]] : vector<16xi1> to i16
 func.func @masks(%n: i64) -> i64 {
   %zero = arith.constant 0 : i64
   %m = llvm.intr.get.active.lane.mask %zero, %n : i64, i64 to vector<[16]xi1>
   %first = reussir.vector.cttz_elts %m : vector<[16]xi1> -> i64
   return %first : i64
+}
+
+// The first set lane of a mask is the number of trailing zeros of the mask as
+// an integer, whose width is the number of lanes.
+// CHECK-LABEL: func.func @first(
+// CHECK-SAME: %[[M:.*]]: vector<16xi1>)
+// CHECK: %[[BITS:.*]] = llvm.bitcast %[[M]] : vector<16xi1> to i16
+// CHECK: %[[COUNT:.*]] = math.cttz %[[BITS]] : i16
+// CHECK: arith.extui %[[COUNT]] : i16 to i64
+// DEFAULT-LABEL: func.func @first(
+// DEFAULT: %[[COUNT:.*]] = math.cttz %{{.*}} : i64
+// DEFAULT-NEXT: return %[[COUNT]] : i64
+func.func @first(%m: vector<[16]xi1>) -> i64 {
+  %n = reussir.vector.cttz_elts %m : vector<[16]xi1> -> i64
+  return %n : i64
+}
+
+// CHECK-LABEL: func.func @first_narrow(
+// CHECK: arith.trunci %{{.*}} : i64 to i8
+func.func @first_narrow(%m: vector<[64]xi1>) -> i8 {
+  %n = reussir.vector.cttz_elts %m : vector<[64]xi1> -> i8
+  return %n : i8
+}
+
+// CHECK-LABEL: func.func @first_of_fixed(
+// CHECK: llvm.bitcast %{{.*}} : vector<8xi1> to i8
+func.func @first_of_fixed(%m: vector<8xi1>) -> i64 {
+  %n = reussir.vector.cttz_elts %m : vector<8xi1> -> i64
+  return %n : i64
 }
