@@ -46,6 +46,11 @@ void reussirInitializeCodeGenPasses(void);
 bool reussirTargetMachineHasFeature(LLVMTargetMachineRef machine,
                                     const char *feature);
 
+// The width in bits of the register that the target of `machine` prefers for
+// a fixed vector, as its TargetTransformInfo reports it; zero when the target
+// has no vector register.
+unsigned reussirTargetMachineVectorRegisterBits(LLVMTargetMachineRef machine);
+
 // Runs the Reussir LLVM optimization pipeline on `module` in place: the
 // RuntimeFunctionAttributor pass, the module pipeline at the requested
 // level, then the AllocationSimplification pass. A no-op for the `None` and

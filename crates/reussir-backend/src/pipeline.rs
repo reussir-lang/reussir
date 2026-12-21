@@ -185,7 +185,8 @@ fn resolve_drop_order(
 }
 
 /// The scale a scalable vector takes on a target without scalable vectors
-/// when none is asked for. With it `Simd<[u8; [16]]>` is 64 bytes: one
+/// in [`LoweringOptions::default`], which knows no target machine; `rrc` takes
+/// the scale from its target instead. With it `Simd<[u8; [16]]>` is 64 bytes: one
 /// AVX-512 register, two AVX2 ones, four of SSE2 or NEON. The default of the
 /// `scale` option of `reussir-fix-vector-scale` is the same number.
 pub const DEFAULT_FALLBACK_VSCALE: NonZeroU32 = NonZeroU32::new(4).unwrap();

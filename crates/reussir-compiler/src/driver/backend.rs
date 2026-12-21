@@ -198,10 +198,8 @@ pub(crate) fn backend_module<'c>(
         closure_wpd,
         arm_sve: machine.has_arm_sve(),
         swizzle_lanes: machine.swizzle_lanes(),
-        fallback_vscale: (!machine.has_scalable_vectors()).then_some(
-            cli.fallback_vscale
-                .unwrap_or(reussir_backend::pipeline::DEFAULT_FALLBACK_VSCALE),
-        ),
+        fallback_vscale: (!machine.has_scalable_vectors())
+            .then(|| cli.fallback_vscale.resolve(&machine)),
         transform_scripts: parse_transform_scripts(&cli.transform_script)?,
         ..LoweringOptions::default()
     };
