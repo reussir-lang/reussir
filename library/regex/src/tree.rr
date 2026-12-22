@@ -285,6 +285,17 @@ fn encodings(set: CharSet) -> ByteRegex {
     regex
 }
 
+// Whether `regex` is a repetition, in groups or not.
+fn repeats(regex: Regex) -> bool {
+    match regex {
+        Star(_) => true,
+        Plus(_) => true,
+        Group(inner) => repeats(inner),
+        // Any other regex.
+        _ => false
+    }
+}
+
 // The regex over bytes, and whether every set in it was a set of characters.
 fn lower(regex: Regex) -> (ByteRegex, bool) {
     match regex {
@@ -311,6 +322,9 @@ fn lower(regex: Regex) -> (ByteRegex, bool) {
             let (a, text) = lower(inner);
             (ByteRegex::Star(a), text)
         },
+        // (r*)+ = r* and (r+)+ = r+. Without this, each repetition around
+        // another one doubles the regex.
+        Plus(inner) if repeats(inner) => lower(inner),
         Plus(inner) => {
             // Lowered once: both places hold the same regex over bytes.
             let (a, text) = lower(inner);

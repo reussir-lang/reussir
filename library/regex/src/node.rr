@@ -111,13 +111,26 @@ impl Hash for Key {
 pub struct Entry {
     shape: Shape,
     // Whether it matches the empty string.
-    empty: bool
+    empty: bool,
+    // The number of nodes that a derivative of it reads, at most
+    // `few() + 1`. A node that is read twice counts twice.
+    reads: u64
+}
+
+// `Nodes` keeps a derivative that reads more nodes than this. A smaller one
+// is made again each time, which is faster than the lookup.
+fn few() -> u64 {
+    16
 }
 
 /// A table of nodes.
 pub struct Nodes {
     entries: Vec<Entry>,
-    numbers: HashMap<Key, u32>
+    numbers: HashMap<Key, u32>,
+    // The derivatives that read many nodes, by node and class. The parts of a
+    // regex are shared, and the number of ways to a part can double with each
+    // repetition around it.
+    derivatives: HashMap<u64, Node>
 }
 
 // `node` put into `sorted`, which is in the order of the numbers and has no
@@ -164,10 +177,10 @@ impl Nodes {
     /// A table with the two nodes that every table has.
     pub fn new() -> Self {
         let entries = Vec::new()
-            .push(Entry { shape: Shape::Empty, empty: false })
-            .push(Entry { shape: Shape::Epsilon, empty: true });
+            .push(Entry { shape: Shape::Empty, empty: false, reads: 1 })
+            .push(Entry { shape: Shape::Epsilon, empty: true, reads: 1 });
         let numbers = HashMap::new().insert(key(Shape::Empty), 0).insert(key(Shape::Epsilon), 1);
-        Nodes { entries, numbers }
+        Nodes { entries, numbers, derivatives: HashMap::new() }
     }
 
     /// The number of nodes.
@@ -180,7 +193,7 @@ impl Nodes {
     fn entry(self: Self, node: Node) -> Entry {
         match self.entries.get(node.number as u64) {
             Some(entry) => entry,
-            None => Entry { shape: Shape::Empty, empty: false }
+            None => Entry { shape: Shape::Empty, empty: false, reads: 1 }
         }
     }
 
@@ -189,20 +202,47 @@ impl Nodes {
         self.entry(node).empty
     }
 
+    // The number of nodes that a derivative of `shape` reads.
+    fn reads(self: Self, shape: Shape) -> u64 {
+        let below = match shape {
+            Concat(first, second) => {
+                let head = self.entry(first);
+                if head.empty { head.reads + self.entry(second).reads } else { head.reads }
+            },
+            Star(inner) => self.entry(inner).reads,
+            Not(inner) => self.entry(inner).reads,
+            Union(children) => self.reads_all(children),
+            Intersect(children) => self.reads_all(children),
+            // Nothing, the empty string or a set.
+            _ => 0
+        };
+        if below > few() { few() + 1 } else { below + 1 }
+    }
+
+    fn reads_all(self: Self, children: List<Node>) -> u64 {
+        match children {
+            Nil => 0,
+            Cons(child, rest) => self.entry(child).reads + self.reads_all(rest)
+        }
+    }
+
     // The node of `shape`, made if it does not exist.
     fn intern(self: Self, shape: Shape, empty: bool) -> (Self, Node) {
         let found = key(shape);
         match self.numbers.get(found) {
             Some(number) => (self, Node { number }),
             None => {
+                let reads = self.reads(shape);
                 // The fields leave `self` first: a field that `self` still
                 // holds is copied by its update.
                 let entries = self.entries;
                 let numbers = self.numbers;
+                let derivatives = self.derivatives;
                 let number = entries.len() as u32;
                 let table = Nodes {
-                    entries: entries.push(Entry { shape, empty }),
-                    numbers: numbers.insert(found, number)
+                    entries: entries.push(Entry { shape, empty, reads }),
+                    numbers: numbers.insert(found, number),
+                    derivatives
                 };
                 (table, Node { number })
             }
@@ -467,13 +507,40 @@ impl Nodes {
             0 => (self, Node::nothing()),
             1 => (self, Node::nothing()),
             // Any other node: its shape decides.
-            _ => self.derive_impl(node, class)
+            _ => {
+                let entry = self.entry(node);
+                if entry.reads > few() {
+                    self.derive_known(node, entry.shape, class)
+                } else {
+                    self.derive_impl(node, entry.shape, class)
+                }
+            }
         }
     }
 
+    // `derive` for a node that reads many: the derivative is made once.
+    fn derive_known(self: Self, node: Node, shape: Shape, class: u64) -> (Self, Node) {
+        // There are at most 256 classes.
+        let place = ((node.number as u64) << 8) | class;
+        match self.derivatives.get(place) {
+            Some(known) => (self, known),
+            None => {
+                let (table, derived) = self.derive_impl(node, shape, class);
+                (table.remember(place, derived), derived)
+            }
+        }
+    }
+
+    fn remember(self: Self, place: u64, derived: Node) -> Self {
+        let entries = self.entries;
+        let numbers = self.numbers;
+        let derivatives = self.derivatives;
+        Nodes { entries, numbers, derivatives: derivatives.insert(place, derived) }
+    }
+
     // `derive` by the shape of `node`.
-    fn derive_impl(self: Self, node: Node, class: u64) -> (Self, Node) {
-        match self.entry(node).shape {
+    fn derive_impl(self: Self, node: Node, shape: Shape, class: u64) -> (Self, Node) {
+        match shape {
             Empty => (self, Node::nothing()),
             Epsilon => (self, Node::nothing()),
             Set(classes) if classes.contains(class) => (self, Node::epsilon()),
