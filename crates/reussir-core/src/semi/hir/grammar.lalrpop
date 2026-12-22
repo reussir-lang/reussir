@@ -185,13 +185,14 @@ FfiPreludeDecl: raw::FfiPrelude =
     };
 
 Func: raw::Func =
-    <kernel:KernelAttr?> <lang:LangAttr?> <a:("#" "[" "transform_anchor" "]")?> <requires:RequiresAttr?>
+    <kernel:KernelAttr?> <lang:LangAttr?> <a:("#" "[" "transform_anchor" "]")?> <inline:InlineAttr?> <requires:RequiresAttr?>
     <p:"pub"?> <r:"regional"?>
     "fn" "#" <path:QPath> <generics:Generics?>
     "(" <params:Comma<Param>> ")" "->" <ret:Ty> <loc:ItemLoc?> <body:Body>
     => raw::Func {
         lang,
         transform_anchor: a.is_some(),
+        inline: inline.is_some(),
         requires: requires.unwrap_or_default(),
         kernel: kernel.is_some(),
         is_pub: p.is_some(),
@@ -421,6 +422,7 @@ Name: &'input str = {
     "type" => "type",
     "transform" => "transform",
     "transform_anchor" => "transform_anchor",
+    "inline" => "inline",
     "import" => "import",
     "ffi" => "ffi",
     "texture" => "texture",
@@ -827,6 +829,7 @@ extern {
         "impl" => Token::Impl,
         "const" => Token::Const,
         "transform_anchor" => Token::TransformAnchor,
+        "inline" => Token::Inline,
         "interface" => Token::Interface,
         "package" => Token::Package,
         "producer" => Token::Producer,
@@ -924,6 +927,8 @@ extern {
         "!" => Token::Bang,
     }
 }
+
+InlineAttr: () = "#" "[" "inline" "]" => ();
 
 KernelAttr: () = <l:@L> "#" "[" <name:"ident"> "]" <r:@R> =>? {
     if name == "kernel" { Ok(()) } else {

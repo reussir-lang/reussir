@@ -35,7 +35,7 @@ use reussir_backend::melior::ir::{
 };
 use reussir_backend::rcgmp;
 
-use reussir_core::full::mir::{self, DecisionTree, Expr, ExprKind, SwitchCases};
+use reussir_core::full::mir::{self, DecisionTree, Expr, ExprKind, Inline, SwitchCases};
 use reussir_core::full::ownership::{
     OwnershipTable, RcOp, RecordTable, analyze_function, subtrees,
 };
@@ -529,10 +529,11 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         // LLVM's sanitizer passes only instrument plain memory accesses in
         // functions carrying them. A declaration needs none — its home unit
         // annotates the body.
-        if emit_body && !self.sanitize_attrs.is_empty() {
-            let strings: Vec<Attribute> = self
-                .sanitize_attrs
-                .iter()
+        let inline_hint = func.inline.map(|_| "inlinehint");
+        if emit_body && (inline_hint.is_some() || !self.sanitize_attrs.is_empty()) {
+            let strings: Vec<Attribute> = inline_hint
+                .into_iter()
+                .chain(self.sanitize_attrs.iter().map(|a| a.as_ref()))
                 .map(|a| StringAttribute::new(self.context, a).into())
                 .collect();
             attributes.push((
@@ -769,7 +770,14 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     // (see `mir::Function::mono_exported`).
                     Some("internal")
                 } else {
-                    None
+                    // The owner of an `#[inline]` function always defines the
+                    // symbol. An imported copy serves only this program: LLVM
+                    // can drop it, unless a sibling unit can refer to it.
+                    match func.inline.filter(|_| dedup_instances) {
+                        Some(Inline::Imported) if !self.unit.is_split() => Some("linkonce_odr"),
+                        Some(_) => Some("weak_odr"),
+                        None => None,
+                    }
                 }
             }
         }

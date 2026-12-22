@@ -294,6 +294,11 @@ impl Render<'_> {
         if func.transform_anchor {
             head.push_str("#[transform_anchor] ");
         }
+        match func.inline {
+            Some(mir::Inline::Local) => head.push_str("#[inline] "),
+            Some(mir::Inline::Imported) => head.push_str("#[inline(import)] "),
+            None => {}
+        }
         if func.visibility == Visibility::Public {
             head.push_str("pub ");
         }

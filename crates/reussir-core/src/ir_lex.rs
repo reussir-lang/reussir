@@ -68,6 +68,8 @@ pub enum Token<'a> {
     Type,
     #[token("transform_anchor")]
     TransformAnchor,
+    #[token("inline")]
+    Inline,
     #[token("interface")]
     Interface,
     #[token("package")]

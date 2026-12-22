@@ -416,6 +416,7 @@ impl<'a, 'tcx> MirBuilder<'a, 'tcx> {
         Function {
             symbol,
             transform_anchor: false,
+            inline: None,
             visibility: Visibility::Private,
             mono_exported: false,
             is_regional: false,

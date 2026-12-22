@@ -141,7 +141,9 @@ pub enum LinkagePolicy {
     /// - private non-generic functions are `internal`, unless marked
     ///   `mono_export` (reachable from a generic body a foreign package may
     ///   instantiate, so the symbol must survive for cross-package links);
-    /// - `pub` non-generic functions and trampolines stay strong external —
+    /// - `#[inline]` functions are `weak_odr` in the package that owns them
+    ///   and `linkonce_odr` in a package that imports the body;
+    /// - other `pub` non-generic functions and trampolines stay strong external —
     ///   they are the object's ABI surface.
     Aot { dedup_instances: bool },
 }

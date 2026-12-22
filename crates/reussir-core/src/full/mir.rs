@@ -142,11 +142,23 @@ fn contains_bigint(ty: Ty<'_>) -> bool {
     }
 }
 
+/// A function marked `#[inline]`, by the package whose body it is. Each package
+/// that calls the function defines it, so its symbol is mergeable
+/// (*agentic-note*: design-rri-inline-functions).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inline {
+    /// This package's own function; other packages can refer to its symbol.
+    Local,
+    /// A copy of a dependency's function, for the calls in this program.
+    Imported,
+}
+
 /// A monomorphized function: a ground signature and body under its v0 symbol.
 #[derive(Clone, Debug)]
 pub struct Function<'tcx> {
     pub symbol: Symbol,
     pub transform_anchor: bool,
+    pub inline: Option<Inline>,
     pub visibility: Visibility,
     /// The symbol must stay externally linkable even when private: the
     /// function is reachable from a generic body another compilation may

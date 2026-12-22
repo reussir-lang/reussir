@@ -347,6 +347,7 @@ impl<'tcx> Builder<'_, 'tcx> {
         mir::Function {
             symbol,
             transform_anchor: f.transform_anchor,
+            inline: f.inline,
             visibility: if f.is_pub {
                 crate::surface::Visibility::Public
             } else {
@@ -1463,6 +1464,11 @@ mod tests {
              pub fn transform(transform_anchor: i32) -> i32 { transform_anchor }\n\
              transform [{\n  transform.yield\n}];",
         );
+    }
+
+    #[test]
+    fn roundtrips_inline_functions() {
+        roundtrip_with_locations("#[inline] pub fn next(inline: i32) -> i32 { inline + 1 }");
     }
 
     #[test]

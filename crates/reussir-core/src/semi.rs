@@ -842,6 +842,28 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_inline_attributes() {
+        let reports = reports_of(
+            "#[inline(always)] fn with_arg() {}\n\
+             #[inline] fn declaration();\n\
+             #[inline] #[inline] fn duplicate() {}\n\
+             #[inline] #[transform_anchor] fn anchor() {}",
+        );
+        let messages: Vec<&str> = reports.iter().map(|r| r.message.as_str()).collect();
+        for expected in [
+            "takes no arguments",
+            "requires a function body",
+            "duplicate `#[inline]`",
+            "cannot be combined",
+        ] {
+            assert!(
+                messages.iter().any(|message| message.contains(expected)),
+                "missing {expected:?}: {messages:#?}"
+            );
+        }
+    }
+
+    #[test]
     fn package_elaboration_resolves_across_modules() {
         // The reference `module_basic` shape: `lib.rr` calls `math::add`.
         check_package(

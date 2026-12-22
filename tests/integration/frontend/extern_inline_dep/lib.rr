@@ -1,0 +1,19 @@
+// The dependency behind extern_inline.rr.
+
+pub struct Text { words: [u64; ?], length: u64 }
+
+pub fn make(length: u64) -> Text {
+    Text { words: core::intrinsic::array::splat::<[u64; ?]>(length, 0), length: length }
+}
+
+fn checked(length: u64) -> u64 {
+    if length > 1000 { core::intrinsic::panic::panic() } else { length }
+}
+
+#[inline]
+pub fn length(text: Text) -> u64 { text.length }
+
+#[inline]
+pub fn checked_length(text: Text) -> u64 { checked(text.length) }
+
+pub fn plain_length(text: Text) -> u64 { text.length }

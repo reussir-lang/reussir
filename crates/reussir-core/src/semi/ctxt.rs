@@ -253,6 +253,7 @@ pub struct FuncProto<'tcx> {
     pub self_assoc_tys: Vec<(TokenKey, Ty<'tcx>)>,
     pub is_regional: bool,
     pub is_kernel: bool,
+    pub is_inline: bool,
     pub span: Option<Span>,
     /// The file the function is declared in (spans index it).
     pub file: FileId,
@@ -4339,6 +4340,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         span: Option<Span>,
     ) -> Option<DefId> {
         self.validate_kernel_function(func, span);
+        let is_inline = self.inline_attr(func);
         // The block's own module, captured before declaration temporarily
         // switches to the type's path: the member's body scope.
         let impl_module = impl_ctx.map(|_| self.defs.module().to_vec());
@@ -4519,6 +4521,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             self_assoc_tys: impl_ctx.map_or_else(Vec::new, |ctx| ctx.assoc_tys.to_vec()),
             is_regional: func.is_regional,
             is_kernel: func.is_kernel,
+            is_inline,
             span,
             file: self.current_file,
         };
@@ -4865,6 +4868,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     ) -> Option<crate::semi::traits::def::MethodSig<'tcx>> {
         use crate::semi::traits::def::ReceiverForm;
         self.validate_kernel_function(func, mspan);
+        self.inline_attr(func);
 
         // The member's binder: the trait's params, then its own.
         self.generic_names = trait_params.iter().copied().collect();
@@ -5438,6 +5442,37 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         {
             self.error(span, "`#[kernel]` cannot be combined with host entry points, foreign bodies, intrinsic anchors, or transform anchors");
         }
+    }
+
+    /// Whether `func` is marked `#[inline]`. A misused attribute is reported
+    /// and has no effect.
+    fn inline_attr(&mut self, func: &surface::Function) -> bool {
+        let attrs: Vec<_> = func
+            .attributes
+            .iter()
+            .filter(|a| self.sym(a.name) == "inline")
+            .collect();
+        let Some(first) = attrs.first() else {
+            return false;
+        };
+        let span = Some(first.span);
+        let problem = if attrs.len() > 1 {
+            "duplicate `#[inline]` attribute"
+        } else if !first.args.is_empty() || !first.values.is_empty() || !first.literals.is_empty() {
+            "`#[inline]` takes no arguments"
+        } else if func.body.is_none() {
+            "`#[inline]` requires a function body"
+        } else if func
+            .attributes
+            .iter()
+            .any(|a| matches!(self.sym(a.name), "kernel" | "transform_anchor"))
+        {
+            "`#[inline]` cannot be combined with `#[kernel]` or `#[transform_anchor]`"
+        } else {
+            return true;
+        };
+        self.error(span, problem);
+        false
     }
 
     fn reject_arc_member(&mut self, record_cap: DefaultCap, fty: Ty<'tcx>, span: Option<Span>) {
