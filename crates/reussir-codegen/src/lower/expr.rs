@@ -4772,52 +4772,15 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 let reduce = |kind, vector, ty| {
                     builders::vector_reduction(self.context, kind, vector, ty, None, loc)
                 };
-                match (func, scalable) {
-                    (SimdFn::Any, _) => reduce(Kind::Or, mask, i1),
-                    (SimdFn::All, _) => reduce(Kind::And, mask, i1),
-                    (SimdFn::Count, _) => {
+                match func {
+                    SimdFn::Any => reduce(Kind::Or, mask, i1),
+                    SimdFn::All => reduce(Kind::And, mask, i1),
+                    SimdFn::Count => {
                         let ones = self.append(block, arith::extui(mask, counters, loc));
                         let total = self.append(block, reduce(Kind::Add, ones, i32_ty));
                         arith::extui(total, result, loc)
                     }
-                    (SimdFn::FirstSet, false) => {
-                        use std::cmp::Ordering;
-                        // A fixed mask is one integer with a bit per lane,
-                        // so its first set lane is that integer's count of
-                        // trailing zeros, which is every bit when none is
-                        // set.
-                        let bits_ty: Type = IntegerType::new(self.context, lanes as u32).into();
-                        let word_ty = reussir_backend::dialect::ty::vector(bits_ty, &[1], false);
-                        let word = self.append(block, builders::vector_bitcast(mask, word_ty, loc));
-                        let bits = self.append(
-                            block,
-                            builders::vector_extract(
-                                self.context,
-                                word,
-                                &[VectorPosition::Static(0)],
-                                bits_ty,
-                                loc,
-                            ),
-                        );
-                        let first = super::math::math_operation(
-                            self.context,
-                            reussir_core::intrinsic::MathFn::Cttz,
-                            &[bits],
-                            bits_ty,
-                            None,
-                            loc,
-                        );
-                        // The result is a `u64`.
-                        match lanes.cmp(&64) {
-                            Ordering::Less => arith::extui(self.append(block, first), result, loc),
-                            Ordering::Equal => first,
-                            Ordering::Greater => {
-                                arith::trunci(self.append(block, first), result, loc)
-                            }
-                        }
-                    }
-                    // A scalable mask has no integer type of its width.
-                    (SimdFn::FirstSet, true) => builders::vector_cttz_elts(mask, result, loc),
+                    SimdFn::FirstSet => builders::vector_cttz_elts(mask, result, loc),
                     _ => return err("vector operation reached lowering unelaborated"),
                 }
             }

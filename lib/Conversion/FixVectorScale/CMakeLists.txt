@@ -10,5 +10,8 @@ add_mlir_conversion_library(MLIRReussirFixVectorScale
 
   LINK_LIBS PUBLIC
   MLIRArithDialect
+  MLIRLLVMDialect
+  MLIRMathDialect
+  MLIRReussir
   MLIRVectorDialect
 )

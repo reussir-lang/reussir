@@ -58,7 +58,7 @@ extern "C" trampoline "simd_count" = count;
 // CHECK-LABEL: func.func {{.*}}@{{.*}}find
 // CHECK: vector.create_mask
 // CHECK: ptr.masked_load %{{.*}}, %{{.*}}, %{{.*}} alignment = 1 : !ptr.ptr<#ptr.generic_space> -> vector<16xi8>
-// CHECK: math.cttz
+// CHECK: reussir.vector.cttz_elts
 fn find(base: ConstPtr<Generic>, len: u64, needle: u8) -> u64 {
     let wanted = simd::splat<Simd<[u8; 16]>>(needle);
     let zero = simd::splat<Simd<[u8; 16]>>(0);
