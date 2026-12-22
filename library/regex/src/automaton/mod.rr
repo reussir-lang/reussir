@@ -112,7 +112,10 @@ pub enum [value] Found {
 pub struct Reading {
     automaton: Automaton,
     input: TextView,
-    bytes: ConstPtr<Generic>
+    bytes: ConstPtr<Generic>,
+    // The length of `input`, read here for every match: a call of `len` from
+    // this package counts a reference to the text.
+    length: u64
 }
 
 /// The matches of the rules in a text, one after another: each begins where
