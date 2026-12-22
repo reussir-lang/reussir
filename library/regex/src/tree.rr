@@ -8,7 +8,7 @@
 //! ```text
 //! let letter = Regex::chars(CharSet::range('α', 'ω'));
 //! letter.plus().to_bytes()
-//! // (CE [B1-BF] | CF [80-89]) (CE [B1-BF] | CF [80-89])*
+//! // (CE [B1-BF] | CF [80-89])+
 //! ```
 
 import std::collections::pure::list::List;
@@ -52,6 +52,8 @@ pub enum ByteRegex {
     Union(ByteRegex, ByteRegex),
     Intersect(ByteRegex, ByteRegex),
     Star(ByteRegex),
+    /// Once or more.
+    Plus(ByteRegex),
     Not(ByteRegex)
 }
 
@@ -322,13 +324,11 @@ fn lower(regex: Regex) -> (ByteRegex, bool) {
             let (a, text) = lower(inner);
             (ByteRegex::Star(a), text)
         },
-        // (r*)+ = r* and (r+)+ = r+. Without this, each repetition around
-        // another one doubles the regex.
+        // (r*)+ = r* and (r+)+ = r+.
         Plus(inner) if repeats(inner) => lower(inner),
         Plus(inner) => {
-            // Lowered once: both places hold the same regex over bytes.
             let (a, text) = lower(inner);
-            (ByteRegex::Concat(a, ByteRegex::Star(a)), text)
+            (ByteRegex::Plus(a), text)
         },
         Not(inner) => {
             let (a, text) = lower(inner);

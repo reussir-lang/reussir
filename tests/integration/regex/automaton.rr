@@ -69,6 +69,7 @@ fn nullable(regex: ByteRegex) -> bool {
         Union(a, b) => nullable(a) || nullable(b),
         Intersect(a, b) => nullable(a) && nullable(b),
         Star(_) => true,
+        Plus(a) => nullable(a),
         Not(a) => !nullable(a)
     }
 }
@@ -86,6 +87,7 @@ fn derive(regex: ByteRegex, byte: u64) -> ByteRegex {
         Union(a, b) => ByteRegex::Union(derive(a, byte), derive(b, byte)),
         Intersect(a, b) => ByteRegex::Intersect(derive(a, byte), derive(b, byte)),
         Star(a) => ByteRegex::Concat(derive(a, byte), ByteRegex::Star(a)),
+        Plus(a) => ByteRegex::Concat(derive(a, byte), ByteRegex::Star(a)),
         Not(a) => ByteRegex::Not(derive(a, byte))
     }
 }
@@ -1019,7 +1021,7 @@ fn test_nested() -> Outcome {
             "the same around a complement, in groups"
         ))
         .and_then(|| built(
-            nested(word, 12, |inner: Regex| inner.then(b.optional()).plus()).map(|rule: Regex| rule.to_bytes()),
+            nested(word, 24, |inner: Regex| inner.then(b.optional()).plus()).map(|rule: Regex| rule.to_bytes()),
             100,
             |automaton: Automaton| {
                 let input = Text::from_str("abbabbbabac");
