@@ -34,6 +34,7 @@
 // CHECK-NEXT: regex automaton/runs: unit
 // CHECK-NEXT: regex automaton/the lookup table: unit
 // CHECK-NEXT: regex automaton/the longest match: unit
+// CHECK-NEXT: regex automaton/runs of each length: unit
 // CHECK-NEXT: regex automaton/the fold: unit
 // CHECK-NEXT: regex automaton/the stream: unit
 // CHECK-NEXT: regex automaton/rules with groups: unit
@@ -649,6 +650,62 @@ fn test_longest() -> Outcome {
         }))
 }
 
+// `count` characters that take turns.
+fn in_turn(characters: List<char>, count: u64) -> String {
+    let (_, _, text) = while [left = count, rest = characters, text = String::new()] (left > 0) {
+        match rest {
+            Cons(character, rest) => (left - 1, rest, text.push_char(character)),
+            Nil => (left, characters, text)
+        }
+    };
+    text
+}
+
+// `#` and then a run of the bytes of `set`: the match ends where the run
+// does, at each length up to more than two vector registers of 64 bytes.
+// The run has the characters `staying`, and `leaving` are not in the set.
+fn run_of_each_length(set: Bits, staying: List<char>, leaving: List<char>) -> Outcome {
+    built(List::Cons(Regex::byte(35).then(Regex::bytes(set).star()).to_bytes(), List::Nil), 100, |automaton: Automaton| {
+        let (_, agreed) = while [count = (0 as u64), agreed = true] (count <= 150 && agreed) {
+            let run = String::new().push_char('#').push_string(in_turn(staying, count));
+            let wanted = Best { found: true, length: count + 1, rule: 0 };
+            // More bytes than a vector register after the run, and fewer.
+            let followed = leaving.fold_left(true, |agreed: bool, last: char| {
+                let ended = run.push_char(last);
+                let far = Text::from_string(ended.push_string(in_turn(staying, 70)));
+                let near = Text::from_string(ended.push_string(in_turn(staying, count % 17)));
+                agreed && agree(found(automaton, far, 0), wanted) && agree(found(automaton, near, 0), wanted)
+            });
+            (count + 1, followed && agree(found(automaton, Text::from_string(run), 0), wanted))
+        };
+        expect(agreed, "a run ends at the first byte that leaves it")
+    })
+}
+
+// A set and all the other bytes, for each way to compare with vectors: one
+// to four bytes, a stretch alone and with one and two bytes, and two
+// stretches.
+fn test_run_lengths() -> Outcome {
+    let both = |set: Bits, members: List<char>| run_of_each_length(set, members, List::Cons('z', List::Cons('_', List::Nil)))
+        .and_then(|| run_of_each_length(set.complement(), List::Cons('z', List::Cons('_', List::Cons('0', List::Nil))), members));
+    let a = Bits::single(97);
+    let c = Bits::single(99);
+    let e = Bits::single(101);
+    let g = Bits::single(103);
+    let near = Bits::range(97, 102);
+    let far = Bits::range(109, 114);
+    let k = Bits::single(107);
+    let v = Bits::single(118);
+    both(a, List::Cons('a', List::Nil))
+        .and_then(|| both(a.union(c), List::Cons('a', List::Cons('c', List::Nil))))
+        .and_then(|| both(a.union(c).union(e), List::Cons('a', List::Cons('c', List::Cons('e', List::Nil)))))
+        .and_then(|| both(a.union(c).union(e).union(g), List::Cons('a', List::Cons('c', List::Cons('e', List::Cons('g', List::Nil))))))
+        .and_then(|| both(near, List::Cons('a', List::Cons('f', List::Cons('c', List::Nil)))))
+        .and_then(|| both(near.union(k), List::Cons('a', List::Cons('k', List::Cons('f', List::Nil)))))
+        .and_then(|| both(near.union(k).union(v), List::Cons('a', List::Cons('k', List::Cons('f', List::Cons('v', List::Nil))))))
+        .and_then(|| both(near.union(far), List::Cons('a', List::Cons('m', List::Cons('f', List::Cons('r', List::Nil))))))
+}
+
 // The matches of a fold as one number: every match adds its rule and its
 // two ends to the sum so far, times 31.
 fn folded(automaton: Automaton, input: Text, from: u64) -> (u64, u64) {
@@ -973,6 +1030,7 @@ fn suite() -> TestTree {
         .with_case("runs", test_runs)
         .with_case("the lookup table", test_lookup)
         .with_case("the longest match", test_longest)
+        .with_case("runs of each length", test_run_lengths)
         .with_case("the fold", test_fold)
         .with_case("the stream", test_stream)
         .with_case("rules with groups", test_groups)

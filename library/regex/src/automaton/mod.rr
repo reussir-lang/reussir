@@ -45,7 +45,7 @@
 //! - `stream`: the matches of a text, pulled one after another.
 //! - `inspect`: an automaton one step at a time.
 //! - `native`: the loops that read the bytes of the input through a
-//!   pointer, sixteen or eight at a time.
+//!   pointer, a vector or eight at a time.
 
 import core::intrinsic::array;
 import core::ptr::Generic;
@@ -141,10 +141,10 @@ pub enum Run {
     /// The state stays on no byte.
     Nothing,
     /// The state stays exactly on the bytes of these stretches, which are
-    /// in order. A match tests sixteen bytes at a time for them.
+    /// in order. A match tests a vector of bytes at a time for them.
     Inside(List<ByteRange>),
     /// The state stays exactly on the bytes outside these stretches, which
-    /// are in order. A match tests sixteen bytes at a time for them.
+    /// are in order. A match tests a vector of bytes at a time for them.
     Outside(List<ByteRange>),
     /// The bytes that leave the state are marked in the lookup table with
     /// this number, under this bit.
@@ -169,8 +169,8 @@ pub struct Automaton {
     runs: u32,
     // One word for each state with a run; `encoding` has its parts.
     run_words: [u64; ?],
-    // Four vectors of sixteen bytes for each state with a run.
-    vectors: [u8; ?],
+    // Four bytes for each state with a run, which its vectors repeat.
+    fours: [u8; ?],
     // The lookup tables one after another, 256 bytes each.
     lookup: [u8; ?],
     // Pairs of shuffle tables one after another, sixteen bytes for the low

@@ -1,7 +1,8 @@
 //! The loops of a match that read the bytes of the input through a pointer.
 //!
-//! A run of an automaton is skipped here, sixteen bytes at a time against
-//! vectors or shuffle tables, or eight at a time through the lookup table.
+//! A run of an automaton is skipped here: a vector register at a time
+//! against vectors, sixteen bytes at a time against shuffle tables, or
+//! eight at a time through the lookup table.
 //! The automaton decides which and holds the tables; this module only
 //! reads.
 
@@ -13,7 +14,16 @@ pub fn byte_at(bytes: ConstPtr<Generic>, at: u64) -> u8 {
     ptr::load(ptr::offset(bytes, at as i64, PtrArithFlag::Inbounds))
 }
 
-fn chunk_at(bytes: ConstPtr<Generic>, at: u64) -> Simd<[u8; 16]> {
+// The bytes of a vector register of the target, sixteen at least.
+fn width() -> u64 {
+    simd::lanes<Simd<[u8; [16]]>>()
+}
+
+fn chunk_at(bytes: ConstPtr<Generic>, at: u64) -> Simd<[u8; [16]]> {
+    ptr::load_extended<Simd<[u8; [16]]>>(ptr::offset(bytes, at as i64, PtrArithFlag::Inbounds), false, false, false, false, 1)
+}
+
+fn sixteen_at(bytes: ConstPtr<Generic>, at: u64) -> Simd<[u8; 16]> {
     ptr::load_extended<Simd<[u8; 16]>>(ptr::offset(bytes, at as i64, PtrArithFlag::Inbounds), false, false, false, false, 1)
 }
 
@@ -25,19 +35,18 @@ pub fn shuffles() -> bool {
     simd::swizzle_lanes() >= 16
 }
 
-// A byte of ones in every lane when a state stays on the bytes that its
-// vectors match, and of zeros when it stays on the others.
-fn staying(inside: bool) -> Simd<[u8; 16]> {
-    simd::splat<Simd<[u8; 16]>>(if inside { 255 } else { 0 })
+// Where the reading stands after the vector of bytes at `at`, of which
+// those of `leaving` leave the state, and whether it goes on.
+fn advance(leaving: Simd<[bool; [16]]>, at: u64) -> (u64, bool) {
+    if simd::any(leaving) {
+        (at + simd::first_set(leaving), false)
+    } else {
+        (at + width(), true)
+    }
 }
 
-// Where the reading stands after the sixteen bytes at `at`, of which `hit`
-// are matched, and whether it goes on. With `hit` as a byte of ones or of
-// zeros in every lane, a byte leaves the state where that differs from
-// `stays`.
-fn advance(hit: Simd<[bool; 16]>, stays: Simd<[u8; 16]>, at: u64) -> (u64, bool) {
-    let matched = simd::select(hit, simd::splat<Simd<[u8; 16]>>(255), simd::splat<Simd<[u8; 16]>>(0));
-    let leaving: Simd<[bool; 16]> = simd::ne(matched, stays);
+// `advance` for sixteen bytes.
+fn advance_sixteen(leaving: Simd<[bool; 16]>, at: u64) -> (u64, bool) {
     if simd::any(leaving) {
         (at + simd::first_set(leaving), false)
     } else {
@@ -45,125 +54,170 @@ fn advance(hit: Simd<[bool; 16]>, stays: Simd<[u8; 16]>, at: u64) -> (u64, bool)
     }
 }
 
-// The bytes of `chunk` in the stretch that begins with `first` and has
-// `span` more bytes.
-fn among(chunk: Simd<[u8; 16]>, first: Simd<[u8; 16]>, span: Simd<[u8; 16]>) -> Simd<[bool; 16]> {
-    simd::le(simd::sub(chunk, first), span)
+// The vector whose lanes are all the byte at `at`.
+fn all_at(bytes: ConstPtr<Generic>, at: u64) -> Simd<[u8; [16]]> {
+    simd::splat<Simd<[u8; [16]]>>(byte_at(bytes, at))
 }
 
-// The loops below, one for each form, read on sixteen bytes at a time
-// while every byte is matched (`inside`) or none is, and leave fewer than
-// sixteen bytes at the end unread.
+// Zero for the bytes of `chunk` in the stretch that begins with `first` and
+// has `span` more bytes: how far a byte is past the end of it.
+fn past(chunk: Simd<[u8; [16]]>, first: Simd<[u8; [16]]>, span: Simd<[u8; [16]]>) -> Simd<[u8; [16]]> {
+    simd::sub(simd::max(simd::sub(chunk, first), span), span)
+}
 
-pub fn equal(vectors: ConstPtr<Generic>, inside: bool, bytes: ConstPtr<Generic>, at: u64, length: u64) -> u64 {
-    let stays = staying(inside);
-    let a = chunk_at(vectors, 0);
+// A form that compares with vectors: a lane is zero where it matches the
+// byte of `chunk`. Each of `a` to `d` repeats one of the four bytes of the
+// run; a stretch is its first byte and its length less one.
+//
+// The tests of a form are joined as bytes, and only the result is compared
+// with zero. An SVE comparison writes a predicate, and a core makes one or
+// two of those in a cycle, where it does several operations on bytes: with a
+// comparison for each byte of the form, a round waits for them.
+trait Form {
+    fn missed(self: Self, chunk: Simd<[u8; [16]]>, a: Simd<[u8; [16]]>, b: Simd<[u8; [16]]>, c: Simd<[u8; [16]]>, d: Simd<[u8; [16]]>) -> Simd<[u8; [16]]>;
+}
+
+/// The bytes equal to `a`.
+pub struct [value] Equal {}
+
+impl Form for Equal {
+    fn missed(self: Self, chunk: Simd<[u8; [16]]>, a: Simd<[u8; [16]]>, b: Simd<[u8; [16]]>, c: Simd<[u8; [16]]>, d: Simd<[u8; [16]]>) -> Simd<[u8; [16]]> {
+        simd::xor(chunk, a)
+    }
+}
+
+/// The bytes equal to `a` or `b`.
+pub struct [value] EqualTwo {}
+
+impl Form for EqualTwo {
+    fn missed(self: Self, chunk: Simd<[u8; [16]]>, a: Simd<[u8; [16]]>, b: Simd<[u8; [16]]>, c: Simd<[u8; [16]]>, d: Simd<[u8; [16]]>) -> Simd<[u8; [16]]> {
+        simd::min(simd::xor(chunk, a), simd::xor(chunk, b))
+    }
+}
+
+/// The bytes equal to `a`, `b` or `c`.
+pub struct [value] EqualThree {}
+
+impl Form for EqualThree {
+    fn missed(self: Self, chunk: Simd<[u8; [16]]>, a: Simd<[u8; [16]]>, b: Simd<[u8; [16]]>, c: Simd<[u8; [16]]>, d: Simd<[u8; [16]]>) -> Simd<[u8; [16]]> {
+        simd::min(simd::min(simd::xor(chunk, a), simd::xor(chunk, b)), simd::xor(chunk, c))
+    }
+}
+
+/// The bytes equal to one of the four.
+pub struct [value] EqualFour {}
+
+impl Form for EqualFour {
+    fn missed(self: Self, chunk: Simd<[u8; [16]]>, a: Simd<[u8; [16]]>, b: Simd<[u8; [16]]>, c: Simd<[u8; [16]]>, d: Simd<[u8; [16]]>) -> Simd<[u8; [16]]> {
+        simd::min(simd::min(simd::xor(chunk, a), simd::xor(chunk, b)), simd::min(simd::xor(chunk, c), simd::xor(chunk, d)))
+    }
+}
+
+/// The bytes of the stretch `a`, `b`.
+pub struct [value] Stretch {}
+
+impl Form for Stretch {
+    fn missed(self: Self, chunk: Simd<[u8; [16]]>, a: Simd<[u8; [16]]>, b: Simd<[u8; [16]]>, c: Simd<[u8; [16]]>, d: Simd<[u8; [16]]>) -> Simd<[u8; [16]]> {
+        past(chunk, a, b)
+    }
+}
+
+/// The bytes of the stretch `a`, `b`, or equal to `c`.
+pub struct [value] StretchOrEqual {}
+
+impl Form for StretchOrEqual {
+    fn missed(self: Self, chunk: Simd<[u8; [16]]>, a: Simd<[u8; [16]]>, b: Simd<[u8; [16]]>, c: Simd<[u8; [16]]>, d: Simd<[u8; [16]]>) -> Simd<[u8; [16]]> {
+        simd::min(past(chunk, a, b), simd::xor(chunk, c))
+    }
+}
+
+/// The bytes of the stretch `a`, `b`, or equal to `c` or `d`.
+pub struct [value] StretchOrEqualTwo {}
+
+impl Form for StretchOrEqualTwo {
+    fn missed(self: Self, chunk: Simd<[u8; [16]]>, a: Simd<[u8; [16]]>, b: Simd<[u8; [16]]>, c: Simd<[u8; [16]]>, d: Simd<[u8; [16]]>) -> Simd<[u8; [16]]> {
+        simd::min(past(chunk, a, b), simd::min(simd::xor(chunk, c), simd::xor(chunk, d)))
+    }
+}
+
+/// The bytes of the stretch `a`, `b` or of the stretch `c`, `d`.
+pub struct [value] StretchTwice {}
+
+impl Form for StretchTwice {
+    fn missed(self: Self, chunk: Simd<[u8; [16]]>, a: Simd<[u8; [16]]>, b: Simd<[u8; [16]]>, c: Simd<[u8; [16]]>, d: Simd<[u8; [16]]>) -> Simd<[u8; [16]]> {
+        simd::min(past(chunk, a, b), past(chunk, c, d))
+    }
+}
+
+// Reads on as `compared` does, sixteen bytes at a time, where fewer bytes
+// than a vector are left. The lanes past the sixteen are not bytes of the
+// input, and what is found there does not count.
+fn ending<F: Form>(form: F, a: Simd<[u8; [16]]>, b: Simd<[u8; [16]]>, c: Simd<[u8; [16]]>, d: Simd<[u8; [16]]>, inside: bool, bytes: ConstPtr<Generic>, at: u64, length: u64) -> u64 {
+    let blank = simd::splat<Simd<[u8; [16]]>>(0);
     let (reached, _) = while [at = at, going = true] (going && at + 16 <= length) {
-        advance(simd::eq(chunk_at(bytes, at), a), stays, at)
+        let missed = form.missed(simd::scalable_insert(blank, sixteen_at(bytes, at), 0), a, b, c, d);
+        let first = if inside {
+            simd::first_set(simd::ne(missed, blank))
+        } else {
+            simd::first_set(simd::eq(missed, blank))
+        };
+        if first < 16 { (at + first, false) } else { (at + 16, true) }
     };
     reached
 }
 
-pub fn equal_two(vectors: ConstPtr<Generic>, inside: bool, bytes: ConstPtr<Generic>, at: u64, length: u64) -> u64 {
-    let stays = staying(inside);
-    let a = chunk_at(vectors, 0);
-    let b = chunk_at(vectors, 16);
-    let (reached, _) = while [at = at, going = true] (going && at + 16 <= length) {
-        let chunk = chunk_at(bytes, at);
-        advance(simd::or(simd::eq(chunk, a), simd::eq(chunk, b)), stays, at)
+/// Reads on while every byte is matched by `form` with the four bytes at
+/// `four` (`inside`), or while none is, a vector at a time and then sixteen
+/// bytes at a time, and leaves fewer than sixteen at the end unread.
+///
+/// There is a loop for each of the two, not one that flips what is matched,
+/// which is one more step on the way to the jump.
+pub fn compared<F: Form>(form: F, four: ConstPtr<Generic>, inside: bool, bytes: ConstPtr<Generic>, at: u64, length: u64) -> u64 {
+    // Those that the form does not name are not read.
+    let a = all_at(four, 0);
+    let b = all_at(four, 1);
+    let c = all_at(four, 2);
+    let d = all_at(four, 3);
+    let blank = simd::splat<Simd<[u8; [16]]>>(0);
+    let (reached, going) = if inside {
+        while [at = at, going = true] (going && at + width() <= length) {
+            advance(simd::ne(form.missed(chunk_at(bytes, at), a, b, c, d), blank), at)
+        }
+    } else {
+        while [at = at, going = true] (going && at + width() <= length) {
+            advance(simd::eq(form.missed(chunk_at(bytes, at), a, b, c, d), blank), at)
+        }
     };
-    reached
+    if going { ending(form, a, b, c, d, inside, bytes, reached, length) } else { reached }
 }
 
-pub fn equal_three(vectors: ConstPtr<Generic>, inside: bool, bytes: ConstPtr<Generic>, at: u64, length: u64) -> u64 {
-    let stays = staying(inside);
-    let a = chunk_at(vectors, 0);
-    let b = chunk_at(vectors, 16);
-    let c = chunk_at(vectors, 32);
-    let (reached, _) = while [at = at, going = true] (going && at + 16 <= length) {
-        let chunk = chunk_at(bytes, at);
-        advance(simd::or(simd::or(simd::eq(chunk, a), simd::eq(chunk, b)), simd::eq(chunk, c)), stays, at)
-    };
-    reached
+// The bytes of `chunk` under one of the bits of `wanted`: its low half has
+// the bit in `low`, and its high half in `high`.
+fn halves(chunk: Simd<[u8; 16]>, low: Simd<[u8; 16]>, high: Simd<[u8; 16]>, wanted: Simd<[u8; 16]>) -> Simd<[u8; 16]> {
+    let lower = simd::swizzle(low, simd::and(chunk, simd::splat<Simd<[u8; 16]>>(15)));
+    let upper = simd::swizzle(high, simd::shr(chunk, simd::splat<Simd<[u8; 16]>>(4)));
+    simd::and(simd::and(lower, upper), wanted)
 }
 
-pub fn equal_four(vectors: ConstPtr<Generic>, inside: bool, bytes: ConstPtr<Generic>, at: u64, length: u64) -> u64 {
-    let stays = staying(inside);
-    let a = chunk_at(vectors, 0);
-    let b = chunk_at(vectors, 16);
-    let c = chunk_at(vectors, 32);
-    let d = chunk_at(vectors, 48);
-    let (reached, _) = while [at = at, going = true] (going && at + 16 <= length) {
-        let chunk = chunk_at(bytes, at);
-        advance(simd::or(simd::or(simd::eq(chunk, a), simd::eq(chunk, b)), simd::or(simd::eq(chunk, c), simd::eq(chunk, d))), stays, at)
-    };
-    reached
-}
-
-pub fn stretched(vectors: ConstPtr<Generic>, inside: bool, bytes: ConstPtr<Generic>, at: u64, length: u64) -> u64 {
-    let stays = staying(inside);
-    let first = chunk_at(vectors, 0);
-    let span = chunk_at(vectors, 16);
-    let (reached, _) = while [at = at, going = true] (going && at + 16 <= length) {
-        advance(among(chunk_at(bytes, at), first, span), stays, at)
-    };
-    reached
-}
-
-pub fn stretched_or_equal(vectors: ConstPtr<Generic>, inside: bool, bytes: ConstPtr<Generic>, at: u64, length: u64) -> u64 {
-    let stays = staying(inside);
-    let first = chunk_at(vectors, 0);
-    let span = chunk_at(vectors, 16);
-    let c = chunk_at(vectors, 32);
-    let (reached, _) = while [at = at, going = true] (going && at + 16 <= length) {
-        let chunk = chunk_at(bytes, at);
-        advance(simd::or(among(chunk, first, span), simd::eq(chunk, c)), stays, at)
-    };
-    reached
-}
-
-pub fn stretched_or_equal_two(vectors: ConstPtr<Generic>, inside: bool, bytes: ConstPtr<Generic>, at: u64, length: u64) -> u64 {
-    let stays = staying(inside);
-    let first = chunk_at(vectors, 0);
-    let span = chunk_at(vectors, 16);
-    let c = chunk_at(vectors, 32);
-    let d = chunk_at(vectors, 48);
-    let (reached, _) = while [at = at, going = true] (going && at + 16 <= length) {
-        let chunk = chunk_at(bytes, at);
-        advance(simd::or(among(chunk, first, span), simd::or(simd::eq(chunk, c), simd::eq(chunk, d))), stays, at)
-    };
-    reached
-}
-
-pub fn stretched_twice(vectors: ConstPtr<Generic>, inside: bool, bytes: ConstPtr<Generic>, at: u64, length: u64) -> u64 {
-    let stays = staying(inside);
-    let first = chunk_at(vectors, 0);
-    let span = chunk_at(vectors, 16);
-    let other = chunk_at(vectors, 32);
-    let more = chunk_at(vectors, 48);
-    let (reached, _) = while [at = at, going = true] (going && at + 16 <= length) {
-        let chunk = chunk_at(bytes, at);
-        advance(simd::or(among(chunk, first, span), among(chunk, other, more)), stays, at)
-    };
-    reached
-}
-
-// Form 9: a byte is matched when the two tables at `tables` share one of
-// the bits of `mask` at its low and at its high half.
+/// Form 9: a byte is matched when the two tables at `tables` share one of
+/// the bits of `mask` at its low and at its high half. Reads on sixteen
+/// bytes at a time, the length of a table, as `compared` does.
 pub fn shuffled(tables: ConstPtr<Generic>, mask: u8, inside: bool, bytes: ConstPtr<Generic>, at: u64, length: u64) -> u64 {
-    let stays = staying(inside);
-    let low = chunk_at(tables, 0);
-    let high = chunk_at(tables, 16);
-    let half = simd::splat<Simd<[u8; 16]>>(15);
-    let four = simd::splat<Simd<[u8; 16]>>(4);
+    let low = sixteen_at(tables, 0);
+    let high = sixteen_at(tables, 16);
     let wanted = simd::splat<Simd<[u8; 16]>>(mask);
     let none = simd::splat<Simd<[u8; 16]>>(0);
-    let (reached, _) = while [at = at, going = true] (going && at + 16 <= length) {
-        let chunk = chunk_at(bytes, at);
-        let found = simd::and(simd::and(simd::swizzle(low, simd::and(chunk, half)), simd::swizzle(high, simd::shr(chunk, four))), wanted);
-        advance(simd::ne(found, none), stays, at)
-    };
-    reached
+    if inside {
+        let (reached, _) = while [at = at, going = true] (going && at + 16 <= length) {
+            advance_sixteen(simd::eq(halves(sixteen_at(bytes, at), low, high, wanted), none), at)
+        };
+        reached
+    } else {
+        let (reached, _) = while [at = at, going = true] (going && at + 16 <= length) {
+            advance_sixteen(simd::ne(halves(sixteen_at(bytes, at), low, high, wanted), none), at)
+        };
+        reached
+    }
 }
 
 // The mark of the byte at `at` in the table that begins at `first`.

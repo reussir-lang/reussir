@@ -1,9 +1,9 @@
 //! The stretches of a set of bytes, and the vectors that compare with them.
 //!
-//! A single byte is one vector of sixteen copies of it. A longer stretch is
-//! two: its first byte, and its length less one. A set whose stretches cost
-//! at most four vectors is compared sixteen bytes at a time; `encoding`
-//! lists the forms.
+//! A single byte is one vector, whose lanes are all that byte. A longer
+//! stretch is two: its first byte, and its length less one. A set whose
+//! stretches cost at most four vectors is compared a vector register at a
+//! time; `encoding` lists the forms.
 
 import std::collections::pure::list::List;
 import std::option::Option;
@@ -25,11 +25,9 @@ pub fn packed(bytes: Four) -> u32 {
     low | high
 }
 
-/// The byte at `lane`, 0 to 63, of the four vectors of sixteen bytes that
-/// repeat the bytes of `word`.
-pub fn lane(word: u32, lane: u64) -> u8 {
-    let byte = (lane / 16) as u32;
-    ((word >> (byte * 8)) & 255) as u8
+/// The byte at `place`, 0 to 3, of the four in `word`.
+pub fn byte_of(word: u32, place: u32) -> u8 {
+    ((word >> (place * 8)) & 255) as u8
 }
 
 /// Four bytes for a run that compares with no vectors.

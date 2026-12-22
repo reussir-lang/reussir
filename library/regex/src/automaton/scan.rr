@@ -3,13 +3,14 @@
 //! A match is a chain of reads, each waiting for the one before, so the
 //! tables are laid out to keep the chain short: the row of the start state
 //! is also kept with a cell for every byte, which makes the first step of a
-//! match one read, and the vectors of a run are found from the number of
-//! the state alone.
+//! match one read, and the bytes that a run is compared with are found from
+//! the number of the state alone.
 
 import core::intrinsic::array;
 import core::ptr::{self, Generic, PtrArithFlag};
 import std::option::Option;
 import regex::automaton::{Automaton, Found, Match, encoding, native};
+import regex::automaton::native::{Equal, EqualFour, EqualThree, EqualTwo, Stretch, StretchOrEqual, StretchOrEqualTwo, StretchTwice};
 import std::text::TextView;
 
 impl Automaton {
@@ -106,20 +107,22 @@ fn arrived(automaton: Automaton, bytes: ConstPtr<Generic>, length: u64, cell: u3
 fn skip(automaton: Automaton, bytes: ConstPtr<Generic>, length: u64, cell: u32, at: u64) -> u64 {
     let place = encoding::place(cell - automaton.runs, automaton.shift) as i64;
     let word = array::get(automaton.run_words, place);
-    // The vectors are read whole, which an array has no way to do.
-    let vectors = ptr::offset(array::unsafe_data_ptr(automaton.vectors), place * 64, PtrArithFlag::Inbounds);
+    // Read through a pointer, a byte goes from memory into every lane of a
+    // vector in one step.
+    let four = ptr::offset(array::unsafe_data_ptr(automaton.fours), place * 4, PtrArithFlag::Inbounds);
     let inside = encoding::stays_inside(word);
     let reached = match encoding::form(word) {
-        0 => native::equal(vectors, inside, bytes, at, length),
-        1 => native::equal_two(vectors, inside, bytes, at, length),
-        2 => native::equal_three(vectors, inside, bytes, at, length),
-        3 => native::equal_four(vectors, inside, bytes, at, length),
-        4 => native::stretched(vectors, inside, bytes, at, length),
-        5 => native::stretched_or_equal(vectors, inside, bytes, at, length),
-        6 => native::stretched_or_equal_two(vectors, inside, bytes, at, length),
-        7 => native::stretched_twice(vectors, inside, bytes, at, length),
+        0 => native::compared(Equal {}, four, inside, bytes, at, length),
+        1 => native::compared(EqualTwo {}, four, inside, bytes, at, length),
+        2 => native::compared(EqualThree {}, four, inside, bytes, at, length),
+        3 => native::compared(EqualFour {}, four, inside, bytes, at, length),
+        4 => native::compared(Stretch {}, four, inside, bytes, at, length),
+        5 => native::compared(StretchOrEqual {}, four, inside, bytes, at, length),
+        6 => native::compared(StretchOrEqualTwo {}, four, inside, bytes, at, length),
+        7 => native::compared(StretchTwice {}, four, inside, bytes, at, length),
         8 => native::marked(automaton.lookup, encoding::first(word), encoding::bits(word) as u8, bytes, at, length),
-        // 9: the shuffle tables are read whole as well.
+        // 9: the shuffle tables are read whole, which an array has no way
+        // to do.
         _ => native::shuffled(ptr::offset(array::unsafe_data_ptr(automaton.nibbles), encoding::first(word) as i64, PtrArithFlag::Inbounds), encoding::bits(word) as u8, inside, bytes, at, length)
     };
     // The vectors leave fewer than sixteen bytes at the end unread.
