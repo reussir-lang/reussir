@@ -40,6 +40,7 @@ fn nullable(regex: ByteRegex) -> bool {
         Union(a, b) => nullable(a) || nullable(b),
         Intersect(a, b) => nullable(a) && nullable(b),
         Star(_) => true,
+        Plus(a) => nullable(a),
         Not(a) => !nullable(a)
     }
 }
@@ -57,6 +58,7 @@ fn derive(regex: ByteRegex, byte: u64) -> ByteRegex {
         Union(a, b) => ByteRegex::Union(derive(a, byte), derive(b, byte)),
         Intersect(a, b) => ByteRegex::Intersect(derive(a, byte), derive(b, byte)),
         Star(a) => ByteRegex::Concat(derive(a, byte), ByteRegex::Star(a)),
+        Plus(a) => ByteRegex::Concat(derive(a, byte), ByteRegex::Star(a)),
         Not(a) => ByteRegex::Not(derive(a, byte))
     }
 }
@@ -142,6 +144,8 @@ fn test_rules() -> Outcome {
     let (nodes, apart) = nodes.intersect(zero, one);
     let (nodes, zeros) = nodes.star(zero);
     let (nodes, again) = nodes.star(zeros);
+    let (nodes, some) = nodes.plus(zero);
+    let (nodes, one_and_more) = nodes.concat(zero, zeros);
     let (nodes, not_zero) = nodes.not(zero);
     let (nodes, back) = nodes.not(not_zero);
     let (nodes, with_all) = nodes.union(zeros, all);
@@ -156,6 +160,7 @@ fn test_rules() -> Outcome {
         .and_then(|| expect(union == both, "a union of sets is one set"))
         .and_then(|| expect(meet == one && apart == Node::nothing(), "an intersection of sets is one set"))
         .and_then(|| expect(again == zeros && no_times == Node::epsilon(), "a repetition of a repetition"))
+        .and_then(|| expect(some == one_and_more && !nodes.accepts_empty(some), "once or more is once, then any number of times"))
         .and_then(|| expect(back == zero, "a complement of a complement"))
         .and_then(|| expect(with_all == all && within_all == zeros, "the node of every string"))
         .and_then(|| expect(

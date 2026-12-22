@@ -308,6 +308,12 @@ impl Nodes {
         }
     }
 
+    /// `inner` once or more.
+    pub fn plus(self: Self, inner: Node) -> (Self, Node) {
+        let (table, many) = self.star(inner);
+        table.concat(inner, many)
+    }
+
     /// Everything `inner` does not match.
     pub fn not(self: Self, inner: Node) -> (Self, Node) {
         match self.entry(inner).shape {
@@ -601,6 +607,10 @@ impl Nodes {
                 let (table, a) = self.add(inner, classes);
                 table.star(a)
             },
+            Plus(inner) => {
+                let (table, a) = self.add(inner, classes);
+                table.plus(a)
+            },
             Not(inner) => {
                 let (table, a) = self.add(inner, classes);
                 table.not(a)
@@ -619,6 +629,7 @@ pub fn refine(classes: ByteClasses, regex: ByteRegex) -> ByteClasses {
         Union(first, second) => refine(refine(classes, first), second),
         Intersect(first, second) => refine(refine(classes, first), second),
         Star(inner) => refine(classes, inner),
+        Plus(inner) => refine(classes, inner),
         Not(inner) => refine(classes, inner)
     }
 }
