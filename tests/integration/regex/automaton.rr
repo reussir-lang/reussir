@@ -38,6 +38,7 @@
 // CHECK-NEXT: regex automaton/the fold: unit
 // CHECK-NEXT: regex automaton/the stream: unit
 // CHECK-NEXT: regex automaton/rules with groups: unit
+// CHECK-NEXT: regex automaton/repetitions inside repetitions: unit
 // CHECK-NEXT: regex automaton/automaton & the trees (fuzz):
 // CHECK-NEXT: regex automaton/the longest match & the steps (fuzz):
 
@@ -1000,6 +1001,33 @@ fn same_automaton(marked: List<Regex>, plain: List<Regex>) -> bool {
     }
 }
 
+// Repetitions deep inside each other have few states. The search for them
+// ends soon only when a shared part is not derived again for each way to it.
+fn test_nested() -> Outcome {
+    let nested = |inner: Regex, depth: u64, around: Regex -> Regex| {
+        let (_, all) = while [left = depth, all = inner] (left > 0) { (left - 1, around(all)) };
+        List::Cons(all, List::Nil)
+    };
+    let one = |rule: Regex| List::Cons(rule, List::Nil);
+    let a = Regex::byte(97);
+    let b = Regex::byte(98);
+    let word = a.then(b).star();
+    let other = Regex::char('é').not();
+    expect(same_automaton(nested(word, 24, |inner: Regex| inner.plus()), one(word)), "once or more, around itself")
+        .and_then(|| expect(
+            same_automaton(nested(other.plus(), 24, |inner: Regex| inner.group().plus()), one(other.plus())),
+            "the same around a complement, in groups"
+        ))
+        .and_then(|| built(
+            nested(word, 12, |inner: Regex| inner.then(b.optional()).plus()).map(|rule: Regex| rule.to_bytes()),
+            100,
+            |automaton: Automaton| {
+                let input = Text::from_str("abbabbbabac");
+                expect(agree(found(automaton, input, 0), Best { found: true, length: 9, rule: 0 }), "with a part between two repetitions")
+            }
+        ))
+}
+
 // The automaton of rules with groups is the automaton of the same rules
 // written without them.
 fn test_groups() -> Outcome {
@@ -1034,6 +1062,7 @@ fn suite() -> TestTree {
         .with_case("the fold", test_fold)
         .with_case("the stream", test_stream)
         .with_case("rules with groups", test_groups)
+        .with_case("repetitions inside repetitions", test_nested)
         .with_fuzz(
             "automaton & the trees (fuzz)",
             tuple3(
