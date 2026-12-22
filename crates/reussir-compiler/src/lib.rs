@@ -16,6 +16,7 @@ pub mod externs;
 pub mod package;
 
 use std::ffi::{CString, c_char};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use llvm_sys::core::{
@@ -306,6 +307,16 @@ impl TargetMachine {
         let neon = triple.starts_with("aarch64") && self.has_feature("neon");
         let wasm = triple.starts_with("wasm") && self.has_feature("simd128");
         if neon || wasm { 16 } else { 0 }
+    }
+
+    /// The scale at which `Simd<[u8; [16]]>` is one vector register of the
+    /// target: the width that LLVM prefers for a fixed vector there, in units
+    /// of 128 bits, and one where the target has no register that wide.
+    pub fn vector_register_scale(&self) -> NonZeroU32 {
+        let bits = unsafe {
+            reussir_backend_sys::reussirTargetMachineVectorRegisterBits(self.machine.cast())
+        };
+        NonZeroU32::new(bits / 128).unwrap_or(NonZeroU32::MIN)
     }
 
     /// Whether the target has scalable vectors: AArch64 with SVE, or RISC-V

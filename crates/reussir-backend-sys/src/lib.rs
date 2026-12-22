@@ -385,6 +385,10 @@ unsafe extern "C" {
         feature: *const c_char,
     ) -> bool;
 
+    /// The width in bits of the register that the target of `machine`
+    /// prefers for a fixed vector; zero when it has no vector register.
+    pub fn reussirTargetMachineVectorRegisterBits(machine: LLVMTargetMachineRef) -> u32;
+
     /// Runs the Reussir LLVM optimization pipeline on `module` in place at the
     /// requested level (a no-op for `None`/`Tpde`). `opt` mirrors the backend's
     /// `ReussirOptOption`/`ReussirJitOptLevel` C enum; `lto` mirrors

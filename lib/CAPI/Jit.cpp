@@ -17,6 +17,7 @@
 
 #include <llvm-c/Core.h>
 
+#include <llvm/Analysis/TargetTransformInfo.h>
 #include <llvm/CodeGen/Passes.h>
 #include <llvm/CodeGen/TargetPassConfig.h>
 #include <llvm/IR/IntrinsicInst.h>
@@ -81,6 +82,20 @@ bool reussirTargetMachineHasFeature(LLVMTargetMachineRef machine,
   const llvm::MCSubtargetInfo &subtarget =
       reinterpret_cast<llvm::TargetMachine *>(machine)->getMCSubtargetInfo();
   return subtarget.checkFeatures("+" + std::string(feature));
+}
+
+unsigned reussirTargetMachineVectorRegisterBits(LLVMTargetMachineRef machine) {
+  auto *target = reinterpret_cast<llvm::TargetMachine *>(machine);
+  // TargetTransformInfo is given for a function. A function without target
+  // attributes takes the CPU and the features of the machine.
+  llvm::LLVMContext context;
+  llvm::Module module("", context);
+  llvm::Function *function = llvm::Function::Create(
+      llvm::FunctionType::get(llvm::Type::getVoidTy(context), false),
+      llvm::Function::ExternalLinkage, "", module);
+  return target->getTargetTransformInfo(*function)
+      .getRegisterBitWidth(llvm::TargetTransformInfo::RGK_FixedWidthVector)
+      .getFixedValue();
 }
 
 void reussirRunBackendLLVMPipeline(LLVMModuleRef module, ReussirJitOptLevel opt,
