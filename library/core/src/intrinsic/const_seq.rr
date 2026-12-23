@@ -19,11 +19,13 @@ pub fn get<T>(seq: ConstSeq<T>, index: u64) -> T;
 
 impl<T> ConstSeq<T> {
     /// The number of elements.
+    #[inline(substitution)]
     pub fn len(self: Self) -> u64 {
         core::intrinsic::const_seq::len(self)
     }
 
     /// The element at `index`; panics when `index` is out of bounds.
+    #[inline(substitution)]
     pub fn get(self: Self, index: u64) -> T {
         core::intrinsic::const_seq::get(self, index)
     }

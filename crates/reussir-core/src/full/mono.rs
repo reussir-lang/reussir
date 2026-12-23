@@ -775,7 +775,7 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
         functions.push(mir::Function {
             symbol,
             transform_anchor: input.transform_anchors.contains(&func.def),
-            is_inline: func.is_inline,
+            inline: func.inline,
             visibility: func.visibility,
             mono_exported: exports.contains(&func.def),
             is_regional: func.is_regional,
@@ -1598,7 +1598,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         self.synthetic_fns.push(mir::Function {
             symbol,
             transform_anchor: false,
-            is_inline: false,
+            inline: None,
             visibility: crate::surface::Visibility::Private,
             mono_exported: false,
             is_regional: false,
@@ -1953,7 +1953,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         self.synthetic_fns.push(mir::Function {
             symbol: callee,
             transform_anchor: false,
-            is_inline: false,
+            inline: None,
             visibility: crate::surface::Visibility::Private,
             mono_exported: false,
             is_regional: false,
@@ -3819,6 +3819,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
 mod tests {
     use super::*;
     use crate::semi::elaborate;
+    use crate::semi::hir::InlineMode;
     use crate::{surface, with_tcx};
 
     /// Elaborate `source`, monomorphize it (asserting no diagnostics), and hand
@@ -5748,23 +5749,25 @@ mod tests {
         mono_with_dep(
             "fn step(x: i64) -> i64 { x + 1 }\n\
              #[inline] pub fn next(x: i64) -> i64 { step(x) }\n\
+             #[inline(substitution)] pub fn last(x: i64) -> i64 { next(x) }\n\
              #[inline] pub fn unused(x: i64) -> i64 { x }",
-            "#[inline] pub fn go(x: i64) -> i64 { dep::next(x) }",
+            "#[inline] pub fn go(x: i64) -> i64 { dep::last(x) }",
             |text| text,
             |_, full, reports| {
                 assert!(reports.is_empty(), "{reports:#?}");
                 let mut found: Vec<_> = full
                     .functions
                     .iter()
-                    .map(|f| (full.symbol(f.symbol), f.is_inline, f.body.is_some()))
+                    .map(|f| (full.symbol(f.symbol), f.inline, f.body.is_some()))
                     .collect();
                 found.sort_by_key(|(symbol, ..)| *symbol);
                 assert_eq!(
                     found,
                     [
-                        ("_RNvC3app2go", true, true),
-                        ("_RNvC3dep4next", true, true),
-                        ("_RNvC3dep4step", false, false),
+                        ("_RNvC3app2go", Some(InlineMode::Normal), true),
+                        ("_RNvC3dep4last", Some(InlineMode::Substitution), true),
+                        ("_RNvC3dep4next", Some(InlineMode::Normal), true),
+                        ("_RNvC3dep4step", None, false),
                     ]
                 );
             },

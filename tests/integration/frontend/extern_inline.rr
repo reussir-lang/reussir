@@ -7,17 +7,18 @@
 // RUN: %rrc --package-root %S/extern_inline_dep --package-name dep --emit rri -o %t.rri
 // RUN: %FileCheck %s --check-prefix=RRI < %t.rri
 // RRI-DAG: {{^}}fn #dep::checked({{.*}};
-// RRI-DAG: {{^}}#[inline] pub fn #dep::length({{.*}} {
-// RRI-DAG: {{^}}#[inline] pub fn #dep::checked_length({{.*}} {
+// RRI-DAG: {{^}}#[inline(normal)] pub fn #dep::length({{.*}} {
+// RRI-DAG: {{^}}#[inline(normal)] pub fn #dep::checked_length({{.*}} {
+// RRI-DAG: {{^}}#[inline(substitution)] pub fn #dep::scaled_length({{.*}} {
 // RRI-DAG: {{^}}pub fn #dep::plain_length({{.*}};
 
 // A package defines the inline functions that it calls, and no other ones. On
 // COFF a copy needs a comdat.
 // RUN: %rrc --package-root %S/extern_inline_dep --package-name dep --emit llvm-ir -O none --target-triple x86_64-pc-windows-msvc -o %t.dep.ll
 // RUN: %FileCheck %s --check-prefix=OWNER < %t.dep.ll
-// OWNER-NOT: @_RNvC3dep14checked_length
+// OWNER-NOT: @_RNvC3dep{{(14checked|13scaled)}}_length
 // OWNER: define linkonce_odr i64 @_RNvC3dep6length({{.*}} comdat
-// OWNER-NOT: @_RNvC3dep14checked_length
+// OWNER-NOT: @_RNvC3dep{{(14checked|13scaled)}}_length
 // RUN: %rrc %s --package-name app --extern dep=%t.rri --emit llvm-ir -O none --target-triple x86_64-pc-windows-msvc -o %t.app.ll
 // RUN: %FileCheck %s --check-prefix=CALLER < %t.app.ll
 // CALLER-DAG: define linkonce_odr i64 @_RNvC3dep6length({{.*}} comdat
@@ -25,12 +26,23 @@
 // CALLER-DAG: declare i64 @_RNvC3dep7checked(
 // CALLER-DAG: declare i64 @_RNvC3dep12plain_length(
 
-// The textual MIR gives the same code.
+// The body of a substitution function replaces the call without optimization,
+// so the package does not define the function.
+// RUN: %FileCheck %s --check-prefix=SUBST < %t.app.ll
+// SUBST-NOT: @_RNvC3dep13scaled_length
+// SUBST-LABEL: define i64 @_RNvC3app6scaled(
+// SUBST: call i64 @_RNvC3dep7checked(
+// SUBST: ret i64
+// SUBST-NOT: @_RNvC3dep13scaled_length
+
+// The textual MIR has the mode, and gives the same code.
 // RUN: %rrc %s --package-name app --extern dep=%t.rri --emit mir -o %t.mir
 // RUN: %FileCheck %s --check-prefix=MIR < %t.mir
-// MIR: #[inline] pub fn @_RNvC3dep6length(
+// MIR-DAG: #[inline(normal)] pub fn @_RNvC3dep6length(
+// MIR-DAG: #[inline(substitution)] pub fn @_RNvC3dep13scaled_length(
 // RUN: %rrc %t.mir --emit llvm-ir -O none --target-triple x86_64-pc-windows-msvc -o %t.mir.ll
 // RUN: %FileCheck %s --check-prefix=CALLER < %t.mir.ll
+// RUN: %FileCheck %s --check-prefix=SUBST < %t.mir.ll
 
 // In `dep`, each call of the private function `power` that can run has the
 // base 2. The linker can keep this copy for the package `app`, so the copy
@@ -74,10 +86,12 @@ pub fn total(text: dep::Text, count: u64) -> u64 {
     sum
 }
 
+pub fn scaled(text: dep::Text) -> u64 { dep::scaled_length(text, 4) }
+
 #[main]
 pub fn entry() {
     let text = dep::make(3);
     let length = dep::checked_length(text) + dep::plain_length(text) + dep::length(text);
-    if length != 9 || total(text, 1) != 4 { core::intrinsic::panic::panic() };
+    if length != 9 || total(text, 1) != 4 || scaled(text) != 12 { core::intrinsic::panic::panic() };
     if dep::power_of(3, 4) != 81 || dep::power_of_two(4) != 16 { core::intrinsic::panic::panic() }
 }

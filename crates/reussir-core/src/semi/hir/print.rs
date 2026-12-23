@@ -15,6 +15,7 @@
 use pprint::{Doc, Printer as PpPrinter, hardline, indent, pprint};
 use reussir_syntax::kind::{Resolver, TokenKey};
 use reussir_syntax::source::SourceCache;
+use std::fmt::Write as _;
 
 use crate::ir_lex::spell_name;
 use crate::semi::const_eval::{ConstScalar, ConstValue};
@@ -603,8 +604,8 @@ impl<'a> Printer<'a> {
         if self.transform_anchors.contains(&f.def) {
             head.push_str("#[transform_anchor] ");
         }
-        if f.is_inline {
-            head.push_str("#[inline] ");
+        if let Some(mode) = f.inline {
+            let _ = write!(head, "#[inline({})] ", mode.as_str());
         }
         // An interface prototype prints bodyless whatever it carries: the
         // body (and any `ffi` texture) stays home, only the signature — and

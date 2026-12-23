@@ -11,6 +11,8 @@ pub use crate::full::mir::raw::{
     float_path_segs, small_u32, small_u64, small_usize, string_entries,
 };
 
+use crate::semi::hir::InlineMode;
+
 /// The whole HIR program: enough to resume into monomorphization — the record
 /// declarations and trampoline roots mono needs, plus the elaborated functions.
 #[derive(Clone, Debug)]
@@ -278,7 +280,7 @@ pub struct Func {
     /// A `#[lang("…")]` marker naming the language item this declares.
     pub lang: Option<String>,
     pub transform_anchor: bool,
-    pub inline: bool,
+    pub inline: Option<InlineMode>,
     /// A `#[requires("…")]` marker: the registry names of the optional
     /// features the prototype's definition needs.
     pub requires: Vec<String>,

@@ -139,6 +139,7 @@ impl Program {
     }
 
     // The word `at` of the questions.
+    #[inline(substitution)]
     fn word(self: Self, at: u64) -> u64 {
         array::get(self.code, at as i64)
     }

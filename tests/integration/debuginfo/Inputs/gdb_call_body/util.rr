@@ -22,9 +22,20 @@ import core::intrinsic::cell;
 //
 //
 //
-//
+#[inline(substitution)]
 pub fn read(from: Cell<u64>, more: u64) -> u64 {
     let value = cell::get(from);
     let both = value + more;
     both
+}
+
+#[inline(substitution)]
+pub fn above(from: Cell<u64>, limit: u64) -> u64 {
+    let got = read(from, limit);
+    if got > limit {
+        let double = got * 2;
+        double + limit
+    } else {
+        got
+    }
 }

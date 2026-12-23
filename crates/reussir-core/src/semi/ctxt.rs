@@ -20,7 +20,7 @@ use crate::utils::string::StringUniqifier;
 
 use super::fulfill::FulfillCtxt;
 use super::hir;
-use super::hir::{ExprId, Function, VarId};
+use super::hir::{ExprId, Function, InlineMode, VarId};
 
 /// The capability a record declares by default. (Per-use [`crate::semi::ty::Flexivity`]
 /// flexivity is derived from this during coloring.)
@@ -253,7 +253,7 @@ pub struct FuncProto<'tcx> {
     pub self_assoc_tys: Vec<(TokenKey, Ty<'tcx>)>,
     pub is_regional: bool,
     pub is_kernel: bool,
-    pub is_inline: bool,
+    pub inline: Option<InlineMode>,
     pub span: Option<Span>,
     /// The file the function is declared in (spans index it).
     pub file: FileId,
@@ -4340,7 +4340,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         span: Option<Span>,
     ) -> Option<DefId> {
         self.validate_kernel_function(func, span);
-        let is_inline = self.inline_attr(func);
+        let inline = self.inline_attr(func);
         // The block's own module, captured before declaration temporarily
         // switches to the type's path: the member's body scope.
         let impl_module = impl_ctx.map(|_| self.defs.module().to_vec());
@@ -4521,7 +4521,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             self_assoc_tys: impl_ctx.map_or_else(Vec::new, |ctx| ctx.assoc_tys.to_vec()),
             is_regional: func.is_regional,
             is_kernel: func.is_kernel,
-            is_inline,
+            inline,
             span,
             file: self.current_file,
         };
@@ -5444,35 +5444,37 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
     }
 
-    /// Whether `func` is marked `#[inline]`. A misused attribute is reported
-    /// and has no effect.
-    fn inline_attr(&mut self, func: &surface::Function) -> bool {
+    /// The mode of the `#[inline]` attribute of `func`. A misused attribute is
+    /// reported and has no effect.
+    fn inline_attr(&mut self, func: &surface::Function) -> Option<InlineMode> {
         let attrs: Vec<_> = func
             .attributes
             .iter()
             .filter(|a| self.sym(a.name) == "inline")
             .collect();
-        let Some(first) = attrs.first() else {
-            return false;
-        };
+        let first = attrs.first()?;
         let span = Some(first.span);
-        let problem = if attrs.len() > 1 {
-            "duplicate `#[inline]` attribute"
-        } else if !first.args.is_empty() || !first.values.is_empty() || !first.literals.is_empty() {
-            "`#[inline]` takes no arguments"
-        } else if func.body.is_none() {
-            "`#[inline]` requires a function body"
-        } else if func
-            .attributes
-            .iter()
-            .any(|a| matches!(self.sym(a.name), "kernel" | "transform_anchor"))
-        {
-            "`#[inline]` cannot be combined with `#[kernel]` or `#[transform_anchor]`"
-        } else {
-            return true;
+        let only_args = first.values.is_empty() && first.literals.is_empty();
+        let mode = match first.args[..] {
+            [] if only_args => Some(InlineMode::Normal),
+            [mode] if only_args => InlineMode::from_name(self.sym(mode)),
+            _ => None,
+        };
+        let has = |name| func.attributes.iter().any(|a| self.sym(a.name) == name);
+        let problem = match mode {
+            _ if attrs.len() > 1 => "duplicate `#[inline]` attribute",
+            None => "the mode of `#[inline]` must be `normal` or `substitution`",
+            Some(_) if func.body.is_none() => "`#[inline]` requires a function body",
+            Some(_) if has("transform_anchor") => {
+                "`#[inline]` cannot be combined with `#[transform_anchor]`"
+            }
+            Some(InlineMode::Normal) if has("kernel") => {
+                "`#[inline(normal)]` cannot be combined with `#[kernel]`; use `#[inline(substitution)]`"
+            }
+            Some(InlineMode::Normal | InlineMode::Substitution) => return mode,
         };
         self.error(span, problem);
-        false
+        None
     }
 
     fn reject_arc_member(&mut self, record_cap: DefaultCap, fty: Ty<'tcx>, span: Option<Span>) {

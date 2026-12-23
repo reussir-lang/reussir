@@ -120,7 +120,7 @@ fn ordinary_future_done_method_is_a_private_kernel_specialization() {
         r#"
         #[lang("tensor_future")] pub struct Future<T> {}
         impl<T> Future<T> {
-            #[kernel] pub fn done(self: Self) -> T {
+            #[kernel] #[inline(substitution)] pub fn done(self: Self) -> T {
                 core::intrinsic::tensor::async_done(self)
             }
         }
@@ -138,7 +138,7 @@ fn ordinary_future_done_method_is_a_private_kernel_specialization() {
     assert!(text.contains("func.func private @_RI"), "{text}");
     assert!(
         !text.contains("call @_RI"),
-        "simple intrinsic member must inline during codegen: {text}"
+        "the body must replace the call: {text}"
     );
     assert!(text.contains("stablehlo.async_done"), "{text}");
 }
@@ -146,7 +146,7 @@ fn ordinary_future_done_method_is_a_private_kernel_specialization() {
 #[test]
 fn a_kernel_callee_keeps_its_position_at_the_call() {
     let result = lower_with(
-        r#"#[kernel] fn double(x: Tensor<f32>) -> Tensor<f32> {
+        r#"#[kernel] #[inline(substitution)] fn double(x: Tensor<f32>) -> Tensor<f32> {
             core::intrinsic::tensor::add(x, x)
         }
         #[kernel] pub fn run(x: Tensor<f32>) -> Tensor<f32> {

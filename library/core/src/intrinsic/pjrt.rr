@@ -32,16 +32,19 @@ pub fn dim<Device>(device: Device, axis: u64) -> u64;
 
 impl<T, P> DevArray<T, P> {
     /// Copy back to the host, preserving the complete scalar/shape argument T.
+    #[inline(substitution)]
     pub fn download(self: Self) -> T {
         core::intrinsic::pjrt::download(self)
     }
 
     /// Query the logical shape, including uneven sharding's original extents.
+    #[inline(substitution)]
     pub fn dim(self: Self, axis: u64) -> u64 {
         core::intrinsic::pjrt::dim(self, axis)
     }
 
     /// Upload a host scalar or array using this type's placement.
+    #[inline(substitution)]
     pub fn from_host(value: T) -> Self {
         core::intrinsic::pjrt::upload<P>(value)
     }

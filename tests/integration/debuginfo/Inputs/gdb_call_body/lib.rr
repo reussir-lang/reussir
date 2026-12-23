@@ -5,7 +5,7 @@ pub fn twice(n: u64, extra: u64) -> u64 {
     let c = cell::alloc(n);
     let a = util::read(c, extra);
     let b = util::read(c, extra + 1);
-    a + b
+    a + b + util::above(c, extra + 28)
 }
 
 extern "C" trampoline "gdb_call_body_ffi" = twice;

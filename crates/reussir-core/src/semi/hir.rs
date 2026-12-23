@@ -27,6 +27,36 @@ lalrpop_util::lalrpop_mod!(
     "/semi/hir/grammar.rs"
 );
 
+/// How calls to a function marked `#[inline]` are compiled. In both modes, each
+/// codegen unit that calls the function compiles its own copy of the body
+/// (*agentic-note*: design-rri-inline-functions).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlineMode {
+    /// `#[inline]` or `#[inline(normal)]`: LLVM decides whether to inline a
+    /// call.
+    Normal,
+    /// `#[inline(substitution)]`: the lowering to MLIR replaces a call with the
+    /// body. The arguments are still evaluated one time, before the body. A call
+    /// that has no such form, for example a recursive one, stays.
+    Substitution,
+}
+
+impl InlineMode {
+    /// The name of the mode in the attribute.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InlineMode::Normal => "normal",
+            InlineMode::Substitution => "substitution",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        [InlineMode::Normal, InlineMode::Substitution]
+            .into_iter()
+            .find(|mode| mode.as_str() == name)
+    }
+}
+
 /// The qualified path of a bound's trait in the textual HIR/.rri, as owned
 /// segments — structural, so consumers resolve by segment rather than
 /// re-splitting a joined string.
@@ -614,9 +644,8 @@ pub struct Function<'tcx> {
     pub return_ty: Ty<'tcx>,
     pub is_regional: bool,
     pub is_kernel: bool,
-    /// Marked `#[inline]`: a package that calls the function compiles its own
-    /// copy of the body (*agentic-note*: design-rri-inline-functions).
-    pub is_inline: bool,
+    /// The mode of the `#[inline]` attribute, if the function has it.
+    pub inline: Option<InlineMode>,
     pub body: Option<Expr<'tcx>>,
     pub span: Option<Span>,
     /// The file the function is declared in; its spans (and its body's) index
