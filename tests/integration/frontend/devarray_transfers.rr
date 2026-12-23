@@ -9,9 +9,14 @@
 // CHECK-DAG: reussir.array.to_host
 // CHECK-DAG: reussir.array.device_extent
 // CHECK-DAG: memref<?x4xi32, strided<[?, ?], offset: ?>>
+// CHECK-DAG: memref.alloca() : memref<i64>
+// CHECK-DAG: memref.alloca() : memref<f32>
+// CHECK-DAG: memref.alloca() : memref<i1>
 
 import core::intrinsic::pjrt;
 pub fn scalar(x: u64) -> u64 { pjrt::download(pjrt::upload(x)) }
+pub fn scalar_alloc(x: f32) -> DevArray<f32> { pjrt::alloc<DevArray<f32>>(x) }
+pub fn scalar_bool(x: bool) -> bool { pjrt::download(pjrt::upload(x)) }
 pub fn static_shape(x: [f32; 3, 5]) -> [f32; 3, 5] { pjrt::download(pjrt::upload(x)) }
 pub fn dynamic(x: [i32; ?, 4]) -> [i32; ?, 4] { pjrt::download(pjrt::upload(x)) }
 pub fn filled(n: u64) -> DevArray<[i32; ?, 4]> {
