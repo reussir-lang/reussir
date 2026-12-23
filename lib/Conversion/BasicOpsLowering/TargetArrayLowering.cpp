@@ -300,16 +300,18 @@ struct CreateTargetArray : mlir::ConvertOpToLLVMPattern<ReussirArrayCreateOp> {
         size = adaptor.getExtents()[nextExtent++];
         if (indexType != i64Type)
           size = mlir::LLVM::SExtOp::create(rewriter, loc, i64Type, size);
+        // Check every dynamic extent before storing it or calling PJRT.
+        auto zero = constant(rewriter, loc, i64Type, 0);
+        auto nonnegative = mlir::LLVM::ICmpOp::create(
+            rewriter, loc, mlir::LLVM::ICmpPredicate::sge, size, zero);
+        mlir::cf::AssertOp::create(rewriter, loc, nonnegative,
+                                   "target array extent must be nonnegative");
       } else {
         size = constant(rewriter, loc, i64Type, extent);
       }
       if (dimShards[i] != 1) {
         auto divisor = constant(rewriter, loc, i64Type, dimShards[i]);
         auto zero = constant(rewriter, loc, i64Type, 0);
-        auto nonnegative = mlir::LLVM::ICmpOp::create(
-            rewriter, loc, mlir::LLVM::ICmpPredicate::sge, size, zero);
-        mlir::cf::AssertOp::create(rewriter, loc, nonnegative,
-                                   "target array extent must be nonnegative");
         // XLA's physical tile shape is ceil(global / shards). Quotient plus
         // a nonzero-remainder bit avoids overflowing global + shards - 1.
         auto remainder =

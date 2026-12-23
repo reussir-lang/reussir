@@ -65,3 +65,16 @@ module {
     func.func @main(%arg: tensor<4xf32>) -> tensor<4xf32> { return %arg : tensor<4xf32> }
   }
 }
+// -----
+#s = #ifrt.sharding_param<1 to [0] on 1>
+!I = !ifrt.array<tensor<?xf32>, #s, [0]>
+module {
+  func.func @raw_dynamic_input(%input: !I) attributes {ifrt.function} {
+    // CHECK: dynamic runtime inputs must come from array.to_ifrt
+    %done = ifrt.Call @kernel::@main(%input) on devices [0] : (!I) -> ()
+    return
+  }
+  module @kernel attributes {sym_visibility = "private"} {
+    func.func @main(%arg: tensor<?xf32>) { return }
+  }
+}
