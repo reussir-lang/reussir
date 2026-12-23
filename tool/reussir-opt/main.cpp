@@ -86,6 +86,9 @@ int main(int argc, char **argv) {
     return reussir::createReussirConvertToLLVMPass();
   });
   mlir::registerPass([]() -> std::unique_ptr<mlir::Pass> {
+    return reussir::createReussirDebugInfoConversionPass();
+  });
+  mlir::registerPass([]() -> std::unique_ptr<mlir::Pass> {
     return reussir::createReussirClosureBetaReductionPass();
   });
   mlir::registerPass([]() -> std::unique_ptr<mlir::Pass> {

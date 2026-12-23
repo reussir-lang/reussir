@@ -3963,9 +3963,7 @@ struct ReussirTrampolineOpConversionPattern
     // `DBGSubprogramAttr`, just as for a source function's `func.func`: that
     // describes the entry function itself, so its body takes the plain
     // declaration position.
-    mlir::Location loc = op.getLoc();
-    if (auto fused = mlir::dyn_cast<mlir::FusedLocWith<DBGSubprogramAttr>>(loc))
-      loc = mlir::FusedLoc::get(op.getContext(), fused.getLocations());
+    mlir::Location loc = withoutSubprogram(op.getLoc());
     // The wrapper copies arguments/results through memory; instrument it
     // like the functions it fronts.
     inheritSanitizerPassthrough(op->getParentOfType<mlir::ModuleOp>(),

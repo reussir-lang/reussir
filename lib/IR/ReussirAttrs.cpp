@@ -79,6 +79,14 @@ mlir::LogicalResult CoverageMapAttr::verify(
   return mlir::success();
 }
 
+mlir::Location withoutSubprogram(mlir::Location functionLoc) {
+  auto fused =
+      llvm::dyn_cast<mlir::FusedLocWith<DBGSubprogramAttr>>(functionLoc);
+  if (!fused)
+    return functionLoc;
+  return mlir::FusedLoc::get(functionLoc.getContext(), fused.getLocations());
+}
+
 //===----------------------------------------------------------------------===//
 // ReussirDialect Attributes Registration
 //===----------------------------------------------------------------------===//

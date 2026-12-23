@@ -1,12 +1,18 @@
 //! Source kernels must lower exclusively to tensor SSA and StableHLO control flow.
-use reussir_backend::melior::ir::operation::OperationLike;
+use reussir_backend::melior::ir::Module;
+use reussir_backend::melior::ir::operation::{OperationLike, OperationPrintingFlags};
 use reussir_codegen::lower::{LinkagePolicy, lower_program};
+use reussir_codegen::source::SourceCache;
 use reussir_core::full::mono::monomorphize;
 use reussir_core::{in_arena, semi::elaborate, surface};
 #[path = "../src/testing.rs"]
 mod testing;
 
 fn lower(source: &str) -> Result<String, String> {
+    lower_with(source, |module| module.as_operation().to_string())
+}
+
+fn lower_with(source: &str, print: impl Fn(&Module<'_>) -> String) -> Result<String, String> {
     let context = testing::context();
     in_arena(|tcx| {
         let interner = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
@@ -17,14 +23,24 @@ fn lower(source: &str) -> Result<String, String> {
         assert!(!elab.has_errors(), "elaboration errors: {:?}", elab.reports);
         let (program, reports) = monomorphize(&elab.mono_input());
         assert!(reports.is_empty(), "mono errors: {reports:?}");
-        let module = lower_program(&context, tcx, &program, None, None, LinkagePolicy::Jit, &[])
-            .map_err(|e| e.to_string())?;
+        let mut files = SourceCache::new();
+        files.add_file("kernel.rr", source);
+        let module = lower_program(
+            &context,
+            tcx,
+            &program,
+            Some(&files),
+            None,
+            LinkagePolicy::Jit,
+            &[],
+        )
+        .map_err(|e| e.to_string())?;
         assert!(
             module.as_operation().verify(),
             "invalid kernel IR: {}",
             module.as_operation()
         );
-        Ok(module.as_operation().to_string())
+        Ok(print(&module))
     })
 }
 fn enabled() -> bool {
@@ -125,6 +141,30 @@ fn ordinary_future_done_method_is_a_private_kernel_specialization() {
         "simple intrinsic member must inline during codegen: {text}"
     );
     assert!(text.contains("stablehlo.async_done"), "{text}");
+}
+
+#[test]
+fn a_kernel_callee_keeps_its_position_at_the_call() {
+    let result = lower_with(
+        r#"#[kernel] fn double(x: Tensor<f32>) -> Tensor<f32> {
+            core::intrinsic::tensor::add(x, x)
+        }
+        #[kernel] pub fn run(x: Tensor<f32>) -> Tensor<f32> {
+            double(x)
+        }"#,
+        |module| {
+            let flags = OperationPrintingFlags::new()
+                .enable_debug_info(true, false)
+                .use_local_scope();
+            module.as_operation().to_string_with_flags(flags).unwrap()
+        },
+    );
+    if !enabled() {
+        return;
+    }
+    let text = result.unwrap();
+    let call = r#"loc(callsite("kernel.rr":2:13 to :47 at "kernel.rr":5:13 to :22))"#;
+    assert!(text.contains(call), "{text}");
 }
 
 #[test]

@@ -1,0 +1,19 @@
+// REQUIRES: gdb
+// UNSUPPORTED: windows
+// RUN: %rrc --package-root %S/Inputs/gdb_call_body --package-name app -O none -g --relocation-mode pic -o %t.o
+// RUN: %cc %t.o %S/gdb_call_body.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %gdb -x %S/gdb_call_body.gdb %t.exe | %FileCheck %s
+
+// `twice` in `lib.rr` calls `read` in `util.rr` two times, and codegen puts the
+// body of `read` in place of each call. gdb must show `read` as a function with
+// its own file, parameters and locals, once for each call.
+
+// CHECK: Breakpoint 1{{.*}}read (more=2) at {{.*}}util.rr:28
+// CHECK: #0 {{.*}}read (more=2) at {{.*}}util.rr:28
+// CHECK-NEXT: #1 {{.*}}twice (n=40, extra=2) at {{.*}}lib.rr:6
+// CHECK: more = 2
+// CHECK: value = 40
+// CHECK: #0 {{.*}}read (more=3) at {{.*}}util.rr:28
+// CHECK-NEXT: #1 {{.*}}twice (n=40, extra=2) at {{.*}}lib.rr:7
+// CHECK: more = 3
+// CHECK: value = 40

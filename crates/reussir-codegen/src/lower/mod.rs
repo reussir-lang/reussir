@@ -433,7 +433,8 @@ pub fn lower_unit<'c, 'tcx>(
     let sanitize_attrs = sanitizer_attr_strings(sanitizers);
     let lowerer = Lowerer::new(context, tcx, program, source, names, linkage)
         .with_unit(unit)
-        .with_sanitize_attrs(sanitize_attrs.clone());
+        .with_sanitize_attrs(sanitize_attrs.clone())
+        .with_source_coverage(source_coverage);
     lowerer.set_module_debug_attrs(&mut module);
     // Backend passes that create functions after codegen (outlined closure
     // bodies, drop/acquire glue, trampolines) read this module attribute and

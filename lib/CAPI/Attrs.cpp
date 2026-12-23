@@ -79,10 +79,13 @@ reussirDBGRecordTypeAttrGet(MlirContext context, intptr_t nMembers,
 MlirAttribute reussirDBGSubprogramAttrGet(MlirContext context,
                                           MlirAttribute rawName,
                                           intptr_t nTypeParams,
-                                          MlirAttribute const *typeParams) {
+                                          MlirAttribute const *typeParams,
+                                          MlirLocation declaration) {
   auto params = mlir::ArrayAttr::get(unwrap(context),
                                      unwrapAttrs(nTypeParams, typeParams));
-  return wrap(DBGSubprogramAttr::get(unwrap(context), str(rawName), params));
+  return wrap(DBGSubprogramAttr::get(
+      unwrap(context), str(rawName), params,
+      llvm::dyn_cast<mlir::FileLineColRange>(unwrap(declaration))));
 }
 
 MlirAttribute reussirDBGBoxedTypeAttrGet(MlirContext context,

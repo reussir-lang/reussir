@@ -231,15 +231,26 @@ def Reussir_DBGRecordType : ReussirAttr<"DBGRecordType", "dbg_recordtype"> {
   }];
 }
 def Reussir_DBGSubprogram : ReussirAttr<"DBGSubprogram", "dbg_subprogram"> {
-  let description = "Debug subprogram attribute";
-  let parameters = (ins "::mlir::StringAttr":$rawName,
-      "::mlir::ArrayAttr":$typeParams
+  let summary = "Debug subprogram attribute";
+  let description = [{
+    The metadata of the fused location of a function. It is also the metadata
+    of each location in the body of a function that is lowered at a call:
 
-  );
+    ```
+    callsite(fused<callee>[position] at fused<caller>[call position])
+    ```
+
+    The caller does not have the location of the callee, so `declaration`
+    gives the position of the declaration.
+  }];
+  let parameters = (ins "::mlir::StringAttr":$rawName,
+      "::mlir::ArrayAttr":$typeParams,
+      OptionalParameter<"::mlir::FileLineColRange">:$declaration);
   let assemblyFormat = [{
     `<`
         `raw_name` `:` $rawName `,`
         `type_params` `:` $typeParams
+        (`,` `declaration` `:` $declaration^)?
     `>`
   }];
 }

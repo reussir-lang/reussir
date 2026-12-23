@@ -51,6 +51,7 @@ use smallvec::SmallVec;
 
 use crate::source::{FileId, SourceCache};
 
+use super::debug::DebugScope;
 use super::ty::{TypeCtx, field_link_element, is_unit, num_class, regional_capability};
 use super::{LinkagePolicy, LoweringError, Result, err};
 
@@ -282,10 +283,14 @@ pub(super) struct Lowerer<'c, 'p, 'tcx> {
     /// node), so every op a node emits shares that node's source position.
     cur_loc: RefCell<Location<'c>>,
     /// The file the current function's spans index (functions from different
-    /// files share one module); set by [`function`](Self::function) and, for
-    /// a trampoline, by [`trampoline_location`](Self::trampoline_location).
+    /// files share one module); set by [`function`](Self::function).
     pub(super) cur_file: std::cell::Cell<FileId>,
     cur_symbol: std::cell::Cell<Option<mir::Symbol>>,
+    /// The function that [`location`](Self::location) puts each position in.
+    pub(super) scope: std::cell::Cell<DebugScope<'c>>,
+    /// Keep each call as a call. Source coverage counts the lines of a function
+    /// in the function itself.
+    keep_calls: bool,
     /// The codegen unit being emitted; functions outside it lower to
     /// declarations (see [`super::CodegenUnit`]).
     unit: super::CodegenUnit,
@@ -327,6 +332,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             cur_loc: RefCell::new(Location::unknown(context)),
             cur_file: std::cell::Cell::new(FileId::ROOT),
             cur_symbol: std::cell::Cell::new(None),
+            scope: std::cell::Cell::default(),
+            keep_calls: false,
             unit: super::CodegenUnit { index: 0, count: 1 },
             dbg_types: super::debug::DebugTypeCache::new(),
             string_payloads: program
@@ -379,6 +386,13 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         self
     }
 
+    /// Prepare the module for source coverage (see
+    /// [`keep_calls`](Self::keep_calls)).
+    pub(super) fn with_source_coverage(mut self, source_coverage: bool) -> Self {
+        self.keep_calls = source_coverage;
+        self
+    }
+
     /// Whether debug info should be emitted (both a source map and a name
     /// resolver were supplied).
     pub(super) fn debug_enabled(&self) -> bool {
@@ -390,14 +404,21 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         *self.cur_loc.borrow()
     }
 
-    /// Resolve a MIR span (an offset into the current function's file) to a
-    /// `FileLineColRange`, or `unknown` without a source cache or span — or when
-    /// the file's content could not be obtained (a re-ingested dump whose
-    /// source is virtual or missing), since offsets then resolve to nothing.
+    /// The location of a MIR span of the current function, in its
+    /// [`scope`](Self::scope).
     pub(super) fn location(&self, span: Option<Span>) -> Location<'c> {
+        self.scope
+            .get()
+            .locate(self.context, self.position(self.cur_file.get(), span))
+    }
+
+    /// Resolve a MIR span (an offset into `file`) to a `FileLineColRange`, or
+    /// `unknown` without a source cache or span — or when the file's content
+    /// could not be obtained (a re-ingested dump whose source is virtual or
+    /// missing), since offsets then resolve to nothing.
+    pub(super) fn position(&self, file: FileId, span: Option<Span>) -> Location<'c> {
         match (self.source, span) {
-            (Some(cache), Some(span)) if cache.is_available(self.cur_file.get()) => {
-                let file = self.cur_file.get();
+            (Some(cache), Some(span)) if cache.is_available(file) => {
                 let (start_line, start_col) = cache.line_col(file, span.start as usize);
                 let (end_line, end_col) = cache.line_col(file, span.end as usize);
                 Location::file_line_col_range(
@@ -433,6 +454,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         // `location` below resolves against it.
         self.cur_file.set(func.file);
         self.cur_symbol.set(Some(func.symbol));
+        self.scope.set(self.function_scope(func));
         if func.is_kernel {
             return Err(LoweringError::at_source(
                 "a kernel function must use kernel SSA lowering",
@@ -1294,6 +1316,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     ));
                 }
                 if !regional
+                    && !self.keep_calls
                     && let Some(function) = function
                     && let Some(body) = super::intrinsic_wrapper_body(function)
                 {
@@ -1319,7 +1342,9 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     let saved_temps = self.temp_tys.replace(FxHashMap::default());
                     let saved_file = self.cur_file.replace(function.file);
                     let saved_symbol = self.cur_symbol.replace(Some(function.symbol));
+                    let saved_scope = self.scope.replace(self.callee_scope(function));
                     let result = (|| {
+                        self.tag_arguments(function, arguments.iter().copied().flatten());
                         let mut frame = Env::new(None, false);
                         for (parameter, argument) in function.params.iter().zip(arguments) {
                             self.bind_var_ty(parameter.var, parameter.ty);
@@ -1342,6 +1367,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     })();
                     self.cur_file.set(saved_file);
                     self.cur_symbol.set(saved_symbol);
+                    self.scope.set(saved_scope);
                     self.temp_tys.replace(saved_temps);
                     self.var_tys.replace(saved_vars);
                     self.ownership.replace(saved_ownership);
