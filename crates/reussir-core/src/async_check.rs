@@ -2,6 +2,15 @@
 use crate::intrinsic::TensorFn;
 use crate::semi::ty::{DYNAMIC_EXTENT, Ty, TyKind};
 
+fn check_tensor(t: Ty<'_>) -> Result<(), String> {
+    if matches!(t.kind(), TyKind::Tensor { .. })
+        && let Some(reason) = crate::semi::ty_eval::kernel_type_rejection(t)
+    {
+        return Err(reason.into());
+    }
+    Ok(())
+}
+
 pub fn tensor_op(op: TensorFn, result: Ty<'_>, args: &[Ty<'_>]) -> Result<(), String> {
     let error = |s: &str| Err(s.replace("dynamic_slice", op.as_str()));
     match op {
@@ -12,6 +21,7 @@ pub fn tensor_op(op: TensorFn, result: Ty<'_>, args: &[Ty<'_>]) -> Result<(), St
                 && ps[0] == result
                 && (matches!(result.kind(), TyKind::Tensor { .. }) || result.is_open())
             {
+                check_tensor(result)?;
                 return Ok(());
             }
             error(
@@ -23,6 +33,7 @@ pub fn tensor_op(op: TensorFn, result: Ty<'_>, args: &[Ty<'_>]) -> Result<(), St
                 && *input == result
                 && (matches!(input.kind(), TyKind::Tensor { .. }) || input.is_open())
             {
+                check_tensor(*input)?;
                 Ok(())
             } else {
                 error(
@@ -34,6 +45,8 @@ pub fn tensor_op(op: TensorFn, result: Ty<'_>, args: &[Ty<'_>]) -> Result<(), St
             let [input, starts] = args else {
                 return error("dynamic_slice requires input and start-index tuple");
             };
+            check_tensor(*input)?;
+            check_tensor(result)?;
             if input.is_open() || result.is_open() {
                 return Ok(());
             }
@@ -42,7 +55,10 @@ pub fn tensor_op(op: TensorFn, result: Ty<'_>, args: &[Ty<'_>]) -> Result<(), St
             else {
                 return error("dynamic_slice input and result must be Tensor types");
             };
-            if ie != re {
+            if (id.is_empty() && ie.is_open()) || (rd.is_empty() && re.is_open()) {
+                return Ok(());
+            }
+            if !ie.is_open() && !re.is_open() && ie != re {
                 return error("dynamic_slice input and result element types must match");
             }
             if id.len() != rd.len() {
@@ -79,8 +95,14 @@ pub fn tensor_op(op: TensorFn, result: Ty<'_>, args: &[Ty<'_>]) -> Result<(), St
                         );
                     }
                 };
-                if !(matches!(e.kind(), TyKind::Int(_)) || e.is_open()) {
+                if e.is_open() {
+                    continue;
+                }
+                if !matches!(e.kind(), TyKind::Int(_)) {
                     return error("dynamic_slice indices must have integer element types");
+                }
+                if let Some(reason) = crate::semi::ty_eval::tensor_element_rejection(e) {
+                    return Err(reason.into());
                 }
                 if integer.is_some_and(|prev| prev != e) {
                     return error("dynamic_slice indices must share one integer type");
@@ -491,6 +513,40 @@ mod tests {
                         || error.contains("single-payload Future"),
                     "{error}"
                 );
+            }
+        });
+    }
+
+    #[test]
+    fn async_tensor_op_handles_open_indices_and_rejects_bad_elements_or_extents() {
+        use crate::intrinsic::TensorFn;
+        use crate::semi::ty::{GenericId, IntTy, TyKind};
+        in_arena(|tcx| {
+            let f32_ty = tcx.mk_fp(crate::semi::ty::FpTy::Ieee(32));
+            let i64_ty = tcx.mk_int(IntTy::Signed(64));
+            let i128_ty = tcx.mk_int(IntTy::Signed(128));
+            let open = tcx.mk_generic(GenericId(0));
+            let mat = tcx.mk_tensor(f32_ty, &[4, 4]);
+            let out = tcx.mk_tensor(f32_ty, &[2, 2]);
+            let open_idx = tcx.mk_tensor(open, &[]);
+            for starts in [
+                tcx.mk_tuple(&[open_idx, i64_ty]),
+                tcx.mk_tuple(&[i64_ty, open_idx]),
+            ] {
+                assert!(super::tensor_op(TensorFn::DynamicSlice, out, &[mat, starts]).is_ok());
+            }
+            let bad_idx = tcx.mk_tuple(&[i128_ty, i128_ty]);
+            assert!(super::tensor_op(TensorFn::DynamicSlice, out, &[mat, bad_idx]).is_err());
+            let bad_elem = tcx.mk_tensor(i128_ty, &[2]);
+            let bad_dim = tcx.mk_tensor(f32_ty, &[i64::MAX as u64 + 1]);
+            for bad in [bad_elem, bad_dim] {
+                let fut = tcx.mk(TyKind::Future(tcx.alloc_slice(&[bad])));
+                assert!(super::tensor_op(TensorFn::AsyncDone, bad, &[fut]).is_err());
+                assert!(
+                    super::tensor_op(TensorFn::CollectivePermute, bad, &[bad, i64_ty]).is_err()
+                );
+                let idx = tcx.mk_tuple(&[i64_ty]);
+                assert!(super::tensor_op(TensorFn::DynamicSlice, bad, &[bad, idx]).is_err());
             }
         });
     }

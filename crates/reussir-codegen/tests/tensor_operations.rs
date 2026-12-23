@@ -47,6 +47,7 @@ fn initialization_arithmetic_comparison_and_dot_verify() {
         #[kernel] pub fn vm(a:Tensor<[f32;3]>, b:Tensor<[f32;3,4]>) -> Tensor<[f32;4]> { tensor::dot(a,b) }
         #[kernel] pub fn mv(a:Tensor<[f32;2,3]>, b:Tensor<[f32;3]>) -> Tensor<[f32;2]> { tensor::dot(a,b) }
         #[kernel] pub fn tr(a:Tensor<[f32;2,3]>) -> Tensor<[f32;3,2]> { tensor::transpose(a) }
+        #[kernel] pub fn scalar_sel(c:bool, a:Tensor<[f32;2]>, b:Tensor<[f32;2]>) -> Tensor<[f32;2]> { tensor::select(c,a,b) }
     "#,
     );
     if !enabled() {
@@ -107,8 +108,13 @@ fn every_supported_numeric_element_verifies_without_changing_signedness() {
     for ty in [
         "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f16", "bfloat16", "f32", "f64",
     ] {
+        let op = if ty.starts_with('u') {
+            "x"
+        } else {
+            "core::intrinsic::tensor::abs(x)"
+        };
         let source = format!(
-            "#[kernel] pub fn run(x:Tensor<[{ty};2,2]>)->Tensor<[{ty};2,2]> {{ core::intrinsic::tensor::dot(x,x) + core::intrinsic::tensor::iota<Tensor<[{ty};2,2]>>(0) }}"
+            "#[kernel] pub fn run(x:Tensor<[{ty};2,2]>)->Tensor<[{ty};2,2]> {{ core::intrinsic::tensor::dot({op},x) + core::intrinsic::tensor::iota<Tensor<[{ty};2,2]>>(0) }}"
         );
         let result = lower(&source);
         if enabled() {
