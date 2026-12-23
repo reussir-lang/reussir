@@ -77,17 +77,22 @@ unsafe extern "C" fn execute(args: *mut PJRT_LoadedExecutable_Execute_Args) -> *
         options.struct_size,
         PJRT_ExecuteOptions_STRUCT_SIZE as usize
     );
+    unsafe fn c_slice<'a, T>(ptr: *const T, len: usize) -> &'a [T] {
+        if len == 0 {
+            assert!(ptr.is_null());
+            return &[];
+        }
+        unsafe { std::slice::from_raw_parts(ptr, len) }
+    }
     let indices = unsafe {
-        std::slice::from_raw_parts(
+        c_slice(
             options.non_donatable_input_indices,
             options.num_non_donatable_input_indices,
         )
     };
     *state.non_donatable.borrow_mut() = indices.to_vec();
     *state.inputs.borrow_mut() = (0..args.num_devices)
-        .map(|device| unsafe {
-            std::slice::from_raw_parts(*args.argument_lists.add(device), args.num_args).to_vec()
-        })
+        .map(|device| unsafe { c_slice(*args.argument_lists.add(device), args.num_args).to_vec() })
         .collect();
     if state.failure == Failure::Launch {
         return ptr::dangling_mut();

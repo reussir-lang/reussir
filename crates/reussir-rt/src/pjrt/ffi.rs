@@ -72,7 +72,7 @@ impl HostLayout {
                 ));
             }
             return Ok(Layout::Strides(unsafe {
-                dimensions(self.byte_strides, self.rank)
+                borrowed_slice(self.byte_strides, self.rank)?
             }));
         }
         unsafe {
@@ -100,18 +100,14 @@ unsafe fn tiled_layout<'a>(
             "PjRt layout requires a dimension order",
         ));
     }
-    let sizes = if num_tiles == 0 {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(tile_sizes, num_tiles) }
-    };
+    let sizes = unsafe { borrowed_slice(tile_sizes, num_tiles)? };
     let count = sizes
         .iter()
         .try_fold(0usize, |n, &size| n.checked_add(size))
         .ok_or_else(|| super::Error::local("PjRt tile dimension count overflow"))?;
     Layout::new(
-        unsafe { dimensions(order, rank) },
-        unsafe { dimensions(tiles, count) },
+        unsafe { borrowed_slice(order, rank)? },
+        unsafe { borrowed_slice(tiles, count)? },
         sizes,
     )
 }
@@ -210,13 +206,9 @@ pub struct LaunchRequest {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn __reussir_pjrt_launch(request: *const LaunchRequest) {
     unsafe fn borrowed<'a, T>(ptr: *const T, count: usize) -> &'a [T] {
-        if count == 0 {
-            &[]
-        } else {
-            unsafe { slice::from_raw_parts(ptr, count) }
-        }
+        checked(unsafe { borrowed_slice(ptr, count) })
     }
-    let r = unsafe { &*request };
+    let (r, outputs) = checked(unsafe { validate_launch(request) });
     let shapes = unsafe { borrowed(r.arguments, r.input_count) }
         .iter()
         .map(|shape| unsafe { borrowed(shape.dimensions, shape.rank) }.to_vec())
@@ -237,18 +229,43 @@ pub unsafe extern "C" fn __reussir_pjrt_launch(request: *const LaunchRequest) {
             r.output_count,
         )
     });
-    for (i, shards) in results.iter().enumerate() {
-        unsafe { std::ptr::copy_nonoverlapping(shards.as_ptr(), *r.outputs.add(i), shards.len()) };
+    for (shards, &slot) in results.iter().zip(outputs) {
+        if !shards.is_empty() {
+            unsafe { std::ptr::copy_nonoverlapping(shards.as_ptr(), slot, shards.len()) };
+        }
     }
 }
 
 // A rank-zero shape is allowed to have a null dimensions pointer.
 unsafe fn dimensions<'a>(dims: *const i64, rank: usize) -> &'a [i64] {
-    if rank == 0 {
-        &[]
+    checked(unsafe { borrowed_slice(dims, rank) })
+}
+
+// Zero-length C arrays may pass null; nonzero counts require a non-null pointer.
+unsafe fn borrowed_slice<'a, T>(ptr: *const T, count: usize) -> Result<&'a [T]> {
+    if count == 0 {
+        Ok(&[])
+    } else if ptr.is_null() {
+        Err(super::Error::local("null PjRt array with nonzero count"))
     } else {
-        unsafe { slice::from_raw_parts(dims, rank) }
+        Ok(unsafe { slice::from_raw_parts(ptr, count) })
     }
+}
+
+unsafe fn validate_launch<'a>(
+    req: *const LaunchRequest,
+) -> Result<(&'a LaunchRequest, &'a [*mut *mut sys::PJRT_Buffer])> {
+    let r = unsafe { req.as_ref() }.ok_or_else(|| super::Error::local("null launch request"))?;
+    let outputs = unsafe { borrowed_slice(r.outputs, r.output_count)? };
+    if outputs.iter().any(|s| s.is_null()) {
+        return Err(super::Error::local("null launch output slot"));
+    }
+    Ok((r, outputs))
+}
+
+#[allow(clippy::useless_conversion)]
+fn buffer_type(t: u32) -> sys::PJRT_Buffer_Type {
+    checked(sys::PJRT_Buffer_Type::try_from(t).map_err(|_| super::Error::local("bad element_type")))
 }
 
 /// Return an owned, uninitialized device buffer. `element_type` is PJRT_Buffer_Type;
@@ -268,7 +285,7 @@ pub unsafe extern "C" fn __reussir_pjrt_array_allocate(
     };
     checked(Buffer::allocate(
         device,
-        element_type,
+        buffer_type(element_type),
         unsafe { dimensions(dims, rank) },
         allocation,
     ))
@@ -288,6 +305,9 @@ pub unsafe extern "C" fn __reussir_pjrt_array_dimensions(
     dims: *mut i64,
     rank: usize,
 ) {
+    if rank != 0 {
+        checked(super::api::non_null(dims, "dimensions"));
+    }
     let context = checked(super::context::get());
     checked(unsafe { buffer.dimensions(context.api, dims, rank) });
 }
@@ -320,9 +340,9 @@ pub unsafe extern "C" fn __reussir_pjrt_array_from_host(
     checked(unsafe {
         Buffer::from_host(
             device,
-            element_type,
+            buffer_type(element_type),
             dimensions(dims, rank),
-            data,
+            checked(super::api::non_null(data.cast_mut(), "host data")).as_ptr(),
             strides,
             allocation,
         )
@@ -340,6 +360,7 @@ pub unsafe extern "C" fn __reussir_pjrt_array_to_host(
     bytes: usize,
     layout: *const HostLayout,
 ) {
+    checked(super::api::non_null(data, "host data"));
     let layout = checked(unsafe { host_layout(layout) });
     checked(unsafe { buffer.to_host(data, bytes, layout.as_ref()) });
 }
@@ -362,11 +383,13 @@ pub unsafe extern "C" fn __reussir_pjrt_array_from_host_shard(
     dim_shards: *const i64,
     coordinates: *const i64,
 ) -> Buffer {
+    let data = checked(super::api::non_null(data.cast_mut(), "host data")).as_ptr();
     let shard = checked(super::transfer::Shard::new(
         unsafe { dimensions(global_dims, rank) },
         unsafe { dimensions(dim_shards, rank) },
         unsafe { dimensions(coordinates, rank) },
     ));
+    let dims = super::api::slice_ptr(&shard.dims);
     if shard.needs_padding() {
         let packed =
             checked(unsafe { shard.pack(data, dimensions(byte_strides, rank), element_bytes) });
@@ -374,7 +397,7 @@ pub unsafe extern "C" fn __reussir_pjrt_array_from_host_shard(
             __reussir_pjrt_array_from_host(
                 device,
                 element_type,
-                shard.dims.as_ptr(),
+                dims,
                 rank,
                 packed.as_ptr().cast(),
                 std::ptr::null(),
@@ -387,7 +410,7 @@ pub unsafe extern "C" fn __reussir_pjrt_array_from_host_shard(
         __reussir_pjrt_array_from_host(
             device,
             element_type,
-            shard.dims.as_ptr(),
+            dims,
             rank,
             data.byte_offset(offset),
             byte_strides,
@@ -410,6 +433,7 @@ pub unsafe extern "C" fn __reussir_pjrt_array_to_host_shard(
     dim_shards: *const i64,
     coordinates: *const i64,
 ) {
+    checked(super::api::non_null(data, "host data"));
     let shard = checked(super::transfer::Shard::new(
         unsafe { dimensions(global_dims, rank) },
         unsafe { dimensions(dim_shards, rank) },
@@ -485,6 +509,24 @@ mod tests {
             let overflow = [usize::MAX, 1];
             layout.tile_dim_sizes = overflow.as_ptr();
             assert!(layout.layout().is_err());
+            layout.tile_dim_sizes = std::ptr::null();
+            assert!(layout.layout().is_err());
+            layout.tile_dim_sizes = sizes.as_ptr();
+            layout.tile_dims = std::ptr::null();
+            assert!(layout.layout().is_err());
+            let mut req: LaunchRequest = std::mem::zeroed();
+            let (mut buf, mut null_slot) = (std::ptr::null_mut(), std::ptr::null_mut());
+            let mut ok_slot = &raw mut buf;
+            assert!(validate_launch(std::ptr::null()).is_err());
+            req.output_count = 1;
+            assert!(validate_launch(&req).is_err());
+            req.outputs = &raw mut null_slot;
+            assert!(validate_launch(&req).is_err());
+            req.outputs = &raw mut ok_slot;
+            assert!(validate_launch(&req).is_ok());
+            assert!(borrowed_slice::<u8>(std::ptr::null(), 64).is_err());
+            let empty: &[i64] = borrowed_slice(std::ptr::null(), 0).unwrap();
+            assert!(empty.is_empty());
         }
     }
 }
