@@ -31,12 +31,14 @@ use reussir_core::surface::{Span, Visibility};
 
 pub(super) struct KernelEnv<'c, 'b> {
     pub(super) vars: IndexMap<VarId, Vec<Value<'c, 'b>>>,
+    token: Option<Type<'c>>,
     pub(super) is_kernel: bool,
 }
 impl<'c, 'b> KernelEnv<'c, 'b> {
     pub(super) fn new() -> Self {
         Self {
             vars: IndexMap::new(),
+            token: None,
             is_kernel: true,
         }
     }
@@ -46,8 +48,15 @@ impl<'c, 'b> KernelEnv<'c, 'b> {
     where
         'b: 's,
     {
+        let mut vars = self.vars.clone();
+        // Exclude outer Future bindings so control regions cannot consume them.
+        vars.retain(|_, vs| {
+            vs.iter()
+                .all(|v| v.r#type().is_ranked_tensor() || Some(v.r#type()) == self.token)
+        });
         let mut nested = KernelEnv {
-            vars: self.vars.clone(),
+            vars,
+            token: self.token,
             is_kernel: self.is_kernel,
         };
         f(&mut nested)
@@ -289,9 +298,12 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
         let region = Region::new();
         let loc = self.loc(function.body.and_then(|b| b.span));
         if let Some(body) = function.body.filter(|_| unit.is_home(symbol)) {
+            reussir_core::async_check::check_kernel_futures(&function.params, body, true)
+                .map_err(|e| self.error(e, body.span))?;
             let args: Vec<_> = inputs_flat.iter().map(|t| (*t, loc)).collect();
             let block = Block::new(&args);
             let mut env = KernelEnv::new();
+            env.token = stablehlo_token(self.context);
             let mut offset = 0;
             for (param, types) in function.params.iter().zip(&inputs) {
                 let values = (offset..offset + types.len())
