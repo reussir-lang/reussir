@@ -147,6 +147,9 @@ fn contains_bigint(ty: Ty<'_>) -> bool {
 pub struct Function<'tcx> {
     pub symbol: Symbol,
     pub transform_anchor: bool,
+    /// Marked `#[inline]`: each codegen unit that calls the function compiles
+    /// its own copy (*agentic-note*: design-rri-inline-functions).
+    pub is_inline: bool,
     pub visibility: Visibility,
     /// The symbol must stay externally linkable even when private: the
     /// function is reachable from a generic body another compilation may

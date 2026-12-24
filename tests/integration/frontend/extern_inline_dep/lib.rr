@@ -1,0 +1,27 @@
+// The dependency behind extern_inline.rr.
+
+pub struct Text { words: [u64; ?], length: u64 }
+
+pub fn make(length: u64) -> Text {
+    Text { words: core::intrinsic::array::splat::<[u64; ?]>(length, 0), length: length }
+}
+
+fn checked(length: u64) -> u64 {
+    if length > 1000 { core::intrinsic::panic::panic() } else { length }
+}
+
+#[inline]
+pub fn length(text: Text) -> u64 { text.length }
+
+#[inline]
+pub fn checked_length(text: Text) -> u64 { checked(text.length) }
+
+pub fn plain_length(text: Text) -> u64 { length(text) }
+
+#[inline]
+fn power(base: u64, n: u64) -> u64 { if n == 0 { 1 } else { base * power(base, n - 1) } }
+
+#[inline]
+pub fn power_of(base: u64, n: u64) -> u64 { power(base, n) }
+
+pub fn power_of_two(n: u64) -> u64 { power(2, n) }

@@ -603,6 +603,9 @@ impl<'a> Printer<'a> {
         if self.transform_anchors.contains(&f.def) {
             head.push_str("#[transform_anchor] ");
         }
+        if f.is_inline {
+            head.push_str("#[inline] ");
+        }
         // An interface prototype prints bodyless whatever it carries: the
         // body (and any `ffi` texture) stays home, only the signature — and
         // through it the externally-linkable symbol — crosses.

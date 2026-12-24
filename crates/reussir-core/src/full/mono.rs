@@ -775,6 +775,7 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
         functions.push(mir::Function {
             symbol,
             transform_anchor: input.transform_anchors.contains(&func.def),
+            is_inline: func.is_inline,
             visibility: func.visibility,
             mono_exported: exports.contains(&func.def),
             is_regional: func.is_regional,
@@ -1597,6 +1598,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         self.synthetic_fns.push(mir::Function {
             symbol,
             transform_anchor: false,
+            is_inline: false,
             visibility: crate::surface::Visibility::Private,
             mono_exported: false,
             is_regional: false,
@@ -1951,6 +1953,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         self.synthetic_fns.push(mir::Function {
             symbol: callee,
             transform_anchor: false,
+            is_inline: false,
             visibility: crate::surface::Visibility::Private,
             mono_exported: false,
             is_regional: false,
@@ -5733,6 +5736,36 @@ mod tests {
                     !symbols(full).iter().any(|s| s.contains("unused")),
                     "uncalled imports must not seed: {:?}",
                     symbols(full)
+                );
+            },
+        );
+    }
+
+    /// An imported `#[inline]` function has its body in the consumer; the
+    /// private function that it calls stays a declaration.
+    #[test]
+    fn imported_inline_functions_keep_the_body() {
+        mono_with_dep(
+            "fn step(x: i64) -> i64 { x + 1 }\n\
+             #[inline] pub fn next(x: i64) -> i64 { step(x) }\n\
+             #[inline] pub fn unused(x: i64) -> i64 { x }",
+            "#[inline] pub fn go(x: i64) -> i64 { dep::next(x) }",
+            |text| text,
+            |_, full, reports| {
+                assert!(reports.is_empty(), "{reports:#?}");
+                let mut found: Vec<_> = full
+                    .functions
+                    .iter()
+                    .map(|f| (full.symbol(f.symbol), f.is_inline, f.body.is_some()))
+                    .collect();
+                found.sort_by_key(|(symbol, ..)| *symbol);
+                assert_eq!(
+                    found,
+                    [
+                        ("_RNvC3app2go", true, true),
+                        ("_RNvC3dep4next", true, true),
+                        ("_RNvC3dep4step", false, false),
+                    ]
                 );
             },
         );

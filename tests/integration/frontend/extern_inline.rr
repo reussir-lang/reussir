@@ -1,0 +1,83 @@
+// An `#[inline]` function ships with its body, so a package that calls it can
+// optimize the call. Each codegen unit that calls the function compiles its own
+// copy, and the linker keeps one definition.
+
+// The interface has the body. The private function that the body calls is a
+// prototype, and so is a public function without the attribute.
+// RUN: %rrc --package-root %S/extern_inline_dep --package-name dep --emit rri -o %t.rri
+// RUN: %FileCheck %s --check-prefix=RRI < %t.rri
+// RRI-DAG: {{^}}fn #dep::checked({{.*}};
+// RRI-DAG: {{^}}#[inline] pub fn #dep::length({{.*}} {
+// RRI-DAG: {{^}}#[inline] pub fn #dep::checked_length({{.*}} {
+// RRI-DAG: {{^}}pub fn #dep::plain_length({{.*}};
+
+// A package defines the inline functions that it calls, and no other ones. On
+// COFF a copy needs a comdat.
+// RUN: %rrc --package-root %S/extern_inline_dep --package-name dep --emit llvm-ir -O none --target-triple x86_64-pc-windows-msvc -o %t.dep.ll
+// RUN: %FileCheck %s --check-prefix=OWNER < %t.dep.ll
+// OWNER-NOT: @_RNvC3dep14checked_length
+// OWNER: define linkonce_odr i64 @_RNvC3dep6length({{.*}} comdat
+// OWNER-NOT: @_RNvC3dep14checked_length
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit llvm-ir -O none --target-triple x86_64-pc-windows-msvc -o %t.app.ll
+// RUN: %FileCheck %s --check-prefix=CALLER < %t.app.ll
+// CALLER-DAG: define linkonce_odr i64 @_RNvC3dep6length({{.*}} comdat
+// CALLER-DAG: define linkonce_odr i64 @_RNvC3dep14checked_length({{.*}} comdat
+// CALLER-DAG: declare i64 @_RNvC3dep7checked(
+// CALLER-DAG: declare i64 @_RNvC3dep12plain_length(
+
+// The textual MIR gives the same code.
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit mir -o %t.mir
+// RUN: %FileCheck %s --check-prefix=MIR < %t.mir
+// MIR: #[inline] pub fn @_RNvC3dep6length(
+// RUN: %rrc %t.mir --emit llvm-ir -O none --target-triple x86_64-pc-windows-msvc -o %t.mir.ll
+// RUN: %FileCheck %s --check-prefix=CALLER < %t.mir.ll
+
+// In `dep`, each call of the private function `power` that can run has the
+// base 2. The linker can keep this copy for the package `app`, so the copy
+// must use its parameter.
+// RUN: %FileCheck %s --check-prefix=BASE < %t.dep.ll
+// BASE: define linkonce_odr i64 @_RNvC3dep5power(i64 %[[BASE:[0-9]+]], i64 %{{[0-9]+}})
+// BASE: call i64 @_RNvC3dep5power(i64 %[[BASE]],
+// BASE: mul i64 %[[BASE]],
+
+// The loop reads the length without a call and without reference counts.
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit llvm-ir -O aggressive -o %t.opt.ll
+// RUN: %FileCheck %s --check-prefix=OPT < %t.opt.ll
+// OPT-NOT: @_RNvC3dep6length
+// OPT-LABEL: define i64 @_RNvC3app5total(
+// OPT-NOT: call
+// OPT-NOT: store
+// OPT: add i64
+// OPT: icmp eq i64
+// OPT: br i1
+
+// The hash of the symbols puts the loop and `length` in different units of
+// eight. The unit of the loop has its own copy, so the code is the same.
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit llvm-ir -O aggressive --codegen-units 8 -o %t.split.ll
+// RUN: cat %t.split.0.ll %t.split.1.ll %t.split.2.ll %t.split.3.ll %t.split.4.ll %t.split.5.ll %t.split.6.ll %t.split.7.ll > %t.units.ll
+// RUN: %FileCheck %s --check-prefix=OPT < %t.units.ll
+
+// The packages and their units define the same symbols, and the program links
+// and runs. Without optimization the copies stay in the objects.
+// RUN: %rrc --package-root %S/extern_inline_dep --package-name dep --emit staticlib --relocation-mode pic -o %t.dep.a
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --link-lib %t.dep.a \
+// RUN:   --emit executable -O none --relocation-mode pic %rrc_linker -o %t.exe
+// RUN: %t.exe
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --link-lib %t.dep.a --codegen-units 8 \
+// RUN:   --emit executable -O none --relocation-mode pic %rrc_linker -o %t.split.exe
+// RUN: %t.split.exe
+
+pub fn total(text: dep::Text, count: u64) -> u64 {
+    let (_, sum) = while [left = count, sum = 0] (left > 0) {
+        (left - 1, (sum ^ left) + dep::length(text))
+    };
+    sum
+}
+
+#[main]
+pub fn entry() {
+    let text = dep::make(3);
+    let length = dep::checked_length(text) + dep::plain_length(text) + dep::length(text);
+    if length != 9 || total(text, 1) != 4 { core::intrinsic::panic::panic() };
+    if dep::power_of(3, 4) != 81 || dep::power_of_two(4) != 16 { core::intrinsic::panic::panic() }
+}

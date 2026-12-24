@@ -743,6 +743,7 @@ impl<'tcx> Builder<'_, 'tcx> {
             return_ty,
             is_regional: f.regional,
             is_kernel: f.kernel,
+            is_inline: f.inline,
             body,
             span: span_of(f.span),
             file: file_of(f.file),

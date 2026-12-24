@@ -614,6 +614,9 @@ pub struct Function<'tcx> {
     pub return_ty: Ty<'tcx>,
     pub is_regional: bool,
     pub is_kernel: bool,
+    /// Marked `#[inline]`: a package that calls the function compiles its own
+    /// copy of the body (*agentic-note*: design-rri-inline-functions).
+    pub is_inline: bool,
     pub body: Option<Expr<'tcx>>,
     pub span: Option<Span>,
     /// The file the function is declared in; its spans (and its body's) index

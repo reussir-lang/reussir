@@ -7,7 +7,8 @@
 //! - every `pub` **generic** ships with its full body (the foreign compilation
 //!   re-instantiates it), and so does every generic those bodies transitively
 //!   call, `pub` or not;
-//! - every ground function the shipped surface mentions — `pub` grounds, and
+//! - a function marked `#[inline]` ships like a generic: with its body;
+//! - every other ground function the shipped surface mentions — `pub` grounds, and
 //!   any ground a shipped body calls — ships as a bodyless **prototype**: its
 //!   symbol stays externally linkable in this package's artifacts (the
 //!   [`mono_exports`](super::mono::mono_exports) guarantee from the linkage
@@ -26,7 +27,7 @@ use rustc_hash::FxHashSet;
 use std::collections::VecDeque;
 
 use crate::semi::ctxt::RecordFields;
-use crate::semi::hir::ExprKind;
+use crate::semi::hir::{ExprKind, Function};
 use crate::semi::ty::{DefId, Ty, TyKind};
 use crate::surface::Visibility;
 use crate::utils::string::StringToken;
@@ -53,7 +54,8 @@ pub const RRI_FORMAT: u32 = 1;
 #[derive(Debug, Default)]
 pub struct ExportClosure {
     /// Functions shipped whole — signature and body (or `ffi` body): the
-    /// `pub` generics and every generic their bodies transitively call.
+    /// `pub` generics and `#[inline]` functions, and every generic or
+    /// `#[inline]` function that their bodies transitively call.
     pub bodies: FxHashSet<DefId>,
     /// Functions shipped as bodyless prototypes: `pub` ground functions, plus
     /// every ground function a shipped body calls. At load time a bodyless
@@ -72,10 +74,16 @@ pub struct ExportClosure {
     pub traits: FxHashSet<DefId>,
 }
 
+/// Whether a consumer compiles `func` from its body instead of referring to
+/// this package's symbol.
+fn ships_body(func: &Function<'_>) -> bool {
+    !func.generics.is_empty() || func.is_kernel || func.is_inline
+}
+
 /// Compute the export closure of an elaborated program.
 ///
-/// Seeds: `pub` generics (into [`ExportClosure::bodies`], walked) and `pub`
-/// grounds (into [`ExportClosure::protos`], not walked — their bodies are
+/// Seeds: `pub` generics and `#[inline]` functions (into
+/// [`ExportClosure::bodies`], walked) and the other `pub` grounds (into [`ExportClosure::protos`], not walked — their bodies are
 /// compiled here and only the symbol crosses). Walking a body classifies each
 /// call target the same way and collects the types and strings it mentions;
 /// the record set then closes over field types.
@@ -96,7 +104,7 @@ pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
         if f.visibility != Visibility::Public {
             continue;
         }
-        if f.generics.is_empty() && !f.is_kernel {
+        if !ships_body(f) {
             closure.protos.insert(f.def);
         } else if closure.bodies.insert(f.def) {
             queue.push_back(f.def);
@@ -162,7 +170,7 @@ pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
                         let Some(callee) = by_def.get(target) else {
                             return;
                         };
-                        if callee.generics.is_empty() && !callee.is_kernel {
+                        if !ships_body(callee) {
                             closure.protos.insert(*target);
                         } else if closure.bodies.insert(*target) {
                             queue.push_back(*target);
@@ -215,7 +223,7 @@ pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
                 // A consumer instantiates generic impl methods itself (the
                 // `_RI` symbols dedup `weak_odr`); ground ones compile here
                 // and only the symbol crosses.
-                if func.generics.is_empty() && !func.is_kernel {
+                if !ships_body(func) {
                     closure.protos.insert(m);
                 } else if closure.bodies.insert(m) {
                     queue.push_back(m);
@@ -389,6 +397,8 @@ mod tests {
             fn unreachable_helper(x: i64) -> i64 { x + 4 }
             pub fn api<T : Num>(x: T) -> i64 { mid(x) + bar(1) }
             pub fn ground(x: i64) -> i64 { from_ground(x) }
+            fn step(x: i64) -> i64 { x + 6 }
+            #[inline] pub fn small(x: i64) -> i64 { step(x) }
         ";
         with_tcx(|tcx| {
             let interner = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
@@ -410,8 +420,11 @@ mod tests {
                 v.sort();
                 v
             };
-            assert_eq!(names(&closure.bodies), ["api", "mid"]);
-            assert_eq!(names(&closure.protos), ["bar", "deep", "ground", "helper"]);
+            assert_eq!(names(&closure.bodies), ["api", "mid", "small"]);
+            assert_eq!(
+                names(&closure.protos),
+                ["bar", "deep", "ground", "helper", "step"]
+            );
             assert_eq!(names(&closure.records), ["Internal", "Nested"]);
             assert_eq!(closure.strings.len(), 1, "{:?}", closure.strings);
 
@@ -445,6 +458,10 @@ mod tests {
                 text.contains("pub fn #ground(v0 (x): i64) -> i64;"),
                 "{text}"
             );
+            assert!(
+                text.contains("#[inline] pub fn #small(v0 (x): i64) -> i64 {"),
+                "{text}"
+            );
             assert!(!text.contains("unreachable_helper"), "{text}");
             assert!(!text.contains("from_ground"), "{text}");
             let api = text.find("fn #api").expect("api printed");
@@ -457,7 +474,7 @@ mod tests {
             assert_eq!(header.format, RRI_FORMAT);
             assert_eq!(header.package, "demo");
             assert_eq!(header.producer, "rrc-test");
-            assert_eq!(parsed.funcs.len(), 6);
+            assert_eq!(parsed.funcs.len(), 8);
             let body_of = |name: &str| {
                 parsed
                     .funcs

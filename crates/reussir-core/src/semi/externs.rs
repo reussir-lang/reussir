@@ -496,6 +496,7 @@ impl<'tcx> Elaborator<'_, 'tcx> {
                 return_ty: remap.ty(func.return_ty),
                 is_regional: func.is_regional,
                 is_kernel: func.is_kernel,
+                is_inline: func.is_inline,
                 body: func.body.as_ref().map(|b| remap.expr(b)),
                 span: func.span,
                 file: file_of(func.file),
@@ -517,6 +518,7 @@ impl<'tcx> Elaborator<'_, 'tcx> {
                 self_assoc_tys: Vec::new(),
                 is_regional: function.is_regional,
                 is_kernel: function.is_kernel,
+                is_inline: function.is_inline,
                 span: function.span,
                 file: function.file,
             });

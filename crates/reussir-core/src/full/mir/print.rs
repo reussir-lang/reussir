@@ -294,6 +294,9 @@ impl Render<'_> {
         if func.transform_anchor {
             head.push_str("#[transform_anchor] ");
         }
+        if func.is_inline {
+            head.push_str("#[inline] ");
+        }
         if func.visibility == Visibility::Public {
             head.push_str("pub ");
         }
