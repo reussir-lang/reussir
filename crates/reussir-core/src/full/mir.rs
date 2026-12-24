@@ -22,7 +22,7 @@ use reussir_syntax::source::FileId;
 use crate::literal::{FloatLit, Integer};
 use crate::semi::const_eval::ConstValue;
 use crate::semi::ctxt::{DefaultCap, TransformScript};
-use crate::semi::hir::{ArithOp, CmpOp, ExprId, IntRange, VarId};
+use crate::semi::hir::{ArithOp, CmpOp, ExprId, InlineMode, IntRange, VarId};
 use crate::semi::ty::{Ty, TyKind};
 use crate::surface::{Span, Visibility};
 use crate::utils::string::StringToken;
@@ -147,9 +147,10 @@ fn contains_bigint(ty: Ty<'_>) -> bool {
 pub struct Function<'tcx> {
     pub symbol: Symbol,
     pub transform_anchor: bool,
-    /// Marked `#[inline]`: each codegen unit that calls the function compiles
-    /// its own copy (*agentic-note*: design-rri-inline-functions).
-    pub is_inline: bool,
+    /// The mode of the `#[inline]` attribute, if the function has it. Each
+    /// codegen unit that calls the function compiles its own copy
+    /// (*agentic-note*: design-rri-inline-functions).
+    pub inline: Option<InlineMode>,
     pub visibility: Visibility,
     /// The symbol must stay externally linkable even when private: the
     /// function is reachable from a generic body another compilation may

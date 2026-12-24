@@ -74,6 +74,7 @@ use reussir_backend::pipeline::{INLINE_TRANSFORM_ATTR, INLINE_TRANSFORM_ENTRY_PO
 
 use reussir_core::full::mir;
 use reussir_core::semi::TransformScript;
+use reussir_core::semi::hir::InlineMode;
 use reussir_core::semi::ty::TyCtxt;
 use reussir_core::surface::Span;
 use reussir_syntax::kind::{Resolver, TokenKey};
@@ -89,39 +90,75 @@ fn function_table<'p, 'tcx>(program: &'p mir::Program<'tcx>) -> FunctionTable<'p
     program.functions.iter().map(|f| (f.symbol, f)).collect()
 }
 
-/// A straight-line wrapper around one intrinsic has no useful call boundary.
-/// Recognize its body structurally so ordinary member functions and imported
-/// generic instances work identically, including when re-entering textual MIR.
-/// Calls, control flow and closures are excluded: this is not a recursive or
-/// heuristic whole-program inliner. Explicit transform anchors retain their
-/// function boundary.
-fn intrinsic_wrapper_body<'tcx>(function: &mir::Function<'tcx>) -> Option<&'tcx mir::Expr<'tcx>> {
-    use mir::ExprKind::*;
-    fn simple(expr: &mir::Expr<'_>, intrinsics: &mut usize) -> bool {
-        match expr.kind {
-            Intrinsic { args, .. } | ArrayOp { args, .. } | TensorOp { args, .. } => {
-                *intrinsics += 1;
-                *intrinsics == 1 && args.iter().all(|arg| simple(arg, intrinsics))
-            }
-            Var(_) | GlobalStr(_) | ConstChar(_) | ConstInt(_) | ConstFloat(_) | ConstBool(_)
-            | ConstSeq(_) | TypeOffset(_) => true,
-            Tuple(fields) | Seq(fields) => fields.iter().all(|field| simple(field, intrinsics)),
-            Proj(value, _) | Cast(value, _) | Negate(value) | Not(value) => {
-                simple(value, intrinsics)
-            }
-            Let { value, .. } => simple(value, intrinsics),
-            Arith(left, _, right) | Cmp(left, _, right) => {
-                simple(left, intrinsics) && simple(right, intrinsics)
-            }
-            _ => false,
+/// What a body needs from the place where it replaces a call.
+#[derive(Clone, Copy, Default)]
+struct BodyShape {
+    exprs: usize,
+    has_launch: bool,
+    has_region_run: bool,
+}
+
+impl BodyShape {
+    fn of(body: &mir::Expr<'_>) -> Self {
+        let mut shape = Self::default();
+        mir::for_each_expr(body, &mut |e| {
+            shape.exprs += 1;
+            shape.has_launch |= matches!(e.kind, mir::ExprKind::Launch { .. });
+            shape.has_region_run |= matches!(e.kind, mir::ExprKind::RegionRun(_));
+        });
+        shape
+    }
+}
+
+/// The calls that `#[inline(substitution)]` bodies replace in one function.
+#[derive(Default)]
+struct Substitutions {
+    /// The functions whose bodies are being lowered: the current definition,
+    /// then each function that replaces a call in it.
+    active: Vec<mir::Symbol>,
+    /// The number of expressions that replaced calls in the definition.
+    exprs: usize,
+    shapes: FxHashMap<mir::Symbol, BodyShape>,
+}
+
+impl Substitutions {
+    /// The most expressions that can replace calls in one definition. If each
+    /// function of a chain calls the next one two times, the size doubles with
+    /// each function.
+    const MAX_EXPRS: usize = 1 << 16;
+
+    /// Start the definition of the function `symbol`.
+    fn define(&mut self, symbol: mir::Symbol) {
+        self.active = vec![symbol];
+        self.exprs = 0;
+    }
+
+    /// The body that replaces a call to `function`, or `None` if the call
+    /// stays. A call to an active function is recursive and stays, so the
+    /// substitution always ends.
+    fn body<'tcx>(
+        &mut self,
+        function: &mir::Function<'tcx>,
+        can_replace: impl FnOnce(BodyShape) -> bool,
+    ) -> Option<&'tcx mir::Expr<'tcx>> {
+        if function.inline != Some(InlineMode::Substitution)
+            || function.transform_anchor
+            || self.active.contains(&function.symbol)
+        {
+            return None;
         }
+        let body = function.body?;
+        let shape = *self
+            .shapes
+            .entry(function.symbol)
+            .or_insert_with(|| BodyShape::of(body));
+        let exprs = self.exprs + shape.exprs;
+        if exprs > Self::MAX_EXPRS || !can_replace(shape) {
+            return None;
+        }
+        self.exprs = exprs;
+        Some(body)
     }
-    if function.transform_anchor || function.is_regional {
-        return None;
-    }
-    let body = function.body?;
-    let mut intrinsics = 0;
-    (simple(body, &mut intrinsics) && intrinsics == 1).then_some(body)
 }
 
 /// How lowered functions map to LLVM linkage.
@@ -458,7 +495,8 @@ pub fn lower_unit<'c, 'tcx>(
         ));
     }
     // Constant sequences live inline in the MIR; their globals are collected
-    // from every body, since intrinsic wrappers inline across functions.
+    // from every body, since a call can be replaced with the body of another
+    // unit's function.
     let mut const_seqs = Vec::new();
     for function in &program.functions {
         if let Some(body) = function.body {
@@ -1592,7 +1630,7 @@ transform [{
 
     #[test]
     fn an_inline_function_without_a_body_is_a_plain_declaration() {
-        let text = "#[inline] pub fn @known(v0 (n): u64) -> u64;\n\
+        let text = "#[inline(normal)] pub fn @known(v0 (n): u64) -> u64;\n\
                     pub fn @caller(v0 (n): u64) -> u64 { @known(v0 : u64) : u64 }";
         let context = crate::testing::context();
         in_arena(|tcx| {
@@ -1614,6 +1652,25 @@ transform [{
             let declaration = printed.lines().find(|line| line.contains("@known(i64)"));
             let declaration = declaration.expect("declaration of the callee");
             assert!(!declaration.contains("llvm."), "{declaration}");
+        });
+    }
+
+    #[test]
+    fn a_transform_anchor_does_not_replace_its_calls() {
+        let text = "#[transform_anchor] #[inline(substitution)]\n\
+                    pub fn @anchor(v0 (n): u64) -> u64 { v0 : u64 }\n\
+                    pub fn @caller(v0 (n): u64) -> u64 { @anchor(v0 : u64) : u64 }";
+        let context = crate::testing::context();
+        in_arena(|tcx| {
+            let parsed = parse_program(tcx, text).expect("parse MIR");
+            let linkage = LinkagePolicy::Aot {
+                dedup_instances: true,
+            };
+            let module = lower_program(&context, tcx, &parsed.program, None, None, linkage, &[])
+                .expect("lower MIR");
+            let printed = module.as_operation().to_string();
+            assert!(printed.contains("call @anchor("), "{printed}");
+            assert!(printed.contains("reussir.transform_anchor"), "{printed}");
         });
     }
 

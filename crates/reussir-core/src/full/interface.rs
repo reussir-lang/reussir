@@ -77,7 +77,7 @@ pub struct ExportClosure {
 /// Whether a consumer compiles `func` from its body instead of referring to
 /// this package's symbol.
 fn ships_body(func: &Function<'_>) -> bool {
-    !func.generics.is_empty() || func.is_kernel || func.is_inline
+    !func.generics.is_empty() || func.is_kernel || func.inline.is_some()
 }
 
 /// Compute the export closure of an elaborated program.
@@ -459,7 +459,7 @@ mod tests {
                 "{text}"
             );
             assert!(
-                text.contains("#[inline] pub fn #small(v0 (x): i64) -> i64 {"),
+                text.contains("#[inline(normal)] pub fn #small(v0 (x): i64) -> i64 {"),
                 "{text}"
             );
             assert!(!text.contains("unreachable_helper"), "{text}");

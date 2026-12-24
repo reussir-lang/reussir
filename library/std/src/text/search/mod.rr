@@ -41,6 +41,7 @@ fn chunk_at(bytes: ConstPtr<Generic>, at: u64) -> Simd<[u8; 16]> {
 // Whether the target compares sixteen bytes at once. `swizzle_lanes` is
 // what `core::simd` says about the target: one that shuffles sixteen bytes
 // with one instruction compares them with one.
+#[inline(substitution)]
 fn vectors() -> bool {
     simd::swizzle_lanes() >= 16
 }
@@ -141,6 +142,7 @@ fn seek<P: Probe>(probe: P, bytes: ConstPtr<Generic>, length: u64, from: u64) ->
 }
 
 // The index of the last lane of the bits of `nibbles`, which has one.
+#[inline(substitution)]
 fn last_lane(bits: u64) -> u64 {
     15 - (math::ctlz(bits) >> 2)
 }

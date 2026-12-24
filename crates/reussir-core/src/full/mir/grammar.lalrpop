@@ -9,6 +9,7 @@ use crate::surface::CtorForm;
 
 use crate::full::mir::raw as raw;
 use crate::semi::const_eval::ConstScalar;
+use crate::semi::hir::InlineMode;
 use crate::semi::ty::{BigIntTy, CellKind, PtrKind};
 use crate::ir_lex::{LexError, Token, unescape_debug_str};
 use crate::literal::{FloatLit, Integer};
@@ -256,7 +257,7 @@ Func: raw::Func =
     "(" <params:Comma<Param>> ")" "->" <ret:Ty> <loc:ItemLoc?> <body:Body>
     => raw::Func {
         transform_anchor: a.is_some(),
-        inline: inline.is_some(),
+        inline,
         kernel: kernel.is_some(),
         is_pub: p.is_some(),
         regional: r.is_some(),
@@ -735,7 +736,12 @@ extern {
     }
 }
 
-InlineAttr: () = "#" "[" "inline" "]" => ();
+InlineAttr: InlineMode = "#" "[" "inline" "(" <InlineMode> ")" "]";
+
+/// The names of the modes stay identifiers, like `kernel`, so they remain
+/// usable as names.
+InlineMode: InlineMode = <l:@L> <name:"ident"> <r:@R> =>? InlineMode::from_name(name)
+    .ok_or(lalrpop_util::ParseError::User { error: LexError { span: l..r } });
 
 KernelAttr: () = <l:@L> "#" "[" <name:"ident"> "]" <r:@R> =>? {
     if name == "kernel" { Ok(()) } else {

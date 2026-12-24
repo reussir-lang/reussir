@@ -13,6 +13,7 @@
 //! (and any region swap) on return.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use indexmap::{IndexMap, IndexSet};
 use rapidhash::RapidHashMap;
@@ -42,7 +43,7 @@ use reussir_core::full::ownership::{
 use reussir_core::intrinsic::{ArrayFn, CellFn, IntrinsicOp};
 use reussir_core::literal::{self, Integer};
 use reussir_core::semi::const_eval::{ConstScalar, ConstValue, is_const_scalar_ty};
-use reussir_core::semi::hir::{ArithOp, CmpOp, ExprId, VarId};
+use reussir_core::semi::hir::{ArithOp, CmpOp, ExprId, InlineMode, VarId};
 use reussir_core::semi::ty::{Flexivity, IntTy, Ty, TyCtxt, TyKind};
 use reussir_core::surface::{Span, Visibility};
 use reussir_core::utils::string::StringToken;
@@ -272,7 +273,9 @@ pub(super) struct Lowerer<'c, 'p, 'tcx> {
     /// Resolves interned source names for debug info; `Some` (with `source`)
     /// enables DWARF variable/type emission. See [`debug`](super::debug).
     pub(super) names: Option<&'p dyn Resolver<TokenKey>>,
-    ownership: RefCell<OwnershipTable>,
+    ownership: RefCell<Rc<OwnershipTable>>,
+    /// The tables of the functions that replaced a call.
+    substituted_ownership: RefCell<FxHashMap<mir::Symbol, Rc<OwnershipTable>>>,
     var_tys: RefCell<FxHashMap<VarId, Ty<'tcx>>>,
     /// Ground types of the temporary expressions currently held in
     /// [`Env::temps`], so a reference-count op the ownership pass keyed to such a
@@ -291,6 +294,10 @@ pub(super) struct Lowerer<'c, 'p, 'tcx> {
     /// Keep each call as a call. Source coverage counts the lines of a function
     /// in the function itself.
     keep_calls: bool,
+    substitutions: RefCell<super::Substitutions>,
+    /// Whether a `region.run` encloses the current block, also from outside a
+    /// closure body.
+    in_region_run: std::cell::Cell<bool>,
     /// The codegen unit being emitted; functions outside it lower to
     /// declarations (see [`super::CodegenUnit`]).
     unit: super::CodegenUnit,
@@ -326,7 +333,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             inline_uses: RefCell::default(),
             source,
             names,
-            ownership: RefCell::new(OwnershipTable::default()),
+            ownership: RefCell::default(),
+            substituted_ownership: RefCell::default(),
             var_tys: RefCell::new(FxHashMap::default()),
             temp_tys: RefCell::new(FxHashMap::default()),
             cur_loc: RefCell::new(Location::unknown(context)),
@@ -334,6 +342,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             cur_symbol: std::cell::Cell::new(None),
             scope: std::cell::Cell::default(),
             keep_calls: false,
+            substitutions: RefCell::default(),
+            in_region_run: std::cell::Cell::new(false),
             unit: super::CodegenUnit { index: 0, count: 1 },
             dbg_types: super::debug::DebugTypeCache::new(),
             string_payloads: program
@@ -356,8 +366,9 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     /// unit only. The JIT resolves a symbol across modules, so it does not
     /// copy a function.
     pub(super) fn defined_by_use(&self, func: &mir::Function<'tcx>) -> bool {
-        func.is_inline
+        func.inline.is_some()
             && func.body.is_some()
+            && !func.is_kernel
             && self.linkage
                 == LinkagePolicy::Aot {
                     dedup_instances: true,
@@ -455,6 +466,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         self.cur_file.set(func.file);
         self.cur_symbol.set(Some(func.symbol));
         self.scope.set(self.function_scope(func));
+        self.substitutions.borrow_mut().define(func.symbol);
         if func.is_kernel {
             return Err(LoweringError::at_source(
                 "a kernel function must use kernel SSA lowering",
@@ -496,7 +508,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
 
         // Reset the per-function side-tables, then run the ownership analysis for
         // this body so the tree-walk can emit each node's reference-count ops.
-        *self.ownership.borrow_mut() = analyze_function(self.tcx, func, &self.records);
+        self.ownership
+            .replace(Rc::new(analyze_function(self.tcx, func, &self.records)));
         self.var_tys.borrow_mut().clear();
         self.temp_tys.borrow_mut().clear();
 
@@ -582,7 +595,10 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         // LLVM's sanitizer passes only instrument plain memory accesses in
         // functions carrying them. A declaration needs none — its home unit
         // annotates the body.
-        let inline_hint = func.is_inline.then_some("inlinehint");
+        let inline_hint = func
+            .inline
+            .filter(|&mode| mode == InlineMode::Normal)
+            .map(|_| "inlinehint");
         if emit_body
             && func.body.is_some()
             && (inline_hint.is_some() || !self.sanitize_attrs.is_empty())
@@ -1315,15 +1331,20 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                         e.span,
                     ));
                 }
-                if !regional
-                    && !self.keep_calls
-                    && let Some(function) = function
-                    && let Some(body) = super::intrinsic_wrapper_body(function)
+                // A `regional` callee takes the enclosing region as an implicit
+                // leading argument.
+                let region = if *regional {
+                    Some(env.region.ok_or_else(|| {
+                        LoweringError("regional call outside a region scope".into())
+                    })?)
+                } else {
+                    None
+                };
+                if let Some(function) = function
+                    && let Some(body) = self.substituted_body(function)
                 {
                     if args.len() != function.params.len() {
-                        return err(
-                            "intrinsic wrapper argument count does not match its signature",
-                        );
+                        return err("call argument count does not match the signature");
                     }
                     // Argument evaluation belongs to the caller. Ownership of
                     // the bound values belongs to a fresh callee frame, with
@@ -1332,20 +1353,26 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     for arg in args.iter() {
                         arguments.push(self.expr(block, env, arg)?);
                     }
-                    // Reuse immutable type/record tables. Only per-function
-                    // state is swapped, avoiding an entire program scan for
-                    // each small wrapper call. Restore it on errors as well.
-                    let saved_ownership =
-                        self.ownership
-                            .replace(analyze_function(self.tcx, function, &self.records));
+                    // Only the state of a function is swapped. Restore it on
+                    // errors as well.
+                    let ownership = self
+                        .substituted_ownership
+                        .borrow_mut()
+                        .entry(function.symbol)
+                        .or_insert_with(|| {
+                            Rc::new(analyze_function(self.tcx, function, &self.records))
+                        })
+                        .clone();
+                    let saved_ownership = self.ownership.replace(ownership);
                     let saved_vars = self.var_tys.replace(FxHashMap::default());
                     let saved_temps = self.temp_tys.replace(FxHashMap::default());
                     let saved_file = self.cur_file.replace(function.file);
                     let saved_symbol = self.cur_symbol.replace(Some(function.symbol));
                     let saved_scope = self.scope.replace(self.callee_scope(function));
+                    self.substitutions.borrow_mut().active.push(function.symbol);
                     let result = (|| {
                         self.tag_arguments(function, arguments.iter().copied().flatten());
-                        let mut frame = Env::new(None, false);
+                        let mut frame = Env::new(region, false);
                         for (parameter, argument) in function.params.iter().zip(arguments) {
                             self.bind_var_ty(parameter.var, parameter.ty);
                             match argument {
@@ -1357,14 +1384,13 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                                 }
                                 None if is_unit(parameter.ty) => {}
                                 _ => {
-                                    return err(
-                                        "intrinsic wrapper argument type does not match its signature",
-                                    );
+                                    return err("call argument type does not match the signature");
                                 }
                             }
                         }
                         self.expr(block, &mut frame, body)
                     })();
+                    self.substitutions.borrow_mut().active.pop();
                     self.cur_file.set(saved_file);
                     self.cur_symbol.set(saved_symbol);
                     self.scope.set(saved_scope);
@@ -1374,14 +1400,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     return result;
                 }
                 self.use_function(*callee);
-                // A `regional` callee takes the enclosing region as an implicit
-                // leading argument; thread it ahead of the source arguments.
                 let mut operands = Vec::with_capacity(args.len() + usize::from(*regional));
-                if *regional {
-                    operands.push(env.region.ok_or_else(|| {
-                        LoweringError("regional call outside a region scope".into())
-                    })?);
-                }
+                operands.extend(region);
                 // Erasure does not erase evaluation: unit-valued arguments
                 // still run in source order before the call.
                 for a in args.iter() {
@@ -1769,6 +1789,18 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         }
     }
 
+    /// The body that replaces a call to `function` in the current block. Two
+    /// bodies need their own function: a launch is outlined one time for its
+    /// function, and a `region.run` cannot enclose another one.
+    fn substituted_body(&self, function: &mir::Function<'tcx>) -> Option<&'tcx Expr<'tcx>> {
+        if self.keep_calls {
+            return None;
+        }
+        self.substitutions.borrow_mut().body(function, |shape| {
+            !shape.has_launch && !(shape.has_region_run && self.in_region_run.get())
+        })
+    }
+
     /// Lower a `region-run` scope to `reussir.region.run`.
     ///
     /// The body lowers into a fresh region whose entry block takes the arena
@@ -1800,7 +1832,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         // The body sees the enclosing locals but allocates into this region's own
         // arena handle; its bindings and the swapped-in region are rewound when
         // the scope returns, before the block is moved into its region below.
-        env.subscope(|scope| {
+        let saved_in_region_run = self.in_region_run.replace(true);
+        let lowered = env.subscope(|scope| {
             scope.region = Some(region_arg);
             let value = self.expr(&body_block, scope, body)?;
             if unit {
@@ -1811,7 +1844,9 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 body_block.append_operation(builders::region_yield(Some(v), loc));
             }
             Ok::<_, LoweringError>(())
-        })?;
+        });
+        self.in_region_run.set(saved_in_region_run);
+        lowered?;
         let body_region = Region::new();
         body_region.append_block(body_block);
         let op = block.append_operation(builders::region_run(result_ty, body_region, loc));

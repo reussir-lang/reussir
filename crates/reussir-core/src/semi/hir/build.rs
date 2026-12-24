@@ -743,7 +743,7 @@ impl<'tcx> Builder<'_, 'tcx> {
             return_ty,
             is_regional: f.regional,
             is_kernel: f.kernel,
-            is_inline: f.inline,
+            inline: f.inline,
             body,
             span: span_of(f.span),
             file: file_of(f.file),
@@ -1946,6 +1946,15 @@ mod tests {
             "#[transform_anchor]\n\
              pub fn transform(transform_anchor: i32) -> i32 { transform_anchor }\n\
              transform [{\n  transform.yield\n}];",
+        );
+    }
+
+    #[test]
+    fn roundtrips_inline_modes() {
+        roundtrip_with_locations(
+            "#[inline] pub fn next(inline: i32) -> i32 { inline + 1 }\n\
+             #[inline(substitution)] pub fn last(substitution: i32) -> i32 { substitution - 1 }\n\
+             #[kernel] #[inline(substitution)] pub fn same(x: i32) -> i32 { x }",
         );
     }
 

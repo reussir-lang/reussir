@@ -119,6 +119,7 @@ impl Automaton {
     }
 
     /// The number of lookup tables of 256 bytes.
+    #[inline(substitution)]
     pub fn tables(self: Self) -> u64 {
         array::dim(self.lookup, 0) / 256
     }

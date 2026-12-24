@@ -182,3 +182,34 @@ fn rejects_future_while_state() {
         "{error}"
     );
 }
+
+#[test]
+fn a_substituted_kernel_body_can_have_a_loop_and_other_calls() {
+    let result = lower(
+        r#"
+        #[kernel] #[inline(substitution)] fn double(x: Tensor<f32>) -> Tensor<f32> {
+            core::intrinsic::tensor::add(x, x)
+        }
+        #[kernel] #[inline(substitution)] fn scale(x: Tensor<f32>, n: i64) -> Tensor<f32> {
+            while [i = 0, y = x] (i < n) { (i + 1, double(y)) }.1
+        }
+        #[kernel] #[inline(substitution)] fn down(n: i64) -> i64 {
+            if n == 0 { n } else { down(n - 1) }
+        }
+        #[kernel] pub fn run(x: Tensor<f32>, n: i64) -> Tensor<f32> { scale(x, down(n)) }
+    "#,
+    );
+    if !enabled() {
+        assert!(result.unwrap_err().contains("the `openxla` feature"));
+        return;
+    }
+    let text = result.unwrap();
+    let run = text
+        .split("func.func")
+        .find(|function| function.contains("@_RC3run("))
+        .unwrap();
+    assert!(run.contains("stablehlo.while"), "{run}");
+    assert!(run.contains("stablehlo.add"), "{run}");
+    // The recursive call in the body of `down` stays.
+    assert_eq!(run.matches("call @").count(), 1, "{run}");
+}

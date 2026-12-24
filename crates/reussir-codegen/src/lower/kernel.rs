@@ -1,7 +1,7 @@
 //! Kernel-only lowering. Source products are flattened into SSA lists; no
 //! ownership operations, host aggregates, or scalar host instructions enter
 //! this path. Control-flow extensions share this environment and type mapping.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
 use super::ty::TypeCtx;
@@ -58,6 +58,8 @@ pub(super) struct KernelLowerer<'c, 'p, 'tcx> {
     pub(super) context: &'c Context,
     pub(super) tcx: &'p TyCtxt<'tcx>,
     pub(super) program: &'p mir::Program<'tcx>,
+    functions: super::FunctionTable<'p, 'tcx>,
+    substitutions: RefCell<super::Substitutions>,
     tys: TypeCtx<'c, 'p, 'tcx>,
     source: Option<&'p SourceCache>,
     file: Cell<FileId>,
@@ -75,6 +77,8 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
             context,
             tcx,
             program,
+            functions: super::function_table(program),
+            substitutions: RefCell::default(),
             tys: TypeCtx::new(context, tcx, program),
             source,
             file: Cell::new(FileId::from_index(0)),
@@ -257,6 +261,7 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
         unit: CodegenUnit,
     ) -> Result<Operation<'c>> {
         self.file.set(function.file);
+        self.substitutions.borrow_mut().define(function.symbol);
         if stablehlo_token(self.context).is_none() {
             return Err(self.error(
                 super::feature_disabled_message("openxla", "kernel lowering"),
@@ -415,10 +420,9 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
                 regional,
             } => {
                 let function = self
-                    .program
                     .functions
-                    .iter()
-                    .find(|f| f.symbol == callee)
+                    .get(&callee)
+                    .copied()
                     .ok_or_else(|| self.error("unknown kernel callee", e.span))?;
                 if !function.is_kernel || regional {
                     return Err(self.error(
@@ -449,7 +453,8 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
                     .collect::<Vec<_>>();
                 self.check_values(&values, &inputs, e.span)?;
                 let results = self.types(function.return_ty)?;
-                if let Some(body) = super::intrinsic_wrapper_body(function) {
+                let substituted = self.substitutions.borrow_mut().body(function, |_| true);
+                if let Some(body) = substituted {
                     // Evaluate actual arguments once in source order, then bind
                     // the resulting SSA values in an isolated callee frame.
                     // This also preserves tuple/unit flattening across calls.
@@ -460,7 +465,9 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
                     }
                     let saved_call = self.call.replace(Some(self.loc(e.span)));
                     let saved_file = self.file.replace(function.file);
+                    self.substitutions.borrow_mut().active.push(function.symbol);
                     let result = self.expr(block, &mut frame, body);
+                    self.substitutions.borrow_mut().active.pop();
                     self.file.set(saved_file);
                     self.call.set(saved_call);
                     let values = result?;

@@ -13,7 +13,8 @@ import core::intrinsic::cell;
 // CHECK-DAG: FNDA:0,{{.*}}untouched
 // CHECK-DAG: FNDA:1,{{.*}}pick
 
-// CHECK: DA:[[#@LINE+1]],1
+// CHECK: DA:[[#@LINE+2]],1
+#[inline(substitution)]
 fn read(c: Cell<u64>) -> u64 {
     let value = cell::get(c);
     value

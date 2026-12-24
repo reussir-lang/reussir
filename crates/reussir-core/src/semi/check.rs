@@ -128,7 +128,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return_ty,
             is_regional: proto.is_regional,
             is_kernel: proto.is_kernel,
-            is_inline: proto.is_inline,
+            inline: proto.inline,
             body,
             span,
             file: proto.file,

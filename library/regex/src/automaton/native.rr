@@ -15,6 +15,7 @@ pub fn byte_at(bytes: ConstPtr<Generic>, at: u64) -> u8 {
 }
 
 // The bytes of a vector register of the target, sixteen at least.
+#[inline(substitution)]
 fn width() -> u64 {
     simd::lanes<Simd<[u8; [16]]>>()
 }
@@ -31,6 +32,7 @@ fn sixteen_at(bytes: ConstPtr<Generic>, at: u64) -> Simd<[u8; 16]> {
 // with shuffle tables where it fits them, before the lookup table: where
 // the target shuffles sixteen bytes with one instruction. Without that
 // instruction the shuffle is slower than the lookup table.
+#[inline(substitution)]
 pub fn shuffles() -> bool {
     simd::swizzle_lanes() >= 16
 }
@@ -81,6 +83,7 @@ trait Form {
 pub struct [value] Equal {}
 
 impl Form for Equal {
+    #[inline(substitution)]
     fn missed(self: Self, chunk: Simd<[u8; [16]]>, a: Simd<[u8; [16]]>, b: Simd<[u8; [16]]>, c: Simd<[u8; [16]]>, d: Simd<[u8; [16]]>) -> Simd<[u8; [16]]> {
         simd::xor(chunk, a)
     }
