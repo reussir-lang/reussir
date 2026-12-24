@@ -21,6 +21,13 @@ struct [value] Holder {
     cell: RefCell<Boxed>
 }
 
+enum Tree {
+    Leaf(i64),
+    Two(Tree, Tree)
+}
+
+struct [shared] Root(Tree);
+
 struct [shared] CycleNode {
     value: i64,
     next: Cell<Nullable<CycleNode>>
@@ -114,3 +121,18 @@ pub fn test_rc_cycle() -> i64 {
     value
 }
 extern "C" trampoline "test_rc_cycle_ffi" = test_rc_cycle;
+
+// The set replaces the root that the first match read, so the second match must
+// read the tree of the new root.
+pub fn test_replaced_root() -> i64 {
+    let c = cell::alloc(Root(Tree::Leaf(1)));
+    cell::set(c, match cell::get(c) {
+        Root(Tree::Two(x, _)) => Root(x),
+        _ => Root(Tree::Leaf(3))
+    });
+    match cell::get(c) {
+        Root(Tree::Leaf(n)) => n,
+        _ => 0
+    }
+}
+extern "C" trampoline "test_replaced_root_ffi" = test_replaced_root;
