@@ -90,16 +90,74 @@ fn function_table<'p, 'tcx>(program: &'p mir::Program<'tcx>) -> FunctionTable<'p
     program.functions.iter().map(|f| (f.symbol, f)).collect()
 }
 
-/// The body that replaces a call to `function`, or `None` if the call stays.
-/// `active` has the functions whose bodies are being lowered: a call to one of
-/// them is recursive and stays, so the substitution always ends.
-fn substituted_body<'tcx>(
-    function: &mir::Function<'tcx>,
-    active: &[mir::Symbol],
-) -> Option<&'tcx mir::Expr<'tcx>> {
-    match function.inline? {
-        InlineMode::Substitution if !active.contains(&function.symbol) => function.body,
-        InlineMode::Substitution | InlineMode::Normal => None,
+/// What a body needs from the place where it replaces a call.
+#[derive(Clone, Copy, Default)]
+struct BodyShape {
+    exprs: usize,
+    has_launch: bool,
+    has_region_run: bool,
+}
+
+impl BodyShape {
+    fn of(body: &mir::Expr<'_>) -> Self {
+        let mut shape = Self::default();
+        mir::for_each_expr(body, &mut |e| {
+            shape.exprs += 1;
+            shape.has_launch |= matches!(e.kind, mir::ExprKind::Launch { .. });
+            shape.has_region_run |= matches!(e.kind, mir::ExprKind::RegionRun(_));
+        });
+        shape
+    }
+}
+
+/// The calls that `#[inline(substitution)]` bodies replace in one function.
+#[derive(Default)]
+struct Substitutions {
+    /// The functions whose bodies are being lowered: the current definition,
+    /// then each function that replaces a call in it.
+    active: Vec<mir::Symbol>,
+    /// The number of expressions that replaced calls in the definition.
+    exprs: usize,
+    shapes: FxHashMap<mir::Symbol, BodyShape>,
+}
+
+impl Substitutions {
+    /// The most expressions that can replace calls in one definition. If each
+    /// function of a chain calls the next one two times, the size doubles with
+    /// each function.
+    const MAX_EXPRS: usize = 1 << 16;
+
+    /// Start the definition of the function `symbol`.
+    fn define(&mut self, symbol: mir::Symbol) {
+        self.active = vec![symbol];
+        self.exprs = 0;
+    }
+
+    /// The body that replaces a call to `function`, or `None` if the call
+    /// stays. A call to an active function is recursive and stays, so the
+    /// substitution always ends.
+    fn body<'tcx>(
+        &mut self,
+        function: &mir::Function<'tcx>,
+        can_replace: impl FnOnce(BodyShape) -> bool,
+    ) -> Option<&'tcx mir::Expr<'tcx>> {
+        if function.inline != Some(InlineMode::Substitution)
+            || function.transform_anchor
+            || self.active.contains(&function.symbol)
+        {
+            return None;
+        }
+        let body = function.body?;
+        let shape = *self
+            .shapes
+            .entry(function.symbol)
+            .or_insert_with(|| BodyShape::of(body));
+        let exprs = self.exprs + shape.exprs;
+        if exprs > Self::MAX_EXPRS || !can_replace(shape) {
+            return None;
+        }
+        self.exprs = exprs;
+        Some(body)
     }
 }
 
@@ -1594,6 +1652,25 @@ transform [{
             let declaration = printed.lines().find(|line| line.contains("@known(i64)"));
             let declaration = declaration.expect("declaration of the callee");
             assert!(!declaration.contains("llvm."), "{declaration}");
+        });
+    }
+
+    #[test]
+    fn a_transform_anchor_does_not_replace_its_calls() {
+        let text = "#[transform_anchor] #[inline(substitution)]\n\
+                    pub fn @anchor(v0 (n): u64) -> u64 { v0 : u64 }\n\
+                    pub fn @caller(v0 (n): u64) -> u64 { @anchor(v0 : u64) : u64 }";
+        let context = crate::testing::context();
+        in_arena(|tcx| {
+            let parsed = parse_program(tcx, text).expect("parse MIR");
+            let linkage = LinkagePolicy::Aot {
+                dedup_instances: true,
+            };
+            let module = lower_program(&context, tcx, &parsed.program, None, None, linkage, &[])
+                .expect("lower MIR");
+            let printed = module.as_operation().to_string();
+            assert!(printed.contains("call @anchor("), "{printed}");
+            assert!(printed.contains("reussir.transform_anchor"), "{printed}");
         });
     }
 

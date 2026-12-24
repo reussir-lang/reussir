@@ -8,7 +8,8 @@ extern uint64_t substitution_regions(uint64_t);
 int main(void) {
   assert(substitution_order(0) == 33);
   assert(substitution_order(7) == 54);
-  for (int i = 0; i < 100; ++i) assert(substitution_managed() == 24);
+  for (int i = 0; i < 100; ++i)
+    assert(substitution_managed() == 24);
   assert(substitution_bodies(0) == 6 + 2 + 6 + 7);
   assert(substitution_bodies(3) == 6 + 2 + 9 + 7);
   assert(substitution_recursive(0) == 1);

@@ -1,0 +1,39 @@
+// The body of an `#[inline(substitution)]` function keeps its variables in the
+// debug info of the caller.
+
+// RUN: %rrc %s -O none -g --emit llvm-ir -o %t.ll
+// RUN: %FileCheck %s --check-prefixes=CHECK,NONE < %t.ll
+// The MLIR inliner copies `middle` into `outer`, together with the body of `read`.
+// RUN: %rrc %s -O default -g --emit llvm-ir -o %t.opt.ll
+// RUN: %FileCheck %s < %t.opt.ll
+
+// CHECK-DAG: ![[READ:[0-9]+]] = distinct !DISubprogram(name: "{{.*}}read",
+// CHECK-DAG: !DILocalVariable(name: "value", scope: ![[READ]],
+
+// `read` does not use `unused`.
+// NONE-DAG: !DILocalVariable(name: "unused", arg: 2, scope: ![[READ]],
+
+// `left` in `split` has the position of its value, and `same` gives the value
+// to a variable with the same name.
+// NONE-DAG: ![[SPLIT:[0-9]+]] = distinct !DISubprogram(name: "{{.*}}split",
+// NONE-DAG: ![[SAME:[0-9]+]] = distinct !DISubprogram(name: "{{.*}}same",
+// NONE-DAG: !DILocalVariable(name: "left", scope: ![[SPLIT]],
+// NONE-DAG: !DILocalVariable(name: "left", scope: ![[SAME]],
+
+#[inline(substitution)]
+fn read(from: u64, unused: u64) -> u64 {
+    let value = from ^ 7;
+    value * 3 + from
+}
+fn middle(n: u64, m: u64) -> u64 { read(n, m) + 1 }
+pub fn outer(n: u64, m: u64) -> u64 { middle(n * 5, m) ^ n }
+
+#[inline(substitution)]
+fn split(pair: (u64, u64)) -> u64 {
+    let (left, right) = pair;
+    left
+}
+pub fn same(n: u64) -> u64 {
+    let left = split((n * 3, n));
+    left ^ n
+}

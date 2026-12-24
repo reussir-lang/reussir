@@ -13,6 +13,7 @@
 //! (and any region swap) on return.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use indexmap::{IndexMap, IndexSet};
 use rapidhash::RapidHashMap;
@@ -272,7 +273,9 @@ pub(super) struct Lowerer<'c, 'p, 'tcx> {
     /// Resolves interned source names for debug info; `Some` (with `source`)
     /// enables DWARF variable/type emission. See [`debug`](super::debug).
     pub(super) names: Option<&'p dyn Resolver<TokenKey>>,
-    ownership: RefCell<OwnershipTable>,
+    ownership: RefCell<Rc<OwnershipTable>>,
+    /// The tables of the functions that replaced a call.
+    substituted_ownership: RefCell<FxHashMap<mir::Symbol, Rc<OwnershipTable>>>,
     var_tys: RefCell<FxHashMap<VarId, Ty<'tcx>>>,
     /// Ground types of the temporary expressions currently held in
     /// [`Env::temps`], so a reference-count op the ownership pass keyed to such a
@@ -291,9 +294,7 @@ pub(super) struct Lowerer<'c, 'p, 'tcx> {
     /// Keep each call as a call. Source coverage counts the lines of a function
     /// in the function itself.
     keep_calls: bool,
-    /// The functions whose bodies are being lowered: the current definition,
-    /// then each function that replaces a call in it.
-    active: RefCell<Vec<mir::Symbol>>,
+    substitutions: RefCell<super::Substitutions>,
     /// Whether a `region.run` encloses the current block, also from outside a
     /// closure body.
     in_region_run: std::cell::Cell<bool>,
@@ -332,7 +333,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             inline_uses: RefCell::default(),
             source,
             names,
-            ownership: RefCell::new(OwnershipTable::default()),
+            ownership: RefCell::default(),
+            substituted_ownership: RefCell::default(),
             var_tys: RefCell::new(FxHashMap::default()),
             temp_tys: RefCell::new(FxHashMap::default()),
             cur_loc: RefCell::new(Location::unknown(context)),
@@ -340,7 +342,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             cur_symbol: std::cell::Cell::new(None),
             scope: std::cell::Cell::default(),
             keep_calls: false,
-            active: RefCell::new(Vec::new()),
+            substitutions: RefCell::default(),
             in_region_run: std::cell::Cell::new(false),
             unit: super::CodegenUnit { index: 0, count: 1 },
             dbg_types: super::debug::DebugTypeCache::new(),
@@ -464,7 +466,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         self.cur_file.set(func.file);
         self.cur_symbol.set(Some(func.symbol));
         self.scope.set(self.function_scope(func));
-        self.active.replace(vec![func.symbol]);
+        self.substitutions.borrow_mut().define(func.symbol);
         if func.is_kernel {
             return Err(LoweringError::at_source(
                 "a kernel function must use kernel SSA lowering",
@@ -506,7 +508,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
 
         // Reset the per-function side-tables, then run the ownership analysis for
         // this body so the tree-walk can emit each node's reference-count ops.
-        *self.ownership.borrow_mut() = analyze_function(self.tcx, func, &self.records);
+        self.ownership
+            .replace(Rc::new(analyze_function(self.tcx, func, &self.records)));
         self.var_tys.borrow_mut().clear();
         self.temp_tys.borrow_mut().clear();
 
@@ -1352,15 +1355,21 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     }
                     // Only the state of a function is swapped. Restore it on
                     // errors as well.
-                    let saved_ownership =
-                        self.ownership
-                            .replace(analyze_function(self.tcx, function, &self.records));
+                    let ownership = self
+                        .substituted_ownership
+                        .borrow_mut()
+                        .entry(function.symbol)
+                        .or_insert_with(|| {
+                            Rc::new(analyze_function(self.tcx, function, &self.records))
+                        })
+                        .clone();
+                    let saved_ownership = self.ownership.replace(ownership);
                     let saved_vars = self.var_tys.replace(FxHashMap::default());
                     let saved_temps = self.temp_tys.replace(FxHashMap::default());
                     let saved_file = self.cur_file.replace(function.file);
                     let saved_symbol = self.cur_symbol.replace(Some(function.symbol));
                     let saved_scope = self.scope.replace(self.callee_scope(function));
-                    self.active.borrow_mut().push(function.symbol);
+                    self.substitutions.borrow_mut().active.push(function.symbol);
                     let result = (|| {
                         self.tag_arguments(function, arguments.iter().copied().flatten());
                         let mut frame = Env::new(region, false);
@@ -1381,7 +1390,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                         }
                         self.expr(block, &mut frame, body)
                     })();
-                    self.active.borrow_mut().pop();
+                    self.substitutions.borrow_mut().active.pop();
                     self.cur_file.set(saved_file);
                     self.cur_symbol.set(saved_symbol);
                     self.scope.set(saved_scope);
@@ -1787,16 +1796,9 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         if self.keep_calls {
             return None;
         }
-        let body = super::substituted_body(function, &self.active.borrow())?;
-        let mut needs_function = false;
-        mir::for_each_expr(body, &mut |e| {
-            needs_function |= match e.kind {
-                ExprKind::Launch { .. } => true,
-                ExprKind::RegionRun(_) => self.in_region_run.get(),
-                _ => false,
-            };
-        });
-        (!needs_function).then_some(body)
+        self.substitutions.borrow_mut().body(function, |shape| {
+            !shape.has_launch && !(shape.has_region_run && self.in_region_run.get())
+        })
     }
 
     /// Lower a `region-run` scope to `reussir.region.run`.

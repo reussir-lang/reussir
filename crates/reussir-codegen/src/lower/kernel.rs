@@ -59,9 +59,7 @@ pub(super) struct KernelLowerer<'c, 'p, 'tcx> {
     pub(super) tcx: &'p TyCtxt<'tcx>,
     pub(super) program: &'p mir::Program<'tcx>,
     functions: super::FunctionTable<'p, 'tcx>,
-    /// The functions whose bodies are being lowered: the current definition,
-    /// then each function that replaces a call in it.
-    active: RefCell<Vec<mir::Symbol>>,
+    substitutions: RefCell<super::Substitutions>,
     tys: TypeCtx<'c, 'p, 'tcx>,
     source: Option<&'p SourceCache>,
     file: Cell<FileId>,
@@ -80,7 +78,7 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
             tcx,
             program,
             functions: super::function_table(program),
-            active: RefCell::new(Vec::new()),
+            substitutions: RefCell::default(),
             tys: TypeCtx::new(context, tcx, program),
             source,
             file: Cell::new(FileId::from_index(0)),
@@ -263,7 +261,7 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
         unit: CodegenUnit,
     ) -> Result<Operation<'c>> {
         self.file.set(function.file);
-        self.active.replace(vec![function.symbol]);
+        self.substitutions.borrow_mut().define(function.symbol);
         if stablehlo_token(self.context).is_none() {
             return Err(self.error(
                 super::feature_disabled_message("openxla", "kernel lowering"),
@@ -455,7 +453,7 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
                     .collect::<Vec<_>>();
                 self.check_values(&values, &inputs, e.span)?;
                 let results = self.types(function.return_ty)?;
-                let substituted = super::substituted_body(function, &self.active.borrow());
+                let substituted = self.substitutions.borrow_mut().body(function, |_| true);
                 if let Some(body) = substituted {
                     // Evaluate actual arguments once in source order, then bind
                     // the resulting SSA values in an isolated callee frame.
@@ -467,9 +465,9 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
                     }
                     let saved_call = self.call.replace(Some(self.loc(e.span)));
                     let saved_file = self.file.replace(function.file);
-                    self.active.borrow_mut().push(function.symbol);
+                    self.substitutions.borrow_mut().active.push(function.symbol);
                     let result = self.expr(block, &mut frame, body);
-                    self.active.borrow_mut().pop();
+                    self.substitutions.borrow_mut().active.pop();
                     self.file.set(saved_file);
                     self.call.set(saved_call);
                     let values = result?;
