@@ -51,9 +51,9 @@ namespace reussir {
 /// 6. Record coercion: refs coerced (or dispatched) from equivalent variant
 ///    refs are equivalent.
 /// 7. Loads: RC/nullable values loaded from equivalent refs are equivalent.
-///    This rule leans on Reussir's immutability of shared box content —
-///    the referenced slot cannot be overwritten between the two loads —
-///    and additionally recognizes reads of the same field of the same
+///    The storage inside a record box is immutable. A cell or a regional
+///    field is not, so its two loads must have no write between them. The
+///    rule additionally recognizes reads of the same field of the same
 ///    by-value record through *distinct* spill slots (equal contents in
 ///    different storage: value equivalence where address aliasing would be
 ///    plain wrong).

@@ -9,6 +9,8 @@ extern int64_t test_record_member_ffi(void);
 extern int64_t test_generic_ffi(void);
 extern int64_t test_in_use_ffi(void);
 extern int64_t test_rc_cycle_ffi(void);
+extern int64_t test_replaced_root_ffi(void);
+extern int64_t test_set_in_array_body_ffi(void);
 
 static int check(const char *name, int64_t got, int64_t want) {
   if (got == want)
@@ -27,5 +29,7 @@ int main(void) {
   failures += check("generic", test_generic_ffi(), 41);
   failures += check("in_use", test_in_use_ffi(), 7);
   failures += check("rc_cycle", test_rc_cycle_ffi(), 42);
+  failures += check("replaced_root", test_replaced_root_ffi(), 13);
+  failures += check("set_in_array_body", test_set_in_array_body_ffi(), 8);
   return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

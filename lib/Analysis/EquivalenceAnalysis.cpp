@@ -18,10 +18,13 @@
 #include "Reussir/IR/ReussirTypes.h"
 
 #include <cstddef>
+#include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/TypeSwitch.h>
 #include <llvm/Support/Casting.h>
 #include <mlir/Analysis/AliasAnalysis.h>
 #include <mlir/IR/Value.h>
+#include <mlir/Interfaces/ControlFlowInterfaces.h>
+#include <mlir/Interfaces/SideEffectInterfaces.h>
 #include <optional>
 #include <utility>
 
@@ -239,18 +242,59 @@ static std::optional<std::pair<Value, uint64_t>> valueRecordField(Value value) {
                         projectOp.getIndex().getZExtValue());
 }
 
+// Whether `op` can write a cell or a regional field. A write that names a box
+// other than a cell changes only its reference count.
+static bool mayWriteSlot(Operation *op) {
+  auto effects = getEffectsRecursively(op);
+  if (!effects)
+    return true;
+  return llvm::any_of(*effects, [](const MemoryEffects::EffectInstance &it) {
+    if (!llvm::isa<MemoryEffects::Write>(it.getEffect()))
+      return false;
+    auto rc = it.getValue() ? llvm::dyn_cast<RcType>(it.getValue().getType())
+                            : RcType();
+    return !rc || llvm::isa<CellType>(rc.getElementType());
+  });
+}
+
+// Whether each path from `earlier` to `later` is free of writes to a slot.
+// `later` can be in a branch of an operation that follows `earlier`.
+static bool noWriteBetween(Operation *earlier, Operation *later) {
+  Operation *op = later;
+  while (true) {
+    if (Operation *prev = op->getPrevNode()) {
+      if (prev == earlier)
+        return true;
+      if (mayWriteSlot(prev))
+        return false;
+      op = prev;
+      continue;
+    }
+    auto branch =
+        llvm::dyn_cast_if_present<RegionBranchOpInterface>(op->getParentOp());
+    if (!branch || branch.hasLoop() || !op->getBlock()->isEntryBlock())
+      return false;
+    op = branch;
+  }
+}
+
+// Whether two loads from one address read the same value.
+static bool readsSameValue(ReussirRefLoadOp lhs, ReussirRefLoadOp rhs) {
+  return (isImmutableRecordStorage(lhs.getRef()) &&
+          isImmutableRecordStorage(rhs.getRef())) ||
+         noWriteBetween(lhs, rhs) || noWriteBetween(rhs, lhs);
+}
+
 bool EquivalenceAnalysis::decideEquivalent(TypedValue<RcType> lhs,
                                            TypedValue<RcType> rhs) {
   // Case 1: both loaded from the same storage (equivalent refs, or distinct
-  // spill slots of the same value). Loads through equivalent refs agree
-  // because shared box content is immutable between the two reads.
+  // spill slots of the same value), which is not written between the reads.
   auto lhsOp = llvm::dyn_cast_if_present<ReussirRefLoadOp>(lhs.getDefiningOp());
   auto rhsOp = llvm::dyn_cast_if_present<ReussirRefLoadOp>(rhs.getDefiningOp());
-  if (lhsOp && rhsOp) {
-    if (loadedFromSameStorage(lhsOp.getRef(), rhsOp.getRef()))
-      return true;
-    return areEquivalent(lhsOp.getRef(), rhsOp.getRef());
-  }
+  if (lhsOp && rhsOp)
+    return (loadedFromSameStorage(lhsOp.getRef(), rhsOp.getRef()) ||
+            areEquivalent(lhsOp.getRef(), rhsOp.getRef())) &&
+           readsSameValue(lhsOp, rhsOp);
   // Case 2: produced by a nullable coercion or dispatch.
   auto lhsNullable = getProducerAsNullable(lhs);
   auto rhsNullable = getProducerAsNullable(rhs);
@@ -341,7 +385,8 @@ bool EquivalenceAnalysis::decideEquivalent(TypedValue<NullableType> lhs,
   auto lhsOp = llvm::dyn_cast_if_present<ReussirRefLoadOp>(lhs.getDefiningOp());
   auto rhsOp = llvm::dyn_cast_if_present<ReussirRefLoadOp>(rhs.getDefiningOp());
   if (lhsOp && rhsOp)
-    return areEquivalent(lhsOp.getRef(), rhsOp.getRef());
+    return areEquivalent(lhsOp.getRef(), rhsOp.getRef()) &&
+           readsSameValue(lhsOp, rhsOp);
   return false;
 }
 
