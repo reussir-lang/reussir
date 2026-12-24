@@ -22,6 +22,7 @@
 #include <llvm/CodeGen/TargetPassConfig.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/ModuleSummaryIndex.h>
 #include <llvm/IR/PassManager.h>
 #include <llvm/MC/MCSubtargetInfo.h>
 #include <llvm/MC/TargetRegistry.h>
@@ -182,6 +183,7 @@ void reussirRunBackendLLVMPipeline(LLVMModuleRef module, ReussirJitOptLevel opt,
   pb.registerLoopAnalyses(lam);
   pb.crossRegisterProxies(lam, fam, cgam, mam);
 
+  llvm::ModuleSummaryIndex noExports(/*HaveGVs=*/false);
   llvm::ModulePassManager mpm;
   mpm.addPass(reussir::llvmpass::RuntimeFunctionAttributorPass());
   // Whole-program devirtualization of closures, ahead of the module pipeline
@@ -213,8 +215,12 @@ void reussirRunBackendLLVMPipeline(LLVMModuleRef module, ReussirJitOptLevel opt,
     // so the GUIDs derive from their final names.
     mpm.addPass(llvm::NameAnonGlobalPass());
     mpm.addPass(llvm::AssignGUIDPass());
+    // Without a summary, LLVM 23 builds one from the module and handles it as a
+    // ThinLTO export: each local target becomes an external
+    // `<name>.llvm.merged`, and two objects with the same closure do not link.
+    // An empty summary exports nothing.
     mpm.addPass(llvm::WholeProgramDevirtPass(
-        /*ExportSummary=*/nullptr, /*ImportSummary=*/nullptr,
+        /*ExportSummary=*/&noExports, /*ImportSummary=*/nullptr,
         /*DevirtSpeculatively=*/true));
   }
   // Then consume the artifacts (`llvm.type.test` + `assume`): drop the
