@@ -241,7 +241,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
 
     /// The `reussir.dbg_func_args` attribute describing a function's parameters
     /// (name, debug type, 1-based index), or `None` when debug info is off or no
-    /// parameter has a representable debug type.
+    /// parameter has a representable debug type. A unit attribute keeps the
+    /// place of one parameter that has none.
     pub(super) fn dbg_func_args_attr(
         &self,
         func: &mir::Function<'tcx>,
@@ -249,10 +250,12 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         if !self.debug_enabled() {
             return None;
         }
-        let args: Vec<Attribute<'c>> = self.dbg_params(func).flatten().collect();
-        if args.is_empty() {
+        let args: Vec<Option<Attribute<'c>>> = self.dbg_params(func).collect();
+        if args.iter().all(Option::is_none) {
             return None;
         }
+        let unit = Attribute::unit(self.context);
+        let args: Vec<_> = args.into_iter().map(|arg| arg.unwrap_or(unit)).collect();
         let array = ArrayAttribute::new(self.context, &args);
         Some((
             Identifier::new(self.context, "reussir.dbg_func_args"),

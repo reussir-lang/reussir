@@ -887,8 +887,9 @@ private:
     if (!params)
       return;
     funcOp->removeAttr("reussir.dbg_func_args");
-    // `dbg_func_args` describes the SOURCE parameters; the lowered function may
-    // take leading implicit arguments in front of them — a `regional` function
+    // `dbg_func_args` describes the SOURCE parameters, with a unit attribute
+    // for each one that has no debug type. The lowered function may take
+    // leading implicit arguments in front of them — a `regional` function
     // receives the region it allocates into as its first argument. Bind each
     // debug attr to the corresponding trailing argument, or a regional fn's
     // first source parameter gets described as the region pointer.
@@ -920,8 +921,8 @@ private:
     mlir::LLVM::DISubprogramAttr function = fused.getMetadata();
 
     // Codegen tags the op or the block argument that defines a variable (see
-    // `getVariableTag`). Conversion copies the location of an op onto every op it
-    // expands the definition into, so to describe the variable just once we
+    // `getVariableTag`). Conversion copies the location of an op onto every op
+    // it expands the definition into, so to describe the variable just once we
     // pick the op whose result *escapes* the tagged group — i.e. is used by an
     // op that does not have the same location; that is the value the rest of
     // the program sees.
