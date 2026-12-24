@@ -35,8 +35,8 @@ module attributes {reussir.dbg.file_basename = "lib.rr", reussir.dbg.file_direct
 #read = loc(fused<#read_scope>["/src/util.rr":19:1])
 #read_let = loc(fused<#read_scope>["/src/util.rr":20:5])
 #read_add = loc(fused<#read_scope>["/src/util.rr":20:17])
-#param_from = loc(fused<#from>["/src/lib.rr":5:1, callsite(#read at #call_first), callsite(#read at #call_second)])
-#value = loc(fused<#local>[callsite(#read_add at #call_first), callsite(#read_let at #call_first)])
+#param_from = loc(fused<#from>["/src/lib.rr":5:1, "declaration"(callsite(#read at #call_first)), "declaration"(callsite(#read at #call_second))])
+#value = loc(fused<#local>[callsite(#read_add at #call_first), "declaration"(callsite(#read_let at #call_first))])
 #second = loc(callsite(#read_add at #call_second))
 
 // CHECK-DAG: ![[TWICE:[0-9]+]] = distinct !DISubprogram(name: "twice", {{.*}}line: 5,

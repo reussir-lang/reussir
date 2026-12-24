@@ -259,11 +259,8 @@ private:
       appendKeyPart(key, callee.canonicalKey);
       appendKeyPart(key, caller.canonicalKey);
     } else if (auto fused = llvm::dyn_cast<mlir::FusedLoc>(loc)) {
-      // A location that describes a variable starts with the location of its
-      // op.
-      if (llvm::isa_and_nonnull<reussir::DBGLocalVarAttr,
-                                reussir::DBGFuncArgAttr>(fused.getMetadata()))
-        return internLocation(fused.getLocations().front());
+      if (reussir::getVariableTag(loc))
+        return internLocation(reussir::withoutVariables(loc));
       llvm::SmallVector<InternedLocation, 2> children;
       for (mlir::Location child : fused.getLocations()) {
         children.push_back(internLocation(child));

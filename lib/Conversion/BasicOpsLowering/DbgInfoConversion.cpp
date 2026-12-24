@@ -650,15 +650,29 @@ mlir::LLVM::DIExpressionAttr boxedExpr(const mlir::DataLayout &dataLayout,
         context, llvm::dwarf::DW_OP_plus_uconst, {offset}));
   return mlir::LLVM::DIExpressionAttr::get(context, elems);
 }
-// The fused location that describes the value of an op or of a block argument
-// as a source variable. The first child is the location of the op. The other
-// children are the declarations of the variable. One child stands for both.
-mlir::FusedLoc variableTag(mlir::Location loc) {
-  auto fused = llvm::dyn_cast<mlir::FusedLoc>(loc);
-  if (fused && llvm::isa_and_nonnull<DBGLocalVarAttr, DBGFuncArgAttr>(
-                   fused.getMetadata()))
-    return fused;
-  return {};
+
+// Calls `visit` with each variable that `loc` describes and the location of its
+// declaration. When the inliner copies an op, it puts the location of the op on
+// the callee side of a call site. The declarations then get this call site.
+void forEachVariable(
+    mlir::Location loc,
+    llvm::function_ref<void(mlir::Attribute, mlir::Location)> visit) {
+  if (auto site = llvm::dyn_cast<mlir::CallSiteLoc>(loc)) {
+    forEachVariable(site.getCallee(), [&](mlir::Attribute variable,
+                                          mlir::Location declaration) {
+      visit(variable, mlir::CallSiteLoc::get(declaration, site.getCaller()));
+    });
+    return;
+  }
+  mlir::FusedLoc tag = getVariableTag(loc);
+  if (!tag)
+    return;
+  for (mlir::Location child : tag.getLocations()) {
+    if (auto declaration = llvm::dyn_cast<mlir::NameLoc>(child))
+      visit(tag.getMetadata(), declaration.getChildLoc());
+    else
+      forEachVariable(child, visit);
+  }
 }
 
 // Lowers the source locations and the variables of one module to LLVM debug
@@ -780,38 +794,41 @@ private:
   // subprogram of its function. The caller gets its scope too: without one,
   // MLIR gives it the scope of the variable that a `dbg.declare` declares, and
   // LLVM drops the variable.
+  //
+  // LLVM requires a location on each call that it can inline, and on the caller
+  // side of each call site. Code with no source position is at line 0 of its
+  // function.
   mlir::Location lower(mlir::Location loc,
                        mlir::LLVM::DISubprogramAttr function) {
-    if (mlir::FusedLoc tag = variableTag(loc))
-      return lower(tag.getLocations().front(), function);
+    loc = withoutVariables(loc);
     if (auto site = llvm::dyn_cast<mlir::CallSiteLoc>(loc)) {
       mlir::Location callee = lower(site.getCallee(), {});
       mlir::Location caller = lower(site.getCaller(), function);
-      if (function && !llvm::isa<mlir::CallSiteLoc>(caller)) {
-        if (llvm::isa<mlir::UnknownLoc>(caller))
-          caller = artificialLoc(function.getFile());
+      if (function && !llvm::isa<mlir::CallSiteLoc>(caller))
         caller = mlir::FusedLoc::get(context, {caller}, function);
-      }
       return mlir::CallSiteLoc::get(callee, caller);
     }
-    if (auto scoped =
-            llvm::dyn_cast<mlir::FusedLocWith<DBGSubprogramAttr>>(loc)) {
-      mlir::LLVM::DISubprogramAttr scope =
-          function ? function : calleeSubprogram(scoped.getMetadata());
-      return mlir::FusedLoc::get(context, scoped.getLocations(), scope);
+    mlir::LLVM::DISubprogramAttr scope = function;
+    auto scoped = llvm::dyn_cast<mlir::FusedLocWith<DBGSubprogramAttr>>(loc);
+    if (scoped) {
+      if (!scope)
+        scope = calleeSubprogram(scoped.getMetadata());
+      loc = mlir::FusedLoc::get(context, scoped.getLocations());
     }
-    return loc;
+    if (scope && llvm::isa<mlir::UnknownLoc>(loc))
+      loc = artificialLoc(scope.getFile());
+    return scoped && scope ? mlir::FusedLoc::get(context, {loc}, scope) : loc;
   }
 
   // The subprogram that a lowered location in the body of `function` is in.
   static mlir::LLVM::DISubprogramAttr
   scopeOf(mlir::Location loc, mlir::LLVM::DISubprogramAttr function) {
-    auto site = llvm::dyn_cast<mlir::CallSiteLoc>(loc);
-    if (!site)
+    if (!llvm::isa<mlir::CallSiteLoc>(loc))
       return function;
+    while (auto site = llvm::dyn_cast<mlir::CallSiteLoc>(loc))
+      loc = site.getCallee();
     auto callee =
-        llvm::dyn_cast<mlir::FusedLocWith<mlir::LLVM::DISubprogramAttr>>(
-            site.getCallee());
+        llvm::dyn_cast<mlir::FusedLocWith<mlir::LLVM::DISubprogramAttr>>(loc);
     return callee ? callee.getMetadata() : mlir::LLVM::DISubprogramAttr();
   }
 
@@ -838,19 +855,19 @@ private:
   // Spill a value to a stack slot at the builder's insertion point and describe
   // the slot with `dbg.declare`. A stack slot is a stable location: a
   // `dbg.value` on an SSA value goes stale once its registers are reused, so
-  // the debugger would read garbage. The slot is in the entry block. In a loop,
-  // each iteration would allocate a new one.
-  void spillAndDeclare(mlir::LLVM::LLVMFuncOp funcOp,
+  // the debugger would read garbage. The slot is in the entry block, at the
+  // location `prologue`. In a loop, each iteration would allocate a new one.
+  void spillAndDeclare(mlir::LLVM::LLVMFuncOp funcOp, mlir::Location prologue,
                        const DescribedValue &described) {
     mlir::Value slot;
     {
       mlir::OpBuilder::InsertionGuard guard(builder);
       builder.setInsertionPointToStart(&funcOp.getBody().front());
-      auto one = mlir::LLVM::ConstantOp::create(builder, described.loc,
+      auto one = mlir::LLVM::ConstantOp::create(builder, prologue,
                                                 builder.getI32Type(),
                                                 builder.getI32IntegerAttr(1));
       slot = mlir::LLVM::AllocaOp::create(
-          builder, described.loc, mlir::LLVM::LLVMPointerType::get(context),
+          builder, prologue, mlir::LLVM::LLVMPointerType::get(context),
           described.value.getType(), one);
     }
     mlir::LLVM::StoreOp::create(builder, described.loc, described.value, slot);
@@ -859,8 +876,11 @@ private:
                                        variable.info, variable.expr);
   }
 
-  // Describes the parameters of `funcOp` itself.
-  void declareParameters(mlir::LLVM::LLVMFuncOp funcOp,
+  // Describes the parameters of `funcOp` itself. The spill is emitted at a
+  // line-0 (prologue) location so it is covered by the function prologue: a
+  // debugger setting a breakpoint on the function skips to the first body
+  // statement, by which point the argument has been stored and is inspectable.
+  void declareParameters(mlir::LLVM::LLVMFuncOp funcOp, mlir::Location prologue,
                          mlir::LLVM::DISubprogramAttr function) {
     auto params =
         funcOp->getAttrOfType<mlir::ArrayAttr>("reussir.dbg_func_args");
@@ -875,11 +895,6 @@ private:
     size_t implicitLeadingArgs = funcOp.getNumArguments() >= params.size()
                                      ? funcOp.getNumArguments() - params.size()
                                      : 0;
-    // The spill is emitted at a line-0 (prologue) location so it is covered by
-    // the function prologue: a debugger setting a breakpoint on the function
-    // skips to the first body statement, by which point the argument has been
-    // stored and is inspectable.
-    mlir::Location prologue = artificialLoc(function.getFile());
     for (auto [idx, param] : llvm::enumerate(params)) {
       if (!llvm::isa<DBGFuncArgAttr>(param) ||
           idx + implicitLeadingArgs >= funcOp.getNumArguments())
@@ -889,9 +904,10 @@ private:
         continue;
       variable->declaration = prologue;
       builder.setInsertionPointToStart(&funcOp.getBody().front());
-      spillAndDeclare(funcOp, {funcOp.getArgument(idx + implicitLeadingArgs),
-                               prologue,
-                               {std::move(*variable)}});
+      spillAndDeclare(funcOp, prologue,
+                      {funcOp.getArgument(idx + implicitLeadingArgs),
+                       prologue,
+                       {*variable}});
     }
   }
 
@@ -904,7 +920,7 @@ private:
     mlir::LLVM::DISubprogramAttr function = fused.getMetadata();
 
     // Codegen tags the op or the block argument that defines a variable (see
-    // `variableTag`). Conversion copies the location of an op onto every op it
+    // `getVariableTag`). Conversion copies the location of an op onto every op it
     // expands the definition into, so to describe the variable just once we
     // pick the op whose result *escapes* the tagged group — i.e. is used by an
     // op that does not have the same location; that is the value the rest of
@@ -913,24 +929,20 @@ private:
     llvm::DenseSet<std::pair<mlir::Attribute, mlir::Attribute>> declared;
     auto describe = [&](mlir::Value value, mlir::Location loc) {
       DescribedValue described{value, lower(loc, function), {}};
-      while (mlir::FusedLoc tag = variableTag(loc)) {
-        llvm::ArrayRef<mlir::Location> locations = tag.getLocations();
-        for (mlir::Location declaration :
-             locations.size() == 1 ? locations : locations.drop_front()) {
-          if (!declared.insert({tag.getMetadata(), declaration}).second)
-            continue;
-          if (auto variable = makeVariable(
-                  tag.getMetadata(), lower(declaration, function), function))
-            described.variables.push_back(std::move(*variable));
-        }
-        loc = locations.front();
-      }
+      forEachVariable(loc, [&](mlir::Attribute attr, mlir::Location at) {
+        if (!declared.insert({attr, at}).second)
+          return;
+        if (auto variable = makeVariable(attr, lower(at, function), function))
+          described.variables.push_back(*variable);
+      });
       if (!described.variables.empty())
         values.push_back(std::move(described));
     };
+    // A parameter of `funcOp` can be the argument of a call that is replaced by
+    // the body of its callee. It has a value even if this body does not use it.
     funcOp->walk([&](mlir::Block *block) {
       for (mlir::BlockArgument arg : block->getArguments())
-        if (!arg.use_empty())
+        if (block->isEntryBlock() || !arg.use_empty())
           describe(arg, arg.getLoc());
       for (mlir::Operation &op : *block)
         if (op.getNumResults() == 1 &&
@@ -945,24 +957,21 @@ private:
     // synthetic MIR still sit at `UnknownLoc` here — the FFI comparison-bridge
     // adapters (`synthesize_eq_bridge` and friends build their whole bodies
     // with `synth_node`) and stray materialized constants; ops lowered from
-    // source always carry their span. Stamp only those location-less ops with
-    // the line-0 location, the same convention the argument spills use for the
-    // prologue.
-    mlir::Location artificial = artificialLoc(function.getFile());
+    // source always carry their span. `lower` puts those location-less ops at
+    // line 0, the same convention the argument spills use for the prologue.
     funcOp->walk([&](mlir::Block *block) {
       for (mlir::BlockArgument arg : block->getArguments())
         arg.setLoc(lower(arg.getLoc(), function));
       for (mlir::Operation &op : *block)
-        op.setLoc(llvm::isa<mlir::UnknownLoc>(op.getLoc())
-                      ? artificial
-                      : lower(op.getLoc(), function));
+        op.setLoc(lower(op.getLoc(), function));
     });
 
+    mlir::Location prologue = artificialLoc(function.getFile());
     for (const DescribedValue &described : values) {
       builder.setInsertionPointAfterValue(described.value);
-      spillAndDeclare(funcOp, described);
+      spillAndDeclare(funcOp, prologue, described);
     }
-    declareParameters(funcOp, function);
+    declareParameters(funcOp, prologue, function);
   }
 
   mlir::ModuleOp moduleOp;

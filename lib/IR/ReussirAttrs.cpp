@@ -87,6 +87,26 @@ mlir::Location withoutSubprogram(mlir::Location functionLoc) {
   return mlir::FusedLoc::get(functionLoc.getContext(), fused.getLocations());
 }
 
+mlir::FusedLoc getVariableTag(mlir::Location loc) {
+  auto fused = llvm::dyn_cast<mlir::FusedLoc>(loc);
+  if (fused && llvm::isa_and_nonnull<DBGLocalVarAttr, DBGFuncArgAttr>(
+                   fused.getMetadata()))
+    return fused;
+  return {};
+}
+
+mlir::Location withoutVariables(mlir::Location loc) {
+  while (mlir::FusedLoc tag = getVariableTag(loc)) {
+    llvm::ArrayRef<mlir::Location> children = tag.getLocations();
+    const auto *position =
+        llvm::find_if_not(children, llvm::IsaPred<mlir::NameLoc>);
+    if (position == children.end())
+      return mlir::UnknownLoc::get(loc.getContext());
+    loc = *position;
+  }
+  return loc;
+}
+
 //===----------------------------------------------------------------------===//
 // ReussirDialect Attributes Registration
 //===----------------------------------------------------------------------===//

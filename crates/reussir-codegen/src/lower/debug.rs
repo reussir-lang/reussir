@@ -154,13 +154,16 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     /// Describe `value` as the source variable `variable`, declared at
     /// `declaration`. The description goes on the location of the op or of the
     /// block that defines the value. The conversion pass then describes the
-    /// variable from the lowered value. A value can have many variables.
+    /// variable from the lowered value. A value can have many variables. The
+    /// declaration is a named location, because MLIR joins equal children of a
+    /// fused location and the op can have the same position.
     fn tag_value<'b>(
         &self,
         value: Value<'c, 'b>,
         variable: Attribute<'c>,
         declaration: Location<'c>,
     ) {
+        let declaration = Location::name(self.context, "declaration", declaration);
         let location = |at| Location::fused(self.context, &[at, declaration], variable);
         if let Ok(result) = OperationResult::try_from(value) {
             let op = result.owner();

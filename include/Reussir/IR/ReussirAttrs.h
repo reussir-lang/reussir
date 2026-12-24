@@ -35,6 +35,15 @@ namespace reussir {
 /// makes the op a call frame of the function.
 mlir::Location withoutSubprogram(mlir::Location functionLoc);
 
+/// Returns the fused location that describes a value as a source variable, or
+/// null. The metadata is a `DBGLocalVarAttr` or a `DBGFuncArgAttr`. Each named
+/// child is a declaration of the variable. The other child is the location of
+/// the op that defines the value. It is absent if that location is unknown.
+mlir::FusedLoc getVariableTag(mlir::Location loc);
+
+/// Returns the location of an op without the variables that it describes.
+mlir::Location withoutVariables(mlir::Location loc);
+
 } // namespace reussir
 
 #endif // REUSSIR_IR_REUSSIRATTRS_H
