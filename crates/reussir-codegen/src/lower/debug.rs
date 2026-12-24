@@ -59,11 +59,14 @@ pub(super) struct DebugScope<'c> {
 impl<'c> DebugScope<'c> {
     /// The location of code at `position` in this function. In a body that
     /// replaces a call, it includes the location of the call. There, code with
-    /// no position of its own takes the location of the call.
+    /// no position of its own takes the location of the call. With debug info,
+    /// it stays in the subprogram of the callee instead.
     pub(super) fn locate(&self, context: &'c Context, position: Location<'c>) -> Location<'c> {
         match self.call {
             None => position,
-            Some(call) if position == Location::unknown(context) => call,
+            Some(call) if self.subprogram.is_none() && position == Location::unknown(context) => {
+                call
+            }
             Some(call) => Location::call_site(self.with_subprogram(context, position), call),
         }
     }
