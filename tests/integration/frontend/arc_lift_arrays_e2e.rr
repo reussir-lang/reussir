@@ -1,0 +1,127 @@
+// `Arc` arrays of records at run time. Each element is built in its `Arc`
+// form. Each printed line is one kind of access: one element, all elements,
+// a tree whose nodes hold arrays of nodes, a dynamic extent, an element that
+// outlives its array, a write to an array with two owners, a write to an
+// array with one owner, one record in two arrays, and an element that moves
+// into a record (*agentic-note*: design-thread-safety-s3-5).
+
+// RUN: %rrc %s -o %t.o --relocation-mode pic
+// RUN: %cc %t.o %S/arc_lift_arrays_e2e.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.exe | %FileCheck %s
+// RUN: %rrc %s -o %t.opt.o --relocation-mode pic -Oaggressive
+// RUN: %cc %t.opt.o %S/arc_lift_arrays_e2e.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe | %FileCheck %s
+
+// CHECK: element = 101
+// CHECK-NEXT: all elements = 410
+// CHECK-NEXT: tree = 318
+// CHECK-NEXT: dynamic = 324
+// CHECK-NEXT: outlive = 203
+// CHECK-NEXT: write shared = 1209410
+// CHECK-NEXT: write unique = 56
+// CHECK-NEXT: shared element = 44
+// CHECK-NEXT: move = 304
+
+import core::intrinsic::array;
+
+pub struct Label { id: i64 }
+pub enum Node { Leaf(Label), Branch([Node; 2]) }
+pub struct Config { labels: [Label; 4], tree: Node, rows: [Label; ?] }
+pub struct Other { tag: Label }
+
+fn label(n: i64) -> Arc<Label> { Arc<Label> { id: n } }
+fn leaf(n: i64) -> Arc<Node> { Arc<Node>::Leaf(label(n)) }
+
+// The labels base + 1 to base + 4.
+fn labels(base: i64) -> Arc<[Label; 4]> {
+    let a = array::splat<Arc<[Label; 4]>>(label(base + 1));
+    let b = array::set(a, 1, label(base + 2));
+    let c = array::set(b, 2, label(base + 3));
+    array::set(c, 3, label(base + 4))
+}
+
+fn pair(l: Arc<Node>, r: Arc<Node>) -> Arc<Node> {
+    Arc<Node>::Branch(array::set(array::splat<Arc<[Node; 2]>>(l), 1, r))
+}
+
+fn build(base: i64) -> Arc<Config> {
+    Arc<Config> {
+        labels: labels(base),
+        tree: pair(pair(leaf(base + 5), leaf(base + 6)), leaf(base + 7)),
+        rows: array::splat<Arc<[Label; ?]>>(3, label(base + 8))
+    }
+}
+
+fn sum_labels(a: Arc<[Label; 4]>, i: i64, acc: i64) -> i64 {
+    if i < 4 {
+        sum_labels(a, i + 1, acc + array::get(a, i).id)
+    } else {
+        acc
+    }
+}
+
+fn sum_rows(a: Arc<[Label; ?]>, i: i64, acc: i64) -> i64 {
+    if i < (array::dim(a, 0) as i64) {
+        sum_rows(a, i + 1, acc + array::get(a, i).id)
+    } else {
+        acc
+    }
+}
+
+fn sum_tree(n: Arc<Node>) -> i64 {
+    match n {
+        Node::Leaf(l) => l.id,
+        Node::Branch(kids) => sum_tree(array::get(kids, 0)) + sum_tree(array::get(kids, 1))
+    }
+}
+
+// One element of an array member.
+pub fn test_element() -> i64 { array::get(build(100).labels, 0).id }
+extern "C" trampoline "test_element_ffi" = test_element;
+
+// All elements of an array member.
+pub fn test_all_elements() -> i64 { sum_labels(build(100).labels, 0, 0) }
+extern "C" trampoline "test_all_elements_ffi" = test_all_elements;
+
+// A record that has an array of records of its own type.
+pub fn test_tree() -> i64 { sum_tree(build(100).tree) }
+extern "C" trampoline "test_tree_ffi" = test_tree;
+
+// An array with a dynamic extent.
+pub fn test_dynamic() -> i64 { sum_rows(build(100).rows, 0, 0) }
+extern "C" trampoline "test_dynamic_ffi" = test_dynamic;
+
+// An element stays in use after the release of its array and its record.
+fn keep() -> Arc<Label> { array::get(build(200).labels, 2) }
+pub fn test_outlive() -> i64 { keep().id }
+extern "C" trampoline "test_outlive_ffi" = test_outlive;
+
+// A write to an array with two owners makes a copy. The old array keeps
+// its element.
+pub fn test_write_shared() -> i64 {
+    let c = build(100);
+    let old = c.labels;
+    let new = array::set(old, 0, label(900));
+    sum_labels(new, 0, 0) * 1000 + sum_labels(old, 0, 0)
+}
+extern "C" trampoline "test_write_shared_ffi" = test_write_shared;
+
+// A write to an array with one owner.
+pub fn test_write_unique() -> i64 { sum_labels(array::set(labels(0), 3, label(50)), 0, 0) }
+extern "C" trampoline "test_write_unique_ffi" = test_write_unique;
+
+// One record is an element of two arrays.
+pub fn test_shared_element() -> i64 {
+    let l = label(7);
+    let a = array::splat<Arc<[Label; 4]>>(l);
+    let b = array::set(labels(0), 0, l);
+    sum_labels(a, 0, 0) + sum_labels(b, 0, 0)
+}
+extern "C" trampoline "test_shared_element_ffi" = test_shared_element;
+
+// An element moves from an array into a different record.
+pub fn test_move() -> i64 {
+    let o = Arc<Other> { tag: array::get(build(300).labels, 3) };
+    o.tag.id
+}
+extern "C" trampoline "test_move_ffi" = test_move;

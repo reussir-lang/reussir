@@ -943,6 +943,31 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// `Debug` form (`Int(Signed(32))`) is for compiler logs only and must
     /// not reach user-facing reports.
     pub fn ty_display(&self, ty: Ty<'tcx>) -> String {
+        self.ty_printer().ty_display(ty)
+    }
+
+    /// The printer of types over the tables of this elaborator.
+    pub fn ty_printer(&self) -> TyPrinter<'_> {
+        TyPrinter {
+            generics: &self.generics,
+            resolver: self.resolver,
+            defs: &self.defs,
+        }
+    }
+}
+
+/// Renders a type for diagnostics. It has the tables that name a type
+/// parameter and a record, so elaboration and monomorphization print a type
+/// the same way.
+pub struct TyPrinter<'a> {
+    pub generics: &'a [GenericInfo],
+    pub resolver: &'a dyn Resolver<TokenKey>,
+    pub defs: &'a DefTable,
+}
+
+impl TyPrinter<'_> {
+    /// See [`Elaborator::ty_display`].
+    pub fn ty_display(&self, ty: Ty<'_>) -> String {
         let mut out = String::new();
         self.push_ty_display(&mut out, ty);
         out
@@ -950,7 +975,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
 
     /// `[elem; d0, d1]`, printing a dynamic dimension as `?` — the same
     /// spelling the surface syntax uses.
-    fn push_shape_display(&self, out: &mut String, elem: Ty<'tcx>, dims: &[u64]) {
+    fn push_shape_display(&self, out: &mut String, elem: Ty<'_>, dims: &[u64]) {
         use std::fmt::Write as _;
         out.push('[');
         self.push_ty_display(out, elem);
@@ -966,7 +991,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         out.push(']');
     }
 
-    fn push_ty_display(&self, out: &mut String, ty: Ty<'tcx>) {
+    fn push_ty_display(&self, out: &mut String, ty: Ty<'_>) {
         use crate::semi::ty::{FpTy, IntTy};
         use std::fmt::Write as _;
         match *ty.kind() {
@@ -1137,7 +1162,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             }
         }
     }
+}
 
+impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// Record one successful resolution of `name`, feeding the frecency model
     /// that ranks future "did you mean" suggestions.
     pub(super) fn record_use(&mut self, name: TokenKey) {

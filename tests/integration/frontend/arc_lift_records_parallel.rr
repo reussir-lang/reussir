@@ -1,0 +1,112 @@
+// One `Arc<Config>` with members that lift, shared across OS threads. Each
+// thread reads every member many times: a read retains and releases a member
+// box that the other threads use at the same time. The main thread keeps no
+// reference, so a worker thread frees the record. The sum proves that each
+// read saw complete data; the sanitizer leg reports a count that is not
+// atomic as a race (*agentic-note*: design-thread-safety-s3-5).
+
+// REQUIRES: openmp
+// RUN: %rrc %s -o %t.o --relocation-mode pic
+// RUN: %cc %openmp_flags %t.o %S/arc_lift_records_parallel.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.exe | %FileCheck %s
+// RUN: %rrc %s -o %t.opt.o --relocation-mode pic -Oaggressive
+// RUN: %cc %openmp_flags %t.opt.o %S/arc_lift_records_parallel.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe | %FileCheck %s
+
+// CHECK: shared Arc record: 368064
+
+pub struct Label { id: i64 }
+pub enum Option<T> { None, Some(T) }
+pub enum List<T> { Nil, Cons(T, List<T>) }
+pub struct Range { low: Label, high: Label }
+pub struct Section { range: Range, owner: Label }
+pub enum Mode { Fast, Slow(Label) }
+pub struct Config {
+    tag: Label,
+    name: Option<Label>,
+    items: List<Label>,
+    next: Nullable<Label>,
+    section: Section,
+    mode: Mode,
+    pinned: Arc<Label>
+}
+
+fn items(n: i64) -> Arc<List<Label>> {
+    if n > 0 {
+        Arc<List<Label>>::Cons(Arc<Label> { id: n }, items(n - 1))
+    } else {
+        Arc<List<Label>>::Nil
+    }
+}
+
+pub fn make() -> Arc<Config> {
+    Arc<Config> {
+        tag: Arc<Label> { id: 1 },
+        name: Arc<Option<Label>>::Some(Arc<Label> { id: 2 }),
+        items: items(4),
+        next: Nullable::NonNull(Arc<Label> { id: 3 }),
+        section: Arc<Section> {
+            range: Arc<Range> { low: Arc<Label> { id: 4 }, high: Arc<Label> { id: 5 } },
+            owner: Arc<Label> { id: 6 }
+        },
+        mode: Arc<Mode>::Slow(Arc<Label> { id: 7 }),
+        pinned: Arc<Label> { id: 8 }
+    }
+}
+extern "C" trampoline "make_ffi" = make;
+
+// Splits one reference into two, so that each thread owns one.
+pub struct [value] Pair { keep: Arc<Config>, extra: Arc<Config> }
+
+pub fn dup(c: Arc<Config>) -> Pair {
+    Pair { keep: c, extra: c }
+}
+extern "C" trampoline "dup_ffi" = dup;
+
+fn sum(l: Arc<List<Label>>) -> i64 {
+    match l {
+        List::Nil => 0,
+        List::Cons(h, t) => h.id + sum(t)
+    }
+}
+
+// Reads each member. Each read retains the member box, and the end of the
+// function releases it. The sum is 46.
+fn read_all(c: Arc<Config>) -> i64 {
+    let name = match c.name {
+        Option::Some(l) => l.id,
+        Option::None => 0
+    };
+    let next = match c.next {
+        Nullable::NonNull(l) => l.id,
+        Nullable::Null => 0
+    };
+    let mode = match c.mode {
+        Mode::Slow(l) => l.id,
+        Mode::Fast => 0
+    };
+    c.tag.id + name + sum(c.items) + next + c.section.range.low.id + c.section.range.high.id
+        + c.section.owner.id + mode + c.pinned.id
+}
+
+fn go(c: Arc<Config>, n: i64, acc: i64) -> i64 {
+    if n > 0 {
+        go(c, n - 1, acc + read_all(c))
+    } else {
+        acc
+    }
+}
+
+// Keeps members after the release of the record: the list and the section
+// stay in use while a different thread releases its reference to the record.
+fn tail(c: Arc<Config>) -> i64 {
+    let l = c.items;
+    let s = c.section;
+    sum(l) + s.owner.id
+}
+
+// Consumes the reference of the thread.
+pub fn worker(c: Arc<Config>, steps: i64) -> i64 {
+    go(c, steps, 0) + tail(c)
+}
+extern "C" trampoline "worker_ffi" = worker;

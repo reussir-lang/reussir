@@ -40,6 +40,7 @@ use reussir_backend::melior::ir::r#type::{IntegerType, RankedTensorType};
 use reussir_core::full::mir;
 use reussir_core::semi::const_eval::is_const_scalar_ty;
 use reussir_core::semi::ctxt::DefaultCap;
+use reussir_core::semi::traits::sync::{SyncEnv, lifts_below_arc};
 use reussir_core::semi::ty::{DefId, Flexivity, FpTy, IntTy, Ty, TyCtxt, TyKind};
 
 use super::{LoweringError, Result, err};
@@ -63,8 +64,52 @@ pub(super) struct TypeCtx<'c, 'p, 'tcx> {
     tcx: &'p TyCtxt<'tcx>,
     program: &'p mir::Program<'tcx>,
     records: FxHashMap<RecordInstanceKey<'tcx>, &'p mir::RecordInstance<'tcx>>,
+    /// One instance of each record definition, for the facts that do not
+    /// depend on the type arguments.
+    record_defs: FxHashMap<DefId, &'p mir::RecordInstance<'tcx>>,
     building: RefCell<FxHashSet<mir::Symbol>>,
     cleanup_hooks: RefCell<FxHashMap<Ty<'tcx>, &'tcx [mir::Symbol]>>,
+}
+
+/// The record facts that the `Sync` rules read, from the record instances of
+/// the program. The lowering asks these rules which types lift below an `Arc`.
+impl<'tcx> SyncEnv<'tcx> for TypeCtx<'_, '_, 'tcx> {
+    fn default_cap(&self, def: DefId) -> Option<DefaultCap> {
+        self.record_defs.get(&def).map(|rec| rec.default_cap)
+    }
+
+    fn members(&self, def: DefId, args: &'tcx [Ty<'tcx>]) -> Option<Vec<(String, Ty<'tcx>)>> {
+        let rec = self.records.get(&(def, args))?;
+        let name = |symbol: Option<mir::Symbol>, index: usize| match symbol {
+            Some(symbol) => self.program.symbol(symbol).to_owned(),
+            None => index.to_string(),
+        };
+        Some(match rec.layout {
+            mir::RecordLayout::Compound(_, fields) => fields
+                .iter()
+                .enumerate()
+                .map(|(i, field)| (name(field.name, i), field.ty))
+                .collect(),
+            mir::RecordLayout::Variant(variants) => variants
+                .iter()
+                .flat_map(|variant| {
+                    let variant_name = self.program.symbol(variant.name);
+                    variant
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .map(move |(i, &ty)| (format!("{variant_name}.{i}"), ty))
+                })
+                .collect(),
+            mir::RecordLayout::Opaque { .. } => Vec::new(),
+        })
+    }
+
+    fn foreign(&self, def: DefId) -> bool {
+        self.record_defs
+            .get(&def)
+            .is_some_and(|rec| matches!(rec.layout, mir::RecordLayout::Opaque { .. }))
+    }
 }
 
 impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
@@ -73,7 +118,7 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
         tcx: &'p TyCtxt<'tcx>,
         program: &'p mir::Program<'tcx>,
     ) -> Self {
-        let records = program
+        let records: FxHashMap<RecordInstanceKey<'tcx>, _> = program
             .records
             .iter()
             .filter_map(|r| match *r.ty.kind() {
@@ -81,11 +126,13 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
                 _ => None,
             })
             .collect();
+        let record_defs = records.iter().map(|(&(def, _), &r)| (def, r)).collect();
         TypeCtx {
             context,
             tcx,
             program,
             records,
+            record_defs,
             building: RefCell::new(FxHashSet::default()),
             cleanup_hooks: RefCell::new(FxHashMap::default()),
         }
@@ -291,7 +338,7 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
                 } else if matches!(inner.kind(), TyKind::DevArray { .. }) {
                     Ok(self.rc_type_in(self.devarray_inner_of(inner)?, true))
                 } else if matches!(inner.kind(), TyKind::Array { .. }) {
-                    Ok(self.rc_type_in(self.array_inner_of(inner)?, true))
+                    Ok(self.rc_type_in(self.array_inner_of(ty)?, true))
                 } else if let TyKind::Closure { params, ret } = *inner.kind() {
                     self.closure_type_in(params, ret, true)
                 } else {
@@ -692,12 +739,37 @@ impl<'c, 'p, 'tcx> TypeCtx<'c, 'p, 'tcx> {
             .ok_or_else(|| LoweringError("invalid device array target or shape".into()))
     }
 
+    /// The type that a member or an array element of type `ty` has below an
+    /// atomic box, when it is not the type as written. A type that
+    /// [lifts](lifts_below_arc) has its `Arc` form, also below `Nullable`.
+    /// The dialect derives the same link types
+    /// (*agentic-note*: design-thread-safety-s3-5).
+    pub(super) fn lifted_below_arc(&self, ty: Ty<'tcx>) -> Option<Ty<'tcx>> {
+        match *ty.kind() {
+            TyKind::Nullable(inner) => self
+                .lifted_below_arc(inner)
+                .map(|lifted| self.tcx.mk_nullable(lifted)),
+            _ if lifts_below_arc(self, ty) => Some(self.tcx.mk_arc(ty)),
+            // A type that does not lift stays as written.
+            _ => None,
+        }
+    }
+
+    /// The element type in the storage of an array-typed `ty`, and the
+    /// extents. An element of an `Arc` array is held as a member below an
+    /// atomic box is.
+    pub(super) fn array_storage_of(&self, ty: Ty<'tcx>) -> Option<(Ty<'tcx>, &'tcx [u64])> {
+        let (elem, dims, atomic) = ty.array()?;
+        let lifted = atomic.then(|| self.lifted_below_arc(elem)).flatten();
+        Some((lifted.unwrap_or(elem), dims))
+    }
+
     /// The `!reussir.array<dims x elem>` payload type of an array-typed `ty`
     /// (the type inside its `rc` box, and the element type of its views).
     /// Full type lowering: an rc element's slot is its `!reussir.rc<…>`
     /// pointer, a scalar's the scalar itself.
     pub(super) fn array_inner_of(&self, ty: Ty<'tcx>) -> Result<Type<'c>> {
-        let Some((elem, dims, _)) = ty.array() else {
+        let Some((elem, dims)) = self.array_storage_of(ty) else {
             return err("array payload requested for a non-array type");
         };
         let elem = self.mlir_ty(elem)?;

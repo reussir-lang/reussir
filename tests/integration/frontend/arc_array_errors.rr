@@ -4,8 +4,8 @@ import core::intrinsic::array;
 
 struct Plain { v: i64 }
 
-// The element of an `Arc` array must be `Sync` on its own.
-// CHECK-DAG: `Arc<[Plain; 2]>` is ill-formed: member `the array element` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+// An element of an `Arc` array lifts: `splat` takes it in its `Arc` form.
+// CHECK-DAG: cannot reconcile thread-safety: expected `Arc<Plain>`, found `Plain`
 fn plain_element(p: Plain) -> i64 { array::splat<Arc<[Plain; 2]>>(p); 0 }
 
 // The coloring is part of the type.

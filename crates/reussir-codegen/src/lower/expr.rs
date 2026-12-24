@@ -3396,18 +3396,23 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 is_link: true,
                 atomic: ref_atomic,
             })
+        } else if ref_atomic && let Some(field_ty) = self.tys.lifted_below_arc(field_ty) {
+            // A member that lifts, below an atomic parent. The dialect derives
+            // the atomic form of the link or the handle, and the loaded value
+            // has the `Arc` form. A `Nullable` slot stays a reference
+            // (*agentic-note*: design-thread-safety-s3-5).
+            Ok(ProjectedMember {
+                field_ty,
+                elem_ty: self.tys.storage_ty(field_ty)?,
+                proj_cap: ref_cap,
+                is_link: !matches!(field_ty.kind(), TyKind::Nullable(_)),
+                atomic: ref_atomic,
+            })
         } else if self.tys.is_shared_record(field_ty) {
             // A bare shared member: the link derives from the parent context
-            // (whole-subtree rule) — one declaration serves both colorings of
-            // a recursive spine, so under an atomic parent the loaded value is
-            // refined to its `Arc` coloring, mirroring the regional member's
-            // rigid refinement below.
+            // (whole-subtree rule). Under an atomic parent, a record that
+            // lifts took the arm above.
             let inner = self.tys.record_inner_of(field_ty)?;
-            let field_ty = if ref_atomic {
-                self.tcx.mk_arc(field_ty)
-            } else {
-                field_ty
-            };
             Ok(ProjectedMember {
                 field_ty,
                 elem_ty: self.tys.rc_type_in(inner, ref_atomic),
@@ -3447,22 +3452,6 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 elem_ty: self.tys.storage_ty(field_ty)?,
                 proj_cap: ref_cap,
                 is_link: true,
-                atomic: ref_atomic,
-            })
-        } else if let TyKind::Nullable(elem) = *field_ty.kind()
-            && ref_atomic
-            && self.tys.is_shared_record(elem)
-            && !matches!(elem.kind(), TyKind::Arc(_))
-        {
-            // A nullable-wrapped bare shared link under an atomic parent: the
-            // whole-subtree rule floods through the wrapper — refine both the
-            // slot type and the loaded value's coloring.
-            let field_ty = self.tcx.mk_nullable(self.tcx.mk_arc(elem));
-            Ok(ProjectedMember {
-                field_ty,
-                elem_ty: self.tys.storage_ty(field_ty)?,
-                proj_cap: ref_cap,
-                is_link: false,
                 atomic: ref_atomic,
             })
         } else {
@@ -5278,7 +5267,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
 
     /// The `memref<dims x elem>` view type of an array-typed `ty`.
     fn memref_of(&self, ty: Ty<'tcx>) -> Result<Type<'c>> {
-        let Some((elem, dims, _)) = ty.array() else {
+        let Some((elem, dims)) = self.tys.array_storage_of(ty) else {
             return err("array view requested for a non-array type");
         };
         let elem = self.tys.mlir_ty(elem)?;

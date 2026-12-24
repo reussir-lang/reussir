@@ -45,7 +45,7 @@ use crate::semi::const_eval::{ConstScalar, ConstValue};
 use crate::semi::infer::{Instantiation, shape::Dim};
 use crate::semi::lang::FormerItem;
 use crate::semi::resolve::DefKind;
-use crate::semi::traits::sync::{SyncEnv, SyncVerdict, wf_arc};
+use crate::semi::traits::sync::{SyncEnv, SyncVerdict, lifts_below_arc, wf_arc};
 use crate::semi::ty::{DefId, Flexivity, FpTy, GenericId, IntTy, Ty, TyKind};
 use crate::surface::{self, FpType, IntegralType, TypeKind};
 
@@ -1227,72 +1227,67 @@ impl<'tcx> SyncEnv<'tcx> for ElabSyncEnv<'_, '_, 'tcx> {
         })
     }
 
-    fn member_record_defs(&self, def: DefId) -> Option<Vec<DefId>> {
-        let rec = self.el.records.get(&def)?;
-        let fields = rec.fields.as_ref()?;
-        let mut out = Vec::new();
-        let mut walk = |t: Ty<'tcx>| crate::semi::traits::sync::collect_record_defs(t, &mut out);
-        match fields {
-            RecordFields::Named(fs) => fs.iter().for_each(|(_, t, _, _)| walk(*t)),
-            RecordFields::Unnamed(fs) => fs.iter().for_each(|(t, _, _)| walk(*t)),
-            RecordFields::Variants(vs) => vs
-                .iter()
-                .for_each(|v| v.fields.iter().for_each(|t| walk(*t))),
-            RecordFields::Unit | RecordFields::Opaque => {}
-        }
-        Some(out)
-    }
-
     fn foreign(&self, def: DefId) -> bool {
         self.el.records.get(&def).is_some_and(|r| r.ffi.is_some())
+    }
+
+    fn record_name(&self, def: DefId) -> Option<String> {
+        let record = self.el.records.get(&def)?;
+        Some(self.el.sym(record.name).to_owned())
     }
 }
 
 impl<'a, 'tcx> Elaborator<'a, 'tcx> {
-    /// The recursive group (SCC) of `def` over the record member-reference
-    /// graph — the defs whose bare shared links re-color under an `Arc` of
-    /// any group member (§3.3). Empty when fields are not populated yet (the
-    /// promotion then simply does not fire; mono re-derives it ground).
-    pub(crate) fn arc_recursive_group(&self, def: DefId) -> rustc_hash::FxHashSet<DefId> {
-        crate::semi::traits::sync::recursive_group(&ElabSyncEnv { el: self }, def)
-            .unwrap_or_default()
-    }
-
-    /// §3.3 SCC promotion of a member/field type read or written through an
-    /// arc'd box: a bare shared record head in `group` becomes its own `Arc`
-    /// (through a `Nullable` wrapper); everything else is untouched. This is
-    /// the typing half of the whole-subtree rule — representationally the
-    /// declaration stays bare and the box's atomic context derives the links.
-    pub(crate) fn arc_promote_member_ty(
-        &self,
-        group: &rustc_hash::FxHashSet<DefId>,
-        ty: Ty<'tcx>,
-    ) -> Ty<'tcx> {
+    /// The type at which a member of type `ty` is read, matched and
+    /// constructed through an `Arc` box. A member that lifts has its `Arc`
+    /// form, also below `Nullable`. The declaration does not change: the
+    /// atomic box gives its kind to each link below it
+    /// (*agentic-note*: design-thread-safety-s3-5).
+    pub(crate) fn arc_member_ty(&mut self, ty: Ty<'tcx>, span: Option<surface::Span>) -> Ty<'tcx> {
+        let ty = self.infer.shallow_resolve(ty);
         match *ty.kind() {
-            TyKind::Record { def, .. }
-                if group.contains(&def)
-                    && self
-                        .records
-                        .get(&def)
-                        .is_some_and(|r| r.default_cap == DefaultCap::Shared) =>
-            {
-                self.tcx.mk_arc(ty)
-            }
-            // The built-in integers' own constructors stay in the atomic
-            // world: under `Arc<Nat>`/`Arc<Int>` their `Nat` payloads are
-            // `Arc<Nat>`, since one integer is never counted both ways.
-            TyKind::BigInt(_) if group.iter().any(|&def| self.lang.bigint_of(def).is_some()) => {
-                self.tcx.mk_arc(ty)
-            }
             TyKind::Nullable(inner) => {
-                let promoted = self.arc_promote_member_ty(group, inner);
-                if promoted == inner {
+                let lifted = self.arc_member_ty(inner, span);
+                if lifted == inner {
                     ty
                 } else {
-                    self.tcx.mk_nullable(promoted)
+                    self.tcx.mk_nullable(lifted)
                 }
             }
+            // The member is used as written here. Inference must not give
+            // it a type that lifts: see `check_arc_member_holes`.
+            TyKind::Hole(_) => {
+                self.fulfill.arc_member_holes.push((ty, span));
+                ty
+            }
+            _ if lifts_below_arc(&ElabSyncEnv { el: self }, ty) => self.tcx.mk_arc(ty),
             _ => ty,
+        }
+    }
+
+    /// Report each member that was used through an `Arc` box before
+    /// inference gave it a type that lifts. The use had the type as written,
+    /// and the box has the member in its `Arc` form.
+    pub(crate) fn check_arc_member_holes(&mut self) {
+        let mut reported = rustc_hash::FxHashSet::default();
+        for (hole, span) in std::mem::take(&mut self.fulfill.arc_member_holes) {
+            let mut ty = self.infer.resolve(hole);
+            while let TyKind::Nullable(inner) = *ty.kind() {
+                ty = inner;
+            }
+            if lifts_below_arc(&ElabSyncEnv { el: self }, ty) && reported.insert(hole) {
+                let shown = self.ty_display(ty);
+                self.error(
+                    span,
+                    format!(
+                        "type annotations needed: the type of a member was not known where \
+                         it was used through an `Arc`, and it is inferred to be `{shown}`\n\
+                         note: below an `Arc`, a member of type `{shown}` is lifted to its \
+                         `Arc` form, `Arc<{shown}>`; write the type argument of the type \
+                         below the `Arc` so that the member type is known at this use"
+                    ),
+                );
+            }
         }
     }
 
@@ -1347,13 +1342,14 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     return;
                 }
                 if let SyncVerdict::NotSync(w) = sync_verdict(&ElabSyncEnv { el: self }, elem) {
+                    let note = self.sync_repair_note(&w);
                     self.error(
                         span,
                         format!(
                             "`{name}<{}>` is ill-formed: {}; the element of a \
                              lock-guarded cell must be `Sync` — the lock protects \
                              the stored slot, while clones of the element leave \
-                             the critical section",
+                             the critical section{note}",
                             self.ty_display(elem),
                             w.describe()
                         ),
@@ -1405,15 +1401,25 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return;
         }
         if let SyncVerdict::NotSync(w) = wf_arc(&ElabSyncEnv { el: self }, inner) {
+            let note = self.sync_repair_note(&w);
             self.error(
                 span,
                 format!(
-                    "`Arc<{}>` is ill-formed: {}; every member of an `Arc` inner must be `Sync`",
+                    "`Arc<{}>` is ill-formed: {}; every member of an `Arc` inner must be \
+                     `Sync`{note}",
                     self.ty_display(inner),
                     w.describe()
                 ),
             );
         }
+    }
+
+    /// The note line that tells the repair of a `!Sync` leaf, or nothing if
+    /// no repair exists.
+    fn sync_repair_note(&self, witness: &crate::semi::traits::sync::Witness<'tcx>) -> String {
+        witness
+            .repair(|ty| self.ty_display(ty))
+            .map_or_else(String::new, |repair| format!("\nnote: {repair}"))
     }
 
     /// Walk a signature or member type and wf-check every `Arc` node inside

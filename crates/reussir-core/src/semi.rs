@@ -3010,6 +3010,27 @@ mod tests {
     }
 
     #[test]
+    fn arc_bigint_mismatch_tells_how_to_make_the_integer() {
+        check_with_bigint(
+            "pub struct Config { n: Nat }\n\
+             pub fn make(n: Nat) -> Arc<Config> { Arc<Config> { n: n } }",
+            |elab, _| {
+                let needle = "cannot reconcile thread-safety: expected `Arc<Nat>`, found `Nat`\n\
+                              note: below an `Arc`, a member of type `Nat` is lifted to its `Arc` \
+                              form, `Arc<Nat>`\n\
+                              note: a plain value is never re-colored; write an integer literal \
+                              or an operation on `Arc<Nat>` values where `Arc<Nat>` is expected, \
+                              or construct it as `Arc<Nat>::…`";
+                assert!(
+                    elab.reports.iter().any(|r| r.message.contains(needle)),
+                    "{:#?}",
+                    elab.reports
+                );
+            },
+        );
+    }
+
+    #[test]
     fn arc_bigint_receivers_lift_integer_methods() {
         // `Nat`/`Int` methods called on `Arc` receivers check against their
         // atomically colored signatures and select the atomic instances.
@@ -3060,8 +3081,8 @@ mod tests {
     fn arc_bigints_stay_apart_from_bare_integers() {
         check_with_bigint(
             "pub fn f(n: Nat) -> Arc<Nat> { n as Arc<Nat> }\n\
-             struct [shared] Holder { v: Nat }\n\
-             pub fn g(h: Arc<Holder>) -> i64 { 0 }",
+             pub struct [shared] Holder { v: Nat }\n\
+             pub fn g(h: Arc<Holder>) -> Nat { h.v }",
             |elab, _| {
                 let messages: Vec<&str> = elab.reports.iter().map(|r| r.message.as_str()).collect();
                 assert!(
@@ -3070,8 +3091,16 @@ mod tests {
                         .any(|m| m.contains("a built-in integer and its `Arc` coloring")),
                     "{messages:#?}"
                 );
+                // The `Nat` member lifts: `Arc<Holder>` is well-formed, and
+                // the read of `v` has the type `Arc<Nat>`.
                 assert!(
-                    messages.iter().any(|m| m.contains("member `v`")),
+                    !messages.iter().any(|m| m.contains("is ill-formed")),
+                    "{messages:#?}"
+                );
+                assert!(
+                    messages
+                        .iter()
+                        .any(|m| m.contains("expected `Nat`, found `Arc<Nat>`")),
                     "{messages:#?}"
                 );
             },
@@ -5451,24 +5480,328 @@ pub struct Rect { pub w: i64 }",
     }
 
     #[test]
-    fn rejects_arc_whose_member_is_a_bare_shared_record() {
-        // The stratified wf rule: the arc colors exactly one box, so a bare
-        // `[shared]` member *outside the recursive group* refutes — it is
-        // not part of the spine the coloring floods, so it must already be
-        // `Sync` (an `Arc` member) on its own.
+    fn arc_lifts_each_shared_record_member() {
+        // A `[shared]` member of any record lifts below an `Arc`: it is
+        // read, matched and constructed in its `Arc` form, also below
+        // `Nullable` and through a second lifted member.
         let src = "struct Q { x: i64 }\n\
+                   enum Opt<T> { None, Some(T) }\n\
+                   struct S { p: Q, o: Opt<Q>, n: Nullable<Q> }\n\
+                   fn f(s: Arc<S>) -> Arc<Q> { s.p }\n\
+                   fn g(s: Arc<S>) -> Arc<Opt<Q>> { s.o }\n\
+                   fn h(s: Arc<S>) -> Nullable<Arc<Q>> { s.n }\n\
+                   fn x(s: Arc<S>) -> i64 { s.p.x }\n\
+                   fn m(s: Arc<S>) -> Arc<Q> {\n\
+                       match s.o { Opt::Some(q) => q, Opt::None => s.p }\n\
+                   }\n\
+                   fn mk(q: Arc<Q>) -> Arc<S> {\n\
+                       Arc<S> { p: q, o: Arc<Opt<Q>>::Some(q), n: Nullable::NonNull(q) }\n\
+                   }";
+        assert!(reports_of(src).is_empty(), "{:#?}", reports_of(src));
+        // The plain record has the declared member types.
+        let plain = "struct Q { x: i64 }\n\
+                     struct S { p: Q }\n\
+                     fn f(s: S) -> Q { s.p }";
+        assert!(reports_of(plain).is_empty(), "{:#?}", reports_of(plain));
+        // A plain value does not enter an `Arc` box.
+        let bad = "struct Q { x: i64 }\n\
                    struct S { p: Q }\n\
+                   fn f() -> Arc<S> { Arc<S> { p: Q { x: 1 } } }";
+        assert!(
+            has_error(
+                bad,
+                "cannot reconcile thread-safety: expected `Arc<Q>`, found `Q`"
+            ),
+            "{:#?}",
+            reports_of(bad)
+        );
+    }
+
+    #[test]
+    fn arc_does_not_lift_an_ffi_record_member() {
+        let src = "#[ffi(rust = \"::std::string::String\")] struct Buf;\n\
+                   struct S { b: Buf }\n\
                    fn f(s: Arc<S>) -> i32 { 0 }";
         assert!(
-            has_error(src, "every member of an `Arc` inner must be `Sync`"),
+            has_error(src, "`Arc<S>` is ill-formed: member `b` is"),
             "{:#?}",
             reports_of(src)
         );
+    }
+
+    #[test]
+    fn arc_member_of_a_type_not_inferred_yet_must_not_lift() {
+        const DECLS: &str = "struct Label { id: i64 }\n\
+                             struct Bx<T> { v: T }\n\
+                             struct NB<T> { v: Nullable<T>, n: i64 }\n\
+                             enum Opt<T> { None, Some(T) }\n\
+                             enum List<T> { Nil, Cons(T, List<T>) }\n";
+        // The member is used as written while its type is an inference
+        // hole. Inference then gives it a type that lifts.
+        let rejected = [
+            "fn f(l: Label) -> i32 { Arc<Bx> { v: l }; 0 }",
+            "fn f(l: Label) -> i32 { Arc<Opt>::Some(l); 0 }",
+            "fn f(d: Label) -> Label {\n\
+                 let n = Arc<Opt>::None;\n\
+                 match n { Opt::Some(h) => h, Opt::None => d }\n\
+             }",
+            "fn f() -> Nullable<Label> {\n\
+                 let b = Arc<NB> { v: Nullable::Null, n: 1 };\n\
+                 let x: Nullable<Label> = b.v;\n\
+                 x\n\
+             }",
+        ];
+        for body in rejected {
+            let src = format!("{DECLS}{body}");
+            assert!(
+                has_error(
+                    &src,
+                    "type annotations needed: the type of a member was not known where it \
+                     was used through an `Arc`, and it is inferred to be `Label`\n\
+                     note: below an `Arc`, a member of type `Label` is lifted to its `Arc` \
+                     form, `Arc<Label>`"
+                ),
+                "{body}: {:#?}",
+                reports_of(&src)
+            );
+        }
+        let list =
+            format!("{DECLS}fn f(x: List<i64>) -> i32 {{ Arc<List>::Cons(x, Arc<List>::Nil); 0 }}");
         assert!(
-            has_error(src, "member `p` is a plain `[shared]` rc box"),
+            has_error(&list, "and it is inferred to be `List<i64>`"),
             "{:#?}",
-            reports_of(src)
+            reports_of(&list)
         );
+        // A type that does not lift is accepted: the member is as written.
+        let accepted = [
+            "fn f(l: Arc<Label>) -> Arc<Opt<Arc<Label>>> { Arc<Opt>::Some(l) }",
+            "fn f(l: i64) -> Arc<Bx<i64>> { Arc<Bx> { v: l } }",
+            "fn f<T>(l: T) -> Arc<Bx<T>> { Arc<Bx> { v: l } }",
+        ];
+        for body in accepted {
+            let src = format!("{DECLS}{body}");
+            assert!(
+                reports_of(&src).is_empty(),
+                "{body}: {:#?}",
+                reports_of(&src)
+            );
+        }
+    }
+
+    #[test]
+    fn arc_ctor_takes_an_omitted_type_argument_from_the_expected_type() {
+        const DECLS: &str = "struct Label { id: i64 }\n\
+                             struct Bx<T> { v: T }\n\
+                             enum Opt<T> { None, Some(T) }\n";
+        // The expected type gives `T = Label` before the member is read, so
+        // the member takes its `Arc` form.
+        let accepted = [
+            "fn f(l: Arc<Label>) -> Arc<Bx<Label>> { Arc<Bx> { v: l } }",
+            "fn f(l: Arc<Label>) -> Arc<Opt<Label>> { Arc<Opt>::Some(l) }",
+            "fn f(l: Arc<Label>) -> i32 { let b: Arc<Bx<Label>> = Arc<Bx> { v: l }; 0 }",
+        ];
+        for body in accepted {
+            let src = format!("{DECLS}{body}");
+            assert!(
+                reports_of(&src).is_empty(),
+                "{body}: {:#?}",
+                reports_of(&src)
+            );
+        }
+        let plain = format!("{DECLS}fn f(l: Label) -> Arc<Bx<Label>> {{ Arc<Bx> {{ v: l }} }}");
+        assert!(
+            has_error(
+                &plain,
+                "cannot reconcile thread-safety: expected `Arc<Label>`, found `Label`"
+            ),
+            "{:#?}",
+            reports_of(&plain)
+        );
+    }
+
+    #[test]
+    fn arc_array_element_lifts() {
+        const DECLS: &str = "struct Label { id: i64 }\n\
+                             struct Tab { xs: [Label; 4] }\n\
+                             enum Node { Leaf(i64), Branch([Node; 4]) }\n\
+                             #[ffi(rust = \"::std::string::String\")] struct Buf;\n";
+        // An element of an `Arc` array is read, written and constructed in
+        // its `Arc` form. The array type keeps the element as written.
+        let accepted = [
+            "fn f(a: Arc<[Label; 4]>) -> Arc<Label> { core::intrinsic::array::get(a, 0) }",
+            "fn f(a: Arc<[Label; 4]>, l: Arc<Label>) -> Arc<[Label; 4]> {\n\
+                 core::intrinsic::array::set(a, 1, l)\n\
+             }",
+            "fn f(l: Arc<Label>) -> Arc<[Label; 4]> {\n\
+                 core::intrinsic::array::splat<Arc<[Label; 4]>>(l)\n\
+             }",
+            "fn f(t: Arc<Tab>) -> Arc<Label> { core::intrinsic::array::get(t.xs, 2) }",
+            "fn f(n: Arc<Node>) -> i64 {\n\
+                 match n {\n\
+                     Node::Leaf(v) => v,\n\
+                     Node::Branch(kids) => f(core::intrinsic::array::get(kids, 0))\n\
+                 }\n\
+             }",
+            // The explicit `Arc` element is a different type, read as written.
+            "fn f(a: Arc<[Arc<Label>; 4]>) -> Arc<Label> { core::intrinsic::array::get(a, 0) }",
+            // A plain array reads its element as written.
+            "fn f(a: [Label; 4]) -> Label { core::intrinsic::array::get(a, 0) }",
+            // Generic code reads the element at `T`.
+            "fn f<T>(a: Arc<[T; 4]>) -> T { core::intrinsic::array::get(a, 0) }",
+        ];
+        for body in accepted {
+            let src = format!("{DECLS}{body}");
+            assert!(
+                reports_of(&src).is_empty(),
+                "{body}: {:#?}",
+                reports_of(&src)
+            );
+        }
+        let rejected = [
+            (
+                "fn f(a: Arc<[Label; 4]>) -> Label { core::intrinsic::array::get(a, 0) }",
+                "cannot reconcile thread-safety: expected `Label`, found `Arc<Label>`",
+            ),
+            (
+                "fn f(l: Label) -> Arc<[Label; 4]> {\n\
+                     core::intrinsic::array::splat<Arc<[Label; 4]>>(l)\n\
+                 }",
+                "cannot reconcile thread-safety: expected `Arc<Label>`, found `Label`",
+            ),
+            (
+                "fn f(a: Arc<[Buf; 2]>) -> i32 { 0 }",
+                "`Arc<[Buf; 2]>` is ill-formed: member `the array element` is an opaque \
+                 `#[ffi]` record, whose foreign box is never atomic",
+            ),
+        ];
+        for (body, needle) in rejected {
+            let src = format!("{DECLS}{body}");
+            assert!(has_error(&src, needle), "{body}: {:#?}", reports_of(&src));
+        }
+    }
+
+    #[test]
+    fn arc_of_a_type_that_grows_at_each_level_is_rejected() {
+        // Each level of `Deep.0` is a new type, so the cycle rule does not
+        // end the check.
+        let nest = "enum Nest<T> { Flat(T), Deep(Nest<(T, i64)>) }\n\
+                    fn hold(n: Arc<Nest<i64>>) -> i64 { 0 }";
+        assert!(
+            has_error(
+                nest,
+                "`Arc<Nest<i64>>` is ill-formed: member \
+                 `Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.…` is nested in more than 64 \
+                 instances of the record `Nest`, and the `Sync` check stops at that number"
+            ),
+            "{:#?}",
+            reports_of(nest)
+        );
+        // The growth is below a member that lifts.
+        let root = "enum Opt<T> { None, Some(T) }\n\
+                    enum Grow<T> { Flat(T), Deep(Grow<Opt<T>>) }\n\
+                    struct Root { g: Grow<i64> }\n\
+                    fn hold(r: Arc<Root>) -> i64 { 0 }";
+        assert!(
+            has_error(
+                root,
+                "`Arc<Root>` is ill-formed: member `g.Deep.0.Deep.0.Deep.0.Deep.0.Deep.0.…` is \
+                 nested in more than 64 instances of the record `Grow`"
+            ),
+            "{:#?}",
+            reports_of(root)
+        );
+        // The size of the type doubles at each level, in generic code and
+        // with a recursive leaf.
+        let doubles = [
+            "fn keep<T>(d: Arc<Dbl<T>>) -> i64 { 0 }",
+            "struct Node { next: Nullable<Node> }\n\
+             fn keep(d: Arc<Dbl<Arc<Node>>>) -> i64 { 0 }",
+        ];
+        for user in doubles {
+            let src = format!("enum Dbl<T> {{ Flat(T), Deep(Dbl<(T, T)>) }}\n{user}");
+            assert!(
+                has_error(
+                    &src,
+                    "is nested in more than 64 instances of the record `Dbl`"
+                ),
+                "{:#?}",
+                reports_of(&src)
+            );
+        }
+        // A deep type that does not grow is not at the limit.
+        let deep = format!(
+            "struct W<T> {{ x: T }}\nfn hold(w: Arc<{}i64{}>) -> i64 {{ 0 }}",
+            "W<".repeat(70),
+            ">".repeat(70)
+        );
+        assert!(reports_of(&deep).is_empty(), "{:#?}", reports_of(&deep));
+        // A cell at a level is found: the cycle rule is by type, not by def.
+        let bad = "enum Bad<T> { Flat(T), Deep(Bad<Cell<T>>) }\n\
+                   fn hold(b: Arc<Bad<i64>>) -> i64 { 0 }";
+        assert!(
+            has_error(bad, "member `Deep.0.Flat.0` is a plain `Cell`"),
+            "{:#?}",
+            reports_of(bad)
+        );
+    }
+
+    #[test]
+    fn arc_wf_report_tells_the_repair() {
+        const DECLS: &str = "struct Leaf { x: i32 }\n\
+                             struct [value] Mid { leaf: Leaf }\n\
+                             #[ffi(rust = \"::std::string::String\")] struct Buf;\n";
+        let cases = [
+            (
+                "struct S { c: Cell<i32> }",
+                "member `c` is a plain `Cell`, which is unsynchronized; every member of an \
+                 `Arc` inner must be `Sync`\n\
+                 note: a cell does not lift, because an `Arc` gives it no lock; use \
+                 `Mutex<i32>`, `RwLock<i32>` or `FlatLock<i32>`",
+            ),
+            (
+                "struct S { c: RefCell<i32> }",
+                "member `c` is a `RefCell`, whose in-use guard is not atomic; every member \
+                 of an `Arc` inner must be `Sync`\n\
+                 note: a cell does not lift, because an `Arc` gives it no lock; use",
+            ),
+            (
+                "struct S { b: Buf }",
+                "member `b` is an opaque `#[ffi]` record, whose foreign box is never \
+                 atomic; every member of an `Arc` inner must be `Sync`\n\
+                 note: an `#[ffi]` record has no `Arc` form: the foreign code owns its count",
+            ),
+            (
+                "struct S { m: Mid }",
+                "member `m.leaf` is a plain `[shared]` rc box whose refcount is not atomic; \
+                 every member of an `Arc` inner must be `Sync`\n\
+                 note: `Leaf` does not lift to its `Arc` form at this position; write the \
+                 type `Arc<Leaf>` there",
+            ),
+            (
+                "struct S { t: (Leaf, i64) }",
+                "member `t.tuple field 0` is a plain `[shared]` rc box whose refcount is \
+                 not atomic; every member of an `Arc` inner must be `Sync`\n\
+                 note: `Leaf` does not lift to its `Arc` form at this position; write the \
+                 type `Arc<Leaf>` there",
+            ),
+            (
+                "struct S { a: [Buf; 2] }",
+                "member `a.the array element` is an opaque `#[ffi]` record, whose foreign \
+                 box is never atomic; every member of an `Arc` inner must be `Sync`\n\
+                 note: an `#[ffi]` record has no `Arc` form: the foreign code owns its count",
+            ),
+            (
+                "struct S { m: Mutex<Leaf> }",
+                "member `m.the `Mutex` element` is a plain `[shared]` rc box whose \
+                 refcount is not atomic; every member of an `Arc` inner must be `Sync`\n\
+                 note: `Leaf` does not lift to its `Arc` form at this position; write the \
+                 type `Arc<Leaf>` there",
+            ),
+        ];
+        for (decl, needle) in cases {
+            let src = format!("{DECLS}{decl}\nfn f(s: Arc<S>) -> i32 {{ 0 }}");
+            assert!(has_error(&src, needle), "{decl}: {:#?}", reports_of(&src));
+        }
     }
 
     #[test]
@@ -5490,8 +5823,8 @@ pub struct Rect { pub w: i64 }",
         // A mismatch that is *only* the arc coloring gets the reconciliation
         // diagnostic instead of a bare "type mismatch" — on both sides of
         // the confusion. Creation side: feeding a bare value where the
-        // atomic world demands an arc'd one names the SCC promotion and
-        // says how to fix it …
+        // atomic world demands an arc'd one names the lift rule and says
+        // how to fix it …
         let creation = "enum List<T> { Nil, Cons(T, List<T>) }\n\
                         fn f(x: i32) -> i32 { Arc<List<i32>>::Cons(x, List::Nil); 0 }";
         assert!(
@@ -5505,7 +5838,8 @@ pub struct Rect { pub w: i64 }",
         assert!(
             has_error(
                 creation,
-                "fields of the recursive group `List` are promoted to `Arc`"
+                "below an `Arc`, a member of type `List<i32>` is lifted to its `Arc` form, \
+                 `Arc<List<i32>>`"
             ),
             "{:#?}",
             reports_of(creation)
@@ -5533,19 +5867,21 @@ pub struct Rect { pub w: i64 }",
             "{:#?}",
             reports_of(projection)
         );
-        // A non-recursive pair still reconciles, without the SCC note.
-        let flat = "struct Pair { a: i32 }\n\
-                    fn f(p: Pair) -> Arc<Pair> { p }";
+        // An array lifts also, so its mismatch has the lift note.
+        let flat = "fn f(a: [i32; 2]) -> Arc<[i32; 2]> { a }";
         assert!(
             has_error(
                 flat,
-                "cannot reconcile thread-safety: expected `Arc<Pair>`, found `Pair`"
+                "cannot reconcile thread-safety: expected `Arc<[i32; 2]>`, found `[i32; 2]`"
             ),
             "{:#?}",
             reports_of(flat)
         );
         assert!(
-            !has_error(flat, "recursive group"),
+            has_error(
+                flat,
+                "a member of type `[i32; 2]` is lifted to its `Arc` form"
+            ),
             "{:#?}",
             reports_of(flat)
         );
@@ -5587,9 +5923,9 @@ pub struct Rect { pub w: i64 }",
 
     #[test]
     fn value_intermediate_requires_explicit_arc_member() {
-        // A `[value]` record in the recursive group folds *outside* the
-        // promotion group: loaded out of the box by value, nothing carries
-        // its coloring, so a bare same-group link inside it refutes …
+        // The members of a `[value]` record do not lift: loaded out of the
+        // box by value, nothing carries its coloring, so a plain box inside
+        // it refutes …
         let bad = "struct [value] V { l: List }\n\
                    enum List { Nil, Cons(V) }\n\
                    fn f(l: Arc<List>) -> i32 { 0 }";
@@ -5632,8 +5968,9 @@ pub struct Rect { pub w: i64 }",
     fn rejects_arc_wf_at_the_ctor_site() {
         // The coloring site checks too: no annotation is needed to trip it.
         let src = "struct Q { x: i64 }\n\
-                   struct S { p: Q }\n\
-                   fn f() -> i32 { Arc<S> { p: Q { x: 1 } }; 0 }";
+                   struct [value] V { q: Q }\n\
+                   struct S { p: V }\n\
+                   fn f() -> i32 { Arc<S> { p: V { q: Q { x: 1 } } }; 0 }";
         assert!(
             has_error(src, "every member of an `Arc` inner must be `Sync`"),
             "{:#?}",
@@ -5651,7 +5988,7 @@ pub struct Rect { pub w: i64 }",
             let interner = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
             let mut elab = Elaborator::new(tcx, &interner);
             for src in [
-                "struct Q { x: i64 }\nstruct S { p: Q }",
+                "struct Q { x: i64 }\nstruct [value] V { q: Q }\nstruct S { p: V }",
                 "fn f(s: Arc<S>) -> i32 { 0 }",
             ] {
                 let parse = reussir_syntax::parse_with_interner(src, interner.clone());
