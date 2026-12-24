@@ -1,6 +1,6 @@
 // An `#[inline]` function ships with its body, so a package that calls it can
-// optimize the call. Each package compiles its own copy, and the linker keeps
-// one definition.
+// optimize the call. Each codegen unit that calls the function compiles its own
+// copy, and the linker keeps one definition.
 
 // The interface has the body. The private function that the body calls is a
 // prototype, and so is a public function without the attribute.
@@ -11,13 +11,13 @@
 // RRI-DAG: {{^}}#[inline] pub fn #dep::checked_length({{.*}} {
 // RRI-DAG: {{^}}pub fn #dep::plain_length({{.*}};
 
-// The owner always defines the symbol. A caller defines a copy that LLVM can
-// discard. On COFF both need a comdat.
+// A package defines the inline functions that it calls, and no other ones. On
+// COFF a copy needs a comdat.
 // RUN: %rrc --package-root %S/extern_inline_dep --package-name dep --emit llvm-ir -O none --target-triple x86_64-pc-windows-msvc -o %t.dep.ll
 // RUN: %FileCheck %s --check-prefix=OWNER < %t.dep.ll
-// OWNER-DAG: define weak_odr i64 @_RNvC3dep6length({{.*}} comdat
-// OWNER-DAG: define i64 @_RNvC3dep7checked(
-// OWNER-DAG: define i64 @_RNvC3dep12plain_length(
+// OWNER-NOT: @_RNvC3dep14checked_length
+// OWNER: define linkonce_odr i64 @_RNvC3dep6length({{.*}} comdat
+// OWNER-NOT: @_RNvC3dep14checked_length
 // RUN: %rrc %s --package-name app --extern dep=%t.rri --emit llvm-ir -O none --target-triple x86_64-pc-windows-msvc -o %t.app.ll
 // RUN: %FileCheck %s --check-prefix=CALLER < %t.app.ll
 // CALLER-DAG: define linkonce_odr i64 @_RNvC3dep6length({{.*}} comdat
@@ -25,10 +25,10 @@
 // CALLER-DAG: declare i64 @_RNvC3dep7checked(
 // CALLER-DAG: declare i64 @_RNvC3dep12plain_length(
 
-// The textual MIR keeps the difference between the two.
+// The textual MIR gives the same code.
 // RUN: %rrc %s --package-name app --extern dep=%t.rri --emit mir -o %t.mir
 // RUN: %FileCheck %s --check-prefix=MIR < %t.mir
-// MIR: #[inline(import)] pub fn @_RNvC3dep6length(
+// MIR: #[inline] pub fn @_RNvC3dep6length(
 // RUN: %rrc %t.mir --emit llvm-ir -O none --target-triple x86_64-pc-windows-msvc -o %t.mir.ll
 // RUN: %FileCheck %s --check-prefix=CALLER < %t.mir.ll
 
@@ -43,12 +43,21 @@
 // OPT: icmp eq i64
 // OPT: br i1
 
-// Both packages define the symbols, and the program links and runs. Without
-// optimization the copies stay in the consumer.
+// The hash of the symbols puts the loop and `length` in different units of
+// eight. The unit of the loop has its own copy, so the code is the same.
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit llvm-ir -O aggressive --codegen-units 8 -o %t.split.ll
+// RUN: cat %t.split.0.ll %t.split.1.ll %t.split.2.ll %t.split.3.ll %t.split.4.ll %t.split.5.ll %t.split.6.ll %t.split.7.ll > %t.units.ll
+// RUN: %FileCheck %s --check-prefix=OPT < %t.units.ll
+
+// The packages and their units define the same symbols, and the program links
+// and runs. Without optimization the copies stay in the objects.
 // RUN: %rrc --package-root %S/extern_inline_dep --package-name dep --emit staticlib --relocation-mode pic -o %t.dep.a
 // RUN: %rrc %s --package-name app --extern dep=%t.rri --link-lib %t.dep.a \
 // RUN:   --emit executable -O none --relocation-mode pic %rrc_linker -o %t.exe
 // RUN: %t.exe
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --link-lib %t.dep.a --codegen-units 8 \
+// RUN:   --emit executable -O none --relocation-mode pic %rrc_linker -o %t.split.exe
+// RUN: %t.split.exe
 
 pub fn total(text: dep::Text, count: u64) -> u64 {
     let (_, sum) = while [left = count, sum = 0] (left > 0) {

@@ -16,4 +16,4 @@ pub fn length(text: Text) -> u64 { text.length }
 #[inline]
 pub fn checked_length(text: Text) -> u64 { checked(text.length) }
 
-pub fn plain_length(text: Text) -> u64 { text.length }
+pub fn plain_length(text: Text) -> u64 { length(text) }

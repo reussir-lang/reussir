@@ -188,7 +188,7 @@ impl Program {
 #[derive(Clone, Debug)]
 pub struct Func {
     pub transform_anchor: bool,
-    pub inline: Option<crate::full::mir::Inline>,
+    pub inline: bool,
     pub is_pub: bool,
     pub regional: bool,
     pub kernel: bool,

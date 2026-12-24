@@ -14,9 +14,9 @@
 
 use std::cell::RefCell;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use rapidhash::RapidHashMap;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use reussir_backend::builders;
 use reussir_backend::dialect;
@@ -35,7 +35,7 @@ use reussir_backend::melior::ir::{
 };
 use reussir_backend::rcgmp;
 
-use reussir_core::full::mir::{self, DecisionTree, Expr, ExprKind, Inline, SwitchCases};
+use reussir_core::full::mir::{self, DecisionTree, Expr, ExprKind, SwitchCases};
 use reussir_core::full::ownership::{
     OwnershipTable, RcOp, RecordTable, analyze_function, subtrees,
 };
@@ -260,7 +260,11 @@ pub(super) struct Lowerer<'c, 'p, 'tcx> {
     pub(super) program: &'p mir::Program<'tcx>,
     pub(super) tys: TypeCtx<'c, 'p, 'tcx>,
     records: RecordTable<'tcx>,
-    kernel_functions: FxHashSet<mir::Symbol>,
+    functions: super::FunctionTable<'p, 'tcx>,
+    /// The `#[inline]` functions that this module refers to, in the order of
+    /// their first use. The module defines each of them (see
+    /// [`super::LinkagePolicy`]).
+    inline_uses: RefCell<IndexSet<mir::Symbol, FxBuildHasher>>,
     /// Resolves MIR byte spans to file/line/column; `None` lowers to `unknown`
     /// locations.
     pub(super) source: Option<&'p SourceCache>,
@@ -313,12 +317,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             program,
             tys: TypeCtx::new(context, tcx, program),
             records: RecordTable::from_records(&program.records),
-            kernel_functions: program
-                .functions
-                .iter()
-                .filter(|f| f.is_kernel)
-                .map(|f| f.symbol)
-                .collect(),
+            functions: super::function_table(program),
+            inline_uses: RefCell::default(),
             source,
             names,
             ownership: RefCell::new(OwnershipTable::default()),
@@ -343,6 +343,33 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     pub(super) fn with_unit(mut self, unit: super::CodegenUnit) -> Self {
         self.unit = unit;
         self
+    }
+
+    /// Whether each module that uses `func` defines it, instead of the home
+    /// unit only. The JIT resolves a symbol across modules, so it does not
+    /// copy a function.
+    pub(super) fn defined_by_use(&self, func: &mir::Function<'tcx>) -> bool {
+        func.is_inline
+            && self.linkage
+                == LinkagePolicy::Aot {
+                    dedup_instances: true,
+                }
+    }
+
+    /// Record that the module refers to the function `symbol`.
+    pub(super) fn use_function(&self, symbol: mir::Symbol) {
+        if let Some(func) = self.functions.get(&symbol)
+            && self.defined_by_use(func)
+        {
+            self.inline_uses.borrow_mut().insert(symbol);
+        }
+    }
+
+    /// The function of the use `index`, counted from the first one. A
+    /// definition can add more uses.
+    pub(super) fn inline_use(&self, index: usize) -> Option<&'p mir::Function<'tcx>> {
+        let symbol = *self.inline_uses.borrow().get_index(index)?;
+        self.functions.get(&symbol).copied()
     }
 
     /// Set the sanitizer attribute strings each emitted definition carries.
@@ -440,9 +467,9 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
 
         // A partitioned build emits the body only in the function's home
         // unit; everywhere else the symbol is a declaration the linker
-        // resolves across objects.
+        // resolves across objects. An `#[inline]` function has no home unit.
         let symbol = self.program.symbol(func.symbol);
-        let emit_body = self.unit.is_home(symbol);
+        let emit_body = self.defined_by_use(func) || self.unit.is_home(symbol);
 
         // Reset the per-function side-tables, then run the ownership analysis for
         // this body so the tree-walk can emit each node's reference-count ops.
@@ -529,7 +556,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         // LLVM's sanitizer passes only instrument plain memory accesses in
         // functions carrying them. A declaration needs none — its home unit
         // annotates the body.
-        let inline_hint = func.inline.map(|_| "inlinehint");
+        let inline_hint = func.is_inline.then_some("inlinehint");
         if emit_body && (inline_hint.is_some() || !self.sanitize_attrs.is_empty()) {
             let strings: Vec<Attribute> = inline_hint
                 .into_iter()
@@ -730,6 +757,9 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     /// widening the MIR itself.
     fn llvm_linkage(&self, func: &mir::Function<'tcx>) -> Option<&'static str> {
         let symbol = self.program.symbol(func.symbol);
+        if self.defined_by_use(func) {
+            return Some("linkonce_odr");
+        }
         // Declarations — body-less functions, and every function outside its
         // home codegen unit — stay plain external for cross-object resolution.
         if func.body.is_none() || !self.unit.is_home(symbol) {
@@ -770,14 +800,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     // (see `mir::Function::mono_exported`).
                     Some("internal")
                 } else {
-                    // The owner of an `#[inline]` function always defines the
-                    // symbol. An imported copy serves only this program: LLVM
-                    // can drop it, unless a sibling unit can refer to it.
-                    match func.inline.filter(|_| dedup_instances) {
-                        Some(Inline::Imported) if !self.unit.is_split() => Some("linkonce_odr"),
-                        Some(_) => Some("weak_odr"),
-                        None => None,
-                    }
+                    None
                 }
             }
         }
@@ -1255,7 +1278,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 args,
                 regional,
             } => {
-                if self.kernel_functions.contains(callee) {
+                let function = self.functions.get(callee).copied();
+                if function.is_some_and(|function| function.is_kernel) {
                     return Err(LoweringError::at_source(
                         "kernel launching is not available; a host-to-kernel call cannot be lowered as an ordinary function call",
                         self.cur_file.get(),
@@ -1263,11 +1287,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     ));
                 }
                 if !regional
-                    && let Some(function) = self
-                        .program
-                        .functions
-                        .iter()
-                        .find(|function| function.symbol == *callee)
+                    && let Some(function) = function
                     && let Some(body) = super::intrinsic_wrapper_body(function)
                 {
                     if args.len() != function.params.len() {
@@ -1320,6 +1340,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     self.ownership.replace(saved_ownership);
                     return result;
                 }
+                self.use_function(*callee);
                 // A `regional` callee takes the enclosing region as an implicit
                 // leading argument; thread it ahead of the source arguments.
                 let mut operands = Vec::with_capacity(args.len() + usize::from(*regional));

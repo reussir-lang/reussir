@@ -347,7 +347,7 @@ impl<'tcx> Builder<'_, 'tcx> {
         mir::Function {
             symbol,
             transform_anchor: f.transform_anchor,
-            inline: f.inline,
+            is_inline: f.inline,
             visibility: if f.is_pub {
                 crate::surface::Visibility::Public
             } else {

@@ -256,7 +256,7 @@ Func: raw::Func =
     "(" <params:Comma<Param>> ")" "->" <ret:Ty> <loc:ItemLoc?> <body:Body>
     => raw::Func {
         transform_anchor: a.is_some(),
-        inline,
+        inline: inline.is_some(),
         kernel: kernel.is_some(),
         is_pub: p.is_some(),
         regional: r.is_some(),
@@ -735,10 +735,7 @@ extern {
     }
 }
 
-InlineAttr: crate::full::mir::Inline = {
-    "#" "[" "inline" "]" => crate::full::mir::Inline::Local,
-    "#" "[" "inline" "(" "import" ")" "]" => crate::full::mir::Inline::Imported,
-};
+InlineAttr: () = "#" "[" "inline" "]" => ();
 
 KernelAttr: () = <l:@L> "#" "[" <name:"ident"> "]" <r:@R> =>? {
     if name == "kernel" { Ok(()) } else {
