@@ -1,0 +1,35 @@
+// Two packages compile the same instance of a private generic function, for
+// calls with different constants. The linker keeps one of the definitions, so
+// each one must be correct for the calls of both packages.
+
+// RUN: %rrc --package-root %S/extern_private_generic_dep --package-name dep --emit rri -o %t.rri
+
+// In `dep`, each call of `shared` that can run has the value 10 for `by`. The
+// body must use the parameter. No other package can compile `kept`, so its
+// body has the constant 6 of the calls in `dep`.
+// RUN: %rrc --package-root %S/extern_private_generic_dep --package-name dep --emit llvm-ir -O none -o %t.dep.ll
+// RUN: %FileCheck %s --check-prefix=SHARED < %t.dep.ll
+// RUN: %FileCheck %s --check-prefix=KEPT < %t.dep.ll
+// SHARED: define linkonce_odr i64 @_RINvC3dep6sharedyE(i64 %{{[0-9]+}}, i64 %[[BY:[0-9]+]],
+// SHARED: call i64 @_RINvC3dep6sharedyE(i64 %{{[0-9]+}}, i64 %[[BY]],
+// SHARED: urem i64 %{{[0-9]+}}, %[[BY]]
+// KEPT: define internal i64 @_RINvC3dep4keptyE(
+// KEPT: call i64 @_RINvC3dep4keptyE(i64 %{{[0-9]+}}, i64 6,
+// KEPT: urem i64 %{{[0-9]+}}, 6
+
+// The program is correct with each of the two definitions.
+// RUN: %rrc --package-root %S/extern_private_generic_dep --package-name dep -O none --relocation-mode pic -o %t.dep.o
+// RUN: %rrc %s --package-name app --extern dep=%t.rri -O none --relocation-mode pic -o %t.o
+// RUN: %cc %t.dep.o %t.o %S/extern_private_generic.c -o %t.dep.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.dep.exe
+// RUN: %cc %t.o %t.dep.o %S/extern_private_generic.c -o %t.app.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.app.exe
+
+// The same with optimization.
+// RUN: %rrc --package-root %S/extern_private_generic_dep --package-name dep -O aggressive --relocation-mode pic -o %t.dep.opt.o
+// RUN: %rrc %s --package-name app --extern dep=%t.rri -O aggressive --relocation-mode pic -o %t.opt.o
+// RUN: %cc %t.dep.opt.o %t.opt.o %S/extern_private_generic.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe
+
+pub fn seven() -> u64 { dep::via<u64>(9, 7, 0) }
+extern "C" trampoline "extern_private_generic_seven" = seven;

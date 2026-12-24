@@ -76,7 +76,7 @@ pub struct ExportClosure {
 
 /// Whether a consumer compiles `func` from its body instead of referring to
 /// this package's symbol.
-fn ships_body(func: &Function<'_>) -> bool {
+pub(super) fn ships_body(func: &Function<'_>) -> bool {
     !func.generics.is_empty() || func.is_kernel || func.inline.is_some()
 }
 
