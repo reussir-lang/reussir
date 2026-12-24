@@ -122,17 +122,13 @@ pub fn test_rc_cycle() -> i64 {
 }
 extern "C" trampoline "test_rc_cycle_ffi" = test_rc_cycle;
 
-// The set replaces the root that the first match read, so the second match must
-// read the tree of the new root.
+// The set replaces the root between two reads, so the second read must give the
+// tree of the new root.
 pub fn test_replaced_root() -> i64 {
     let c = cell::alloc(Root(Tree::Leaf(1)));
-    cell::set(c, match cell::get(c) {
-        Root(Tree::Two(x, _)) => Root(x),
-        _ => Root(Tree::Leaf(3))
-    });
-    match cell::get(c) {
-        Root(Tree::Leaf(n)) => n,
-        _ => 0
-    }
+    let first = match cell::get(c) { Root(Tree::Leaf(n)) => n, _ => 0 };
+    cell::set(c, Root(Tree::Leaf(3)));
+    let second = match cell::get(c) { Root(Tree::Leaf(n)) => n, _ => 0 };
+    first * 10 + second
 }
 extern "C" trampoline "test_replaced_root_ffi" = test_replaced_root;

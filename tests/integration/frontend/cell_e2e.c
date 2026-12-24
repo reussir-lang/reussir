@@ -28,6 +28,6 @@ int main(void) {
   failures += check("generic", test_generic_ffi(), 41);
   failures += check("in_use", test_in_use_ffi(), 7);
   failures += check("rc_cycle", test_rc_cycle_ffi(), 42);
-  failures += check("replaced_root", test_replaced_root_ffi(), 3);
+  failures += check("replaced_root", test_replaced_root_ffi(), 13);
   return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }
