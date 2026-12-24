@@ -153,15 +153,15 @@ extern "C" trampoline "substitution_regions" = regions;
 // CHECK-NOT: call
 
 // Only the functions with a call that stays are defined.
-// CHECK-LABEL: func.func @_RC4pair(
-// CHECK-SAME: linkonce_odr
+// CHECK-LABEL: func.func private @_RC4pair(
+// CHECK-SAME: internal
 // CHECK-NOT: call
-// CHECK-LABEL: func.func @_RC5total(
-// CHECK-SAME: linkonce_odr
+// CHECK-LABEL: func.func private @_RC5total(
+// CHECK-SAME: internal
 // CHECK: call @_RC5total(
 // CHECK-NOT: call
-// CHECK-LABEL: func.func @_RC7is_even(
-// CHECK-SAME: linkonce_odr
+// CHECK-LABEL: func.func private @_RC7is_even(
+// CHECK-SAME: internal
 // CHECK: call @_RC7is_even(
 // CHECK-NOT: call
 // CHECK-NOT: func.func
