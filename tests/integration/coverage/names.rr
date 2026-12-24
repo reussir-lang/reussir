@@ -3,12 +3,12 @@
 // functions get their symbol. The `llvm.linkage` attribute of a function sets
 // its linkage, not its MLIR symbol visibility.
 
-// One unit: the private `helper` is internal. The private generic instance of
-// `id` is weak_odr, although its symbol visibility is private.
+// One unit: no other package can use the private `helper` or the private
+// generic `id`, so both are internal.
 // RUN: %rrc %s --package-name names --instrument-coverage --emit mlir-llvm -o %t.mlir
 // RUN: %FileCheck %s --check-prefix=ONE < %t.mlir
 // ONE-DAG: llvm.mlir.global private constant @{{.*}}("{{.*}}names.rr:_RNvC5names6helper")
-// ONE-DAG: llvm.mlir.global {{.*}}constant @{{.*}}("_RINvC5names2idyE")
+// ONE-DAG: llvm.mlir.global {{.*}}constant @{{.*}}("{{.*}}names.rr:_RINvC5names2idyE")
 // ONE-DAG: llvm.mlir.global private constant @{{.*}}("_RNvC5names8exported")
 
 // Two units: each definition is external. Thus no name has a prefix.

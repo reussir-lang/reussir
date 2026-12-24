@@ -174,23 +174,29 @@ pub enum LinkagePolicy {
     /// Every definition keeps external linkage (the pre-policy behavior).
     Jit,
     /// Ahead-of-time linkage, mirroring rustc's model:
-    /// - monomorphized generic instances (`_RI…` symbols) are `weak_odr`
+    /// - private functions, also generic instances and `#[inline]` ones, are
+    ///   `internal` in a build with one unit. The exception is a function that
+    ///   another package can use (`mono_exported`), because a generic or
+    ///   `#[inline]` body that it compiles calls the function;
+    /// - other `#[inline]` functions are `linkonce_odr` when `dedup_instances`
+    ///   holds, and each module that calls one defines it. No other object
+    ///   refers to the symbol, so LLVM can drop a copy that it inlined;
+    /// - other monomorphized generic instances (`_RI…` symbols) are `weak_odr`
     ///   when `dedup_instances` holds — any other compilation unit may emit
     ///   the same instance and the linker keeps one; `weak_odr` rather than
     ///   `linkonce_odr` because the instance's home unit may not reference
-    ///   it itself. The mechanism carrying the merge is per-format: ELF and
-    ///   Mach-O bind weak symbols natively, while on COFF the backend
-    ///   attaches `comdat any` to every weak-for-linker definition once the
-    ///   final `llvm::Module` exists (`reussirAttachCoffComdats`, called
-    ///   from `LlvmLowering::finish`);
-    /// - private non-generic functions are `internal`, unless marked
-    ///   `mono_export` (reachable from a generic body a foreign package may
-    ///   instantiate, so the symbol must survive for cross-package links);
-    /// - `#[inline]` functions are `linkonce_odr` when `dedup_instances`
-    ///   holds, and each module that calls one defines it. No other object
-    ///   refers to the symbol, so LLVM can drop a copy that it inlined;
-    /// - other `pub` non-generic functions and trampolines stay strong external —
+    ///   it itself. A private instance in a build with one unit is
+    ///   `linkonce_odr`: each object that calls it defines it. The mechanism
+    ///   carrying the merge is per-format: ELF and Mach-O bind weak symbols
+    ///   natively, while on COFF the backend attaches `comdat any` to every
+    ///   weak-for-linker definition once the final `llvm::Module` exists
+    ///   (`reussirAttachCoffComdats`, called from `LlvmLowering::finish`);
+    /// - other non-generic functions and trampolines stay strong external —
     ///   they are the object's ABI surface.
+    ///
+    /// Only an `internal` definition is private in MLIR. The linker can keep a
+    /// mergeable one for the calls of other objects, so no pass may change its
+    /// body for the calls in this module.
     Aot { dedup_instances: bool },
 }
 
@@ -1577,13 +1583,15 @@ transform [{
                     "{borrowed_entry}"
                 );
 
+                // Each object that has the entry has its own adapter.
                 let adapter = defined_function(&deduplicated, target);
                 assert!(adapter.contains("reussir.rc.dec"), "{adapter}");
                 assert!(
                     adapter
                         .lines()
                         .next()
-                        .is_some_and(|head| head.contains("#llvm.linkage<weak_odr>")),
+                        .is_some_and(|head| head.contains("func.func private")
+                            && head.contains("#llvm.linkage<internal>")),
                     "{adapter}"
                 );
             }
@@ -1591,12 +1599,10 @@ transform [{
             let non_deduplicated = lower(LinkagePolicy::Aot {
                 dedup_instances: false,
             });
-            for (entry, target, _) in CASES {
-                for symbol in [entry, target] {
-                    let function = defined_function(&non_deduplicated, symbol);
-                    let head = function.lines().next().expect("function head");
-                    assert!(!head.contains("llvm.linkage"), "{head}");
-                }
+            for (entry, _, _) in CASES {
+                let function = defined_function(&non_deduplicated, entry);
+                let head = function.lines().next().expect("function head");
+                assert!(!head.contains("llvm.linkage"), "{head}");
             }
 
             for (entry, _, _) in CASES {
@@ -1793,12 +1799,89 @@ transform [{
                             })
                             .collect();
                         assert_eq!(heads.len(), usize::from(used), "{symbol}: {text}");
+                        // No other package can use `exported`, thus one unit
+                        // keeps it local.
+                        let local = symbol == "_RC8exported" && count == 1;
+                        let linkage = if local { "internal" } else { "linkonce_odr" };
                         for head in heads {
-                            assert!(head.contains("#llvm.linkage<linkonce_odr>"), "{head}");
+                            assert!(
+                                head.contains(&format!("#llvm.linkage<{linkage}>")),
+                                "{head}"
+                            );
+                            assert_eq!(head.contains("func.func private"), local, "{head}");
                             assert!(head.ends_with('{'), "{symbol} has no body: {head}");
                         }
                     }
                 }
+            }
+        });
+    }
+
+    /// Only a definition that no other object can define or refer to is
+    /// private in MLIR: a pass can change the body of a private function for
+    /// the calls in the module, but the linker shares a mergeable one.
+    #[test]
+    fn only_internal_definitions_are_private() {
+        let src = r#"
+            fn kept<T>(n: u64, tag: T) -> u64 { n + 1 }
+            fn shipped<T>(n: u64, tag: T) -> u64 { n + 2 }
+            fn ground(n: u64) -> u64 { n + 3 }
+            fn called(n: u64) -> u64 { n + 4 }
+            pub fn api<T>(n: u64, tag: T) -> u64 { shipped(called(n), tag) }
+            pub fn run(n: u64) -> u64 { api<u64>(kept<u64>(ground(n), 0), 0) }
+        "#;
+        let context = crate::testing::context();
+        in_arena(|tcx| {
+            let interner = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
+            let parse = reussir_syntax::parse_with_interner(src, interner.clone());
+            assert!(parse.ok(), "parse errors: {:#?}", parse.errors);
+            let elab = elaborate(tcx, &surface::program(&parse.root), &interner);
+            assert!(!elab.has_errors(), "elab errors: {:#?}", elab.reports);
+            let (full, reports) = monomorphize(&elab.mono_input());
+            assert!(reports.is_empty(), "mono reports: {reports:#?}");
+            // The linkage in a build with one unit, and with more units.
+            let expected = [
+                ("_RIC4keptyE", Some("internal"), Some("weak_odr")),
+                ("_RIC7shippedyE", Some("linkonce_odr"), Some("weak_odr")),
+                ("_RC6ground", Some("internal"), None),
+                ("_RC6called", None, None),
+                ("_RIC3apiyE", Some("weak_odr"), Some("weak_odr")),
+                ("_RC3run", None, None),
+            ];
+            for count in [1, 3] {
+                let mut definitions = 0;
+                for index in 0..count {
+                    let unit = CodegenUnit { index, count };
+                    let linkage = LinkagePolicy::aot_for_triple(None);
+                    let module =
+                        lower_unit(&context, tcx, &full, None, None, unit, linkage, &[], false)
+                            .expect("unit lowering succeeds");
+                    assert!(module.as_operation().verify());
+                    let text = module.as_operation().to_string();
+                    for head in text
+                        .lines()
+                        .filter(|l| l.contains("func.func") && l.ends_with('{'))
+                    {
+                        let (_, one, split) = expected
+                            .iter()
+                            .find(|(symbol, ..)| head.contains(&format!("@{symbol}(")))
+                            .unwrap_or_else(|| panic!("unexpected definition: {head}"));
+                        let linkage = if count == 1 { one } else { split };
+                        match linkage {
+                            Some(name) => {
+                                assert!(head.contains(&format!("#llvm.linkage<{name}>")), "{head}");
+                            }
+                            None => assert!(!head.contains("llvm.linkage"), "{head}"),
+                        }
+                        assert_eq!(
+                            head.contains("func.func private"),
+                            *linkage == Some("internal"),
+                            "{head}"
+                        );
+                        definitions += 1;
+                    }
+                }
+                assert_eq!(definitions, expected.len());
             }
         });
     }
