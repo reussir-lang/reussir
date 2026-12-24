@@ -658,8 +658,10 @@ pub fn lower_unit<'c, 'tcx>(
         Ok(())
     };
     define_inline_uses(false)?;
-    // The coverage report includes the functions that nothing calls. A private
-    // definition without a call leaves only its record.
+    // The coverage report includes the functions that nothing calls. As a
+    // private function, such a definition leaves only its record when
+    // `symbol-dce` runs. No code that can run calls it, so no pass changes its
+    // body for a call.
     if source_coverage {
         for func in &program.functions {
             if unit.is_home(program.symbol(func.symbol)) {
@@ -1584,6 +1586,33 @@ transform [{
                     .sum::<usize>();
                 assert_eq!(definitions, 1, "trait glue has exactly one home unit");
             }
+        });
+    }
+
+    #[test]
+    fn an_inline_function_without_a_body_is_a_plain_declaration() {
+        let text = "#[inline] pub fn @known(v0 (n): u64) -> u64;\n\
+                    pub fn @caller(v0 (n): u64) -> u64 { @known(v0 : u64) : u64 }";
+        let context = crate::testing::context();
+        in_arena(|tcx| {
+            let parsed = parse_program(tcx, text).expect("parse MIR");
+            let linkage = LinkagePolicy::Aot {
+                dedup_instances: true,
+            };
+            let module = lower_program(
+                &context,
+                tcx,
+                &parsed.program,
+                None,
+                None,
+                linkage,
+                &[Sanitizer::Address],
+            )
+            .expect("lower MIR");
+            let printed = module.as_operation().to_string();
+            let declaration = printed.lines().find(|line| line.contains("@known(i64)"));
+            let declaration = declaration.expect("declaration of the callee");
+            assert!(!declaration.contains("llvm."), "{declaration}");
         });
     }
 

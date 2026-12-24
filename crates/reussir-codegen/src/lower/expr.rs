@@ -350,6 +350,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     /// copy a function.
     pub(super) fn defined_by_use(&self, func: &mir::Function<'tcx>) -> bool {
         func.is_inline
+            && func.body.is_some()
             && self.linkage
                 == LinkagePolicy::Aot {
                     dedup_instances: true,
@@ -519,7 +520,9 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         // symbol could not be called from another unit — while a body-less
         // declaration must be `private` (an MLIR `func.func` rule; its LLVM
         // linkage is external either way, which is what cross-unit resolution
-        // needs).
+        // needs). An `#[inline]` function is not `private`: `sccp` changes the
+        // body of a private function for the arguments of the calls in this
+        // module, but the linker can keep this copy for other modules.
         let mut attributes = vec![(
             Identifier::new(self.context, "reussir.coverage_origin"),
             StringAttribute::new(self.context, symbol).into(),
@@ -538,7 +541,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             || func.body.is_none()
             || (func.visibility == Visibility::Private
                 && !func.mono_exported
-                && !self.unit.is_split())
+                && !self.unit.is_split()
+                && !self.defined_by_use(func))
         {
             attributes.push((
                 Identifier::new(self.context, "sym_visibility"),
@@ -557,7 +561,10 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         // functions carrying them. A declaration needs none — its home unit
         // annotates the body.
         let inline_hint = func.is_inline.then_some("inlinehint");
-        if emit_body && (inline_hint.is_some() || !self.sanitize_attrs.is_empty()) {
+        if emit_body
+            && func.body.is_some()
+            && (inline_hint.is_some() || !self.sanitize_attrs.is_empty())
+        {
             let strings: Vec<Attribute> = inline_hint
                 .into_iter()
                 .chain(self.sanitize_attrs.iter().map(|a| a.as_ref()))

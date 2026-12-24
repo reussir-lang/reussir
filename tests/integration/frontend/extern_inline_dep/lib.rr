@@ -17,3 +17,11 @@ pub fn length(text: Text) -> u64 { text.length }
 pub fn checked_length(text: Text) -> u64 { checked(text.length) }
 
 pub fn plain_length(text: Text) -> u64 { length(text) }
+
+#[inline]
+fn power(base: u64, n: u64) -> u64 { if n == 0 { 1 } else { base * power(base, n - 1) } }
+
+#[inline]
+pub fn power_of(base: u64, n: u64) -> u64 { power(base, n) }
+
+pub fn power_of_two(n: u64) -> u64 { power(2, n) }

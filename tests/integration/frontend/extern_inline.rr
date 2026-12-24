@@ -32,6 +32,14 @@
 // RUN: %rrc %t.mir --emit llvm-ir -O none --target-triple x86_64-pc-windows-msvc -o %t.mir.ll
 // RUN: %FileCheck %s --check-prefix=CALLER < %t.mir.ll
 
+// In `dep`, each call of the private function `power` that can run has the
+// base 2. The linker can keep this copy for the package `app`, so the copy
+// must use its parameter.
+// RUN: %FileCheck %s --check-prefix=BASE < %t.dep.ll
+// BASE: define linkonce_odr i64 @_RNvC3dep5power(i64 %[[BASE:[0-9]+]], i64 %{{[0-9]+}})
+// BASE: call i64 @_RNvC3dep5power(i64 %[[BASE]],
+// BASE: mul i64 %[[BASE]],
+
 // The loop reads the length without a call and without reference counts.
 // RUN: %rrc %s --package-name app --extern dep=%t.rri --emit llvm-ir -O aggressive -o %t.opt.ll
 // RUN: %FileCheck %s --check-prefix=OPT < %t.opt.ll
@@ -70,5 +78,6 @@ pub fn total(text: dep::Text, count: u64) -> u64 {
 pub fn entry() {
     let text = dep::make(3);
     let length = dep::checked_length(text) + dep::plain_length(text) + dep::length(text);
-    if length != 9 || total(text, 1) != 4 { core::intrinsic::panic::panic() }
+    if length != 9 || total(text, 1) != 4 { core::intrinsic::panic::panic() };
+    if dep::power_of(3, 4) != 81 || dep::power_of_two(4) != 16 { core::intrinsic::panic::panic() }
 }
