@@ -1,0 +1,30 @@
+import core::intrinsic::cell;
+
+// `lib.rr` has fewer lines than this file. A position in `read` that gets the
+// file of the caller is then a line that does not exist.
+//
+//
+//
+//
+//
+//
+//
+//
+//
+//
+//
+//
+//
+//
+//
+//
+//
+//
+//
+//
+//
+pub fn read(from: Cell<u64>, more: u64) -> u64 {
+    let value = cell::get(from);
+    let both = value + more;
+    both
+}

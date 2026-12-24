@@ -195,7 +195,6 @@ template <typename RetType = mlir::Attribute>
 RetType translateDBGAttrToLLVM(mlir::ModuleOp moduleOp, mlir::Attribute dbgAttr,
                                mlir::LLVM::DIFileAttr diFile,
                                mlir::LLVM::DICompileUnitAttr diCU,
-                               mlir::LLVM::LLVMFuncOp funcOp,
                                mlir::LLVM::DIScopeAttr funcScope,
                                mlir::Location loc, DebugTypeCache &types) {
   const mlir::DataLayout &dataLayout = types.getDataLayout();
@@ -263,8 +262,7 @@ RetType translateDBGAttrToLLVM(mlir::ModuleOp moduleOp, mlir::Attribute dbgAttr,
                 -> std::optional<
                     std::tuple<mlir::LLVM::DITypeAttr, uint64_t, uint64_t>> {
               auto diType = translateDBGAttrToLLVM<mlir::LLVM::DITypeAttr>(
-                  moduleOp, typeAttr, diFile, diCU, funcOp, funcScope, loc,
-                  types);
+                  moduleOp, typeAttr, diFile, diCU, funcScope, loc, types);
               if (!diType)
                 return std::nullopt;
               if (auto boxed = llvm::dyn_cast<DBGBoxedTypeAttr>(typeAttr)) {
@@ -578,50 +576,15 @@ RetType translateDBGAttrToLLVM(mlir::ModuleOp moduleOp, mlir::Attribute dbgAttr,
           .template Case<DBGBoxedTypeAttr>(
               [&](DBGBoxedTypeAttr boxed) -> mlir::Attribute {
                 return translateDBGAttrToLLVM<mlir::LLVM::DITypeAttr>(
-                    moduleOp, boxed.getDbgType(), diFile, diCU, funcOp,
-                    funcScope, loc, types);
-              })
-          .template Case<DBGSubprogramAttr>(
-              [&](DBGSubprogramAttr spAttr) -> mlir::Attribute {
-                auto linkageName = funcOp.getSymNameAttr();
-                llvm::SmallVector<mlir::LLVM::DINodeAttr> argTypes;
-                for (auto paramAttr : spAttr.getTypeParams()) {
-                  auto paramTy = translateDBGAttrToLLVM<mlir::LLVM::DITypeAttr>(
-                      moduleOp, paramAttr, diFile, diCU, funcOp, funcScope, loc,
-                      types);
-                  if (!paramTy)
-                    return nullptr;
-                  argTypes.push_back(paramTy);
-                }
-                // TODO: function type is not emitted now
-                auto emptyRoutine = mlir::LLVM::DISubroutineTypeAttr::get(
-                    moduleOp.getContext(), {});
-                // Extract the line from the function's location. The fifth and
-                // sixth arguments are `line` and `scopeLine` (both lines) — not
-                // line/column.
-                auto [line, col] = extractLineCol(loc);
-                (void)col;
-                auto res = mlir::LLVM::DISubprogramAttr::get(
-                    moduleOp.getContext(),
-                    mlir::DistinctAttr::create(
-                        mlir::UnitAttr::get(moduleOp.getContext())),
-                    false,
-                    mlir::DistinctAttr::create(
-                        mlir::UnitAttr::get(moduleOp.getContext())),
-                    diCU, diFile, spAttr.getRawName(), linkageName, diFile,
-                    line,
-                    /*scopeLine=*/line,
-                    mlir::LLVM::DISubprogramFlags::Definition, emptyRoutine, {},
-                    {});
-
-                return res;
+                    moduleOp, boxed.getDbgType(), diFile, diCU, funcScope, loc,
+                    types);
               })
           .template Case<DBGLocalVarAttr>(
               [&](DBGLocalVarAttr localVarAttr) -> mlir::Attribute {
                 auto underlyingTy =
                     getUnderlyingTypeFromDbgAttr(localVarAttr.getDbgType());
                 auto varType = translateDBGAttrToLLVM<mlir::LLVM::DITypeAttr>(
-                    moduleOp, localVarAttr.getDbgType(), diFile, diCU, funcOp,
+                    moduleOp, localVarAttr.getDbgType(), diFile, diCU,
                     funcScope, loc, types);
                 if (!varType)
                   return nullptr;
@@ -644,8 +607,8 @@ RetType translateDBGAttrToLLVM(mlir::ModuleOp moduleOp, mlir::Attribute dbgAttr,
                 auto underlyingTy =
                     getUnderlyingTypeFromDbgAttr(funcArgAttr.getDbgType());
                 auto varType = translateDBGAttrToLLVM<mlir::LLVM::DITypeAttr>(
-                    moduleOp, funcArgAttr.getDbgType(), diFile, diCU, funcOp,
-                    funcScope, loc, types);
+                    moduleOp, funcArgAttr.getDbgType(), diFile, diCU, funcScope,
+                    loc, types);
                 if (!varType)
                   return nullptr;
                 auto scope = funcScope ? funcScope : diFile;
@@ -660,25 +623,6 @@ RetType translateDBGAttrToLLVM(mlir::ModuleOp moduleOp, mlir::Attribute dbgAttr,
                     varType, mlir::LLVM::DIFlags::Zero);
               })
           .Default([](auto attr) { return attr; }));
-}
-
-// Spill `value` to a fresh stack slot at the builder's insertion point and
-// describe the slot with `dbg.declare`. A stack slot is a stable location: a
-// `dbg.value` on an SSA value goes stale once its registers are reused, so the
-// debugger would read garbage. `expr` transforms the slot address into the
-// variable's location (empty for a plain variable; a deref + offset for a boxed
-// one, where the slot holds an `rc` pointer to the payload).
-void spillAndDeclare(mlir::OpBuilder &builder, mlir::Location loc,
-                     mlir::MLIRContext *context, mlir::Value value,
-                     mlir::LLVM::DILocalVariableAttr varInfo,
-                     mlir::LLVM::DIExpressionAttr expr = {}) {
-  auto one = mlir::LLVM::ConstantOp::create(builder, loc, builder.getI32Type(),
-                                            builder.getI32IntegerAttr(1));
-  auto ptrType = mlir::LLVM::LLVMPointerType::get(context);
-  auto slot =
-      mlir::LLVM::AllocaOp::create(builder, loc, ptrType, value.getType(), one);
-  mlir::LLVM::StoreOp::create(builder, loc, value, slot);
-  mlir::LLVM::DbgDeclareOp::create(builder, loc, slot, varInfo, expr);
 }
 
 // If `dbgType` describes a boxed (`[shared]`) value, return the `DIExpression`
@@ -706,6 +650,340 @@ mlir::LLVM::DIExpressionAttr boxedExpr(const mlir::DataLayout &dataLayout,
         context, llvm::dwarf::DW_OP_plus_uconst, {offset}));
   return mlir::LLVM::DIExpressionAttr::get(context, elems);
 }
+
+// Calls `visit` with each variable that `loc` describes and the location of its
+// declaration. When the inliner copies an op, it puts the location of the op on
+// the callee side of a call site. The declarations then get this call site.
+void forEachVariable(
+    mlir::Location loc,
+    llvm::function_ref<void(mlir::Attribute, mlir::Location)> visit) {
+  if (auto site = llvm::dyn_cast<mlir::CallSiteLoc>(loc)) {
+    forEachVariable(site.getCallee(), [&](mlir::Attribute variable,
+                                          mlir::Location declaration) {
+      visit(variable, mlir::CallSiteLoc::get(declaration, site.getCaller()));
+    });
+    return;
+  }
+  mlir::FusedLoc tag = getVariableTag(loc);
+  if (!tag)
+    return;
+  for (mlir::Location child : tag.getLocations()) {
+    if (auto declaration = llvm::dyn_cast<mlir::NameLoc>(child))
+      visit(tag.getMetadata(), declaration.getChildLoc());
+    else
+      forEachVariable(child, visit);
+  }
+}
+
+// Lowers the source locations and the variables of one module to LLVM debug
+// info.
+class DebugInfoLowering {
+public:
+  DebugInfoLowering(mlir::ModuleOp moduleOp, mlir::LLVM::DIFileAttr file)
+      : moduleOp(moduleOp), context(moduleOp.getContext()), file(file),
+        // Reussir is a Rust-like language (sum types, `_R…` mangling). Tagging
+        // the compile unit as Rust is both more accurate and what makes
+        // debuggers expose the `DW_TAG_variant_part` an enum lowers to (see
+        // `fixupVariantDebugInfo`): under a C/C++ language they ignore variant
+        // parts entirely.
+        unit(mlir::LLVM::DICompileUnitAttr::get(
+            mlir::DistinctAttr::create(mlir::UnitAttr::get(context)),
+            llvm::dwarf::DW_LANG_Rust, file,
+            mlir::StringAttr::get(context, "reussir"), true,
+            mlir::LLVM::DIEmissionKind::Full)),
+        types(moduleOp), builder(context) {}
+
+  // Gives each function its subprogram, then lowers the bodies. A body can
+  // refer to the subprogram of a function that comes later.
+  void run() {
+    moduleOp->walk(
+        [&](mlir::LLVM::LLVMFuncOp funcOp) { lowerSubprogram(funcOp); });
+    moduleOp->walk([&](mlir::LLVM::LLVMFuncOp funcOp) { lowerBody(funcOp); });
+  }
+
+private:
+  // One source variable of a value.
+  struct Variable {
+    mlir::Location declaration;
+    mlir::LLVM::DILocalVariableAttr info;
+    mlir::LLVM::DIExpressionAttr expr;
+  };
+
+  // The variables of one value. The store to their stack slot is at `loc`.
+  struct DescribedValue {
+    mlir::Value value;
+    mlir::Location loc;
+    llvm::SmallVector<Variable, 1> variables;
+  };
+
+  mlir::LLVM::DIFileAttr fileOf(mlir::FileLineColRange position) const {
+    llvm::StringRef name =
+        position ? position.getFilename().getValue() : llvm::StringRef();
+    if (name.empty())
+      return file;
+    return mlir::LLVM::DIFileAttr::get(context, llvm::sys::path::filename(name),
+                                       llvm::sys::path::parent_path(name));
+  }
+
+  // The conventional line-0 ("no source line") location.
+  mlir::Location artificialLoc(mlir::LLVM::DIFileAttr diFile) const {
+    return mlir::FileLineColLoc::get(context, diFile.getName().getValue(),
+                                     /*line=*/0, /*column=*/0);
+  }
+
+  mlir::LLVM::DISubprogramAttr makeSubprogram(DBGSubprogramAttr attr,
+                                              mlir::StringAttr linkageName,
+                                              mlir::FileLineColRange position) {
+    mlir::LLVM::DIFileAttr diFile = fileOf(position);
+    for (mlir::Attribute param : attr.getTypeParams())
+      if (!translateDBGAttrToLLVM<mlir::LLVM::DITypeAttr>(
+              moduleOp, param, diFile, unit, nullptr,
+              mlir::UnknownLoc::get(context), types))
+        return {};
+    auto distinct = [&] {
+      return mlir::DistinctAttr::create(mlir::UnitAttr::get(context));
+    };
+    // TODO: function type is not emitted now
+    auto emptyRoutine = mlir::LLVM::DISubroutineTypeAttr::get(context, {});
+    unsigned line = position ? position.getStartLine() : 0;
+    return mlir::LLVM::DISubprogramAttr::get(
+        context, distinct(), /*isRecSelf=*/false, distinct(), unit, diFile,
+        attr.getRawName(), linkageName, diFile, line, /*scopeLine=*/line,
+        mlir::LLVM::DISubprogramFlags::Definition, emptyRoutine, {}, {});
+  }
+
+  // The subprogram's own file: a multi-file translation unit stamps each
+  // function's location with its declaration file, which may not be the
+  // compile unit's (the module attribute names the crate root). The
+  // module-level file remains the fallback for a function whose location
+  // carries no file (e.g. re-ingested IR with missing sources).
+  void lowerSubprogram(mlir::LLVM::LLVMFuncOp funcOp) {
+    auto fused = llvm::dyn_cast<mlir::FusedLocWith<DBGSubprogramAttr>>(
+        mlir::Location(funcOp.getLoc()));
+    if (!fused)
+      return;
+    DBGSubprogramAttr attr = fused.getMetadata();
+    mlir::LLVM::DISubprogramAttr subprogram =
+        makeSubprogram(attr, funcOp.getSymNameAttr(),
+                       fused.findInstanceOf<mlir::FileLineColRange>());
+    if (!subprogram)
+      return;
+    funcOp->setLoc(
+        mlir::FusedLoc::get(context, fused.getLocations(), subprogram));
+    // A copy of a function has the location of the original, but its own name.
+    if (attr.getRawName() == funcOp.getSymNameAttr())
+      subprograms.try_emplace(attr, subprogram);
+  }
+
+  // The subprogram of a function whose code is in the body of another one. The
+  // function itself can be absent from the module.
+  mlir::LLVM::DISubprogramAttr calleeSubprogram(DBGSubprogramAttr attr) {
+    auto [it, inserted] = subprograms.try_emplace(attr);
+    if (inserted)
+      it->second =
+          makeSubprogram(attr, attr.getRawName(), attr.getDeclaration());
+    return it->second;
+  }
+
+  // Lowers a location in the body of `function`. The code of a callee in this
+  // body has a call-site location, and each function on the way names itself in
+  // the metadata of a fused location. `function` is null for the callee side
+  // of a call site.
+  //
+  // LLVM takes the file of a location from its scope. Thus the callee gets the
+  // subprogram of its function. The caller gets its scope too: without one,
+  // MLIR gives it the scope of the variable that a `dbg.declare` declares, and
+  // LLVM drops the variable.
+  //
+  // LLVM requires a location on each call that it can inline, and on the caller
+  // side of each call site. Code with no source position is at line 0 of its
+  // function.
+  mlir::Location lower(mlir::Location loc,
+                       mlir::LLVM::DISubprogramAttr function) {
+    loc = withoutVariables(loc);
+    if (auto site = llvm::dyn_cast<mlir::CallSiteLoc>(loc)) {
+      mlir::Location callee = lower(site.getCallee(), {});
+      mlir::Location caller = lower(site.getCaller(), function);
+      if (function && !llvm::isa<mlir::CallSiteLoc>(caller))
+        caller = mlir::FusedLoc::get(context, {caller}, function);
+      return mlir::CallSiteLoc::get(callee, caller);
+    }
+    mlir::LLVM::DISubprogramAttr scope = function;
+    auto scoped = llvm::dyn_cast<mlir::FusedLocWith<DBGSubprogramAttr>>(loc);
+    if (scoped) {
+      if (!scope)
+        scope = calleeSubprogram(scoped.getMetadata());
+      loc = mlir::FusedLoc::get(context, scoped.getLocations());
+    }
+    if (scope && llvm::isa<mlir::UnknownLoc>(loc))
+      loc = artificialLoc(scope.getFile());
+    return scoped && scope ? mlir::FusedLoc::get(context, {loc}, scope) : loc;
+  }
+
+  // The subprogram that a lowered location in the body of `function` is in.
+  static mlir::LLVM::DISubprogramAttr
+  scopeOf(mlir::Location loc, mlir::LLVM::DISubprogramAttr function) {
+    if (!llvm::isa<mlir::CallSiteLoc>(loc))
+      return function;
+    while (auto site = llvm::dyn_cast<mlir::CallSiteLoc>(loc))
+      loc = site.getCallee();
+    auto callee =
+        llvm::dyn_cast<mlir::FusedLocWith<mlir::LLVM::DISubprogramAttr>>(loc);
+    return callee ? callee.getMetadata() : mlir::LLVM::DISubprogramAttr();
+  }
+
+  // Translates a `DBGLocalVar` or a `DBGFuncArg` whose declaration is at the
+  // lowered location `declaration`.
+  std::optional<Variable> makeVariable(mlir::Attribute attr,
+                                       mlir::Location declaration,
+                                       mlir::LLVM::DISubprogramAttr function) {
+    mlir::LLVM::DISubprogramAttr scope = scopeOf(declaration, function);
+    if (!scope)
+      return std::nullopt;
+    auto info = translateDBGAttrToLLVM<mlir::LLVM::DILocalVariableAttr>(
+        moduleOp, attr, scope.getFile(), unit, scope, declaration, types);
+    if (!info)
+      return std::nullopt;
+    mlir::Attribute dbgType =
+        llvm::TypeSwitch<mlir::Attribute, mlir::Attribute>(attr)
+            .Case<DBGLocalVarAttr, DBGFuncArgAttr>(
+                [](auto var) { return var.getDbgType(); });
+    return Variable{declaration, info,
+                    boxedExpr(types.getDataLayout(), dbgType)};
+  }
+
+  // Spill a value to a stack slot at the builder's insertion point and describe
+  // the slot with `dbg.declare`. A stack slot is a stable location: a
+  // `dbg.value` on an SSA value goes stale once its registers are reused, so
+  // the debugger would read garbage. The slot is in the entry block, at the
+  // location `prologue`. In a loop, each iteration would allocate a new one.
+  void spillAndDeclare(mlir::LLVM::LLVMFuncOp funcOp, mlir::Location prologue,
+                       const DescribedValue &described) {
+    mlir::Value slot;
+    {
+      mlir::OpBuilder::InsertionGuard guard(builder);
+      builder.setInsertionPointToStart(&funcOp.getBody().front());
+      auto one = mlir::LLVM::ConstantOp::create(builder, prologue,
+                                                builder.getI32Type(),
+                                                builder.getI32IntegerAttr(1));
+      slot = mlir::LLVM::AllocaOp::create(
+          builder, prologue, mlir::LLVM::LLVMPointerType::get(context),
+          described.value.getType(), one);
+    }
+    mlir::LLVM::StoreOp::create(builder, described.loc, described.value, slot);
+    for (const Variable &variable : described.variables)
+      mlir::LLVM::DbgDeclareOp::create(builder, variable.declaration, slot,
+                                       variable.info, variable.expr);
+  }
+
+  // Describes the parameters of `funcOp` itself. The spill is emitted at a
+  // line-0 (prologue) location so it is covered by the function prologue: a
+  // debugger setting a breakpoint on the function skips to the first body
+  // statement, by which point the argument has been stored and is inspectable.
+  void declareParameters(mlir::LLVM::LLVMFuncOp funcOp, mlir::Location prologue,
+                         mlir::LLVM::DISubprogramAttr function) {
+    auto params =
+        funcOp->getAttrOfType<mlir::ArrayAttr>("reussir.dbg_func_args");
+    if (!params)
+      return;
+    funcOp->removeAttr("reussir.dbg_func_args");
+    // `dbg_func_args` describes the SOURCE parameters, with a unit attribute
+    // for each one that has no debug type. The lowered function may take
+    // leading implicit arguments in front of them — a `regional` function
+    // receives the region it allocates into as its first argument. Bind each
+    // debug attr to the corresponding trailing argument, or a regional fn's
+    // first source parameter gets described as the region pointer.
+    size_t implicitLeadingArgs = funcOp.getNumArguments() >= params.size()
+                                     ? funcOp.getNumArguments() - params.size()
+                                     : 0;
+    for (auto [idx, param] : llvm::enumerate(params)) {
+      if (!llvm::isa<DBGFuncArgAttr>(param) ||
+          idx + implicitLeadingArgs >= funcOp.getNumArguments())
+        continue;
+      auto variable = makeVariable(param, funcOp.getLoc(), function);
+      if (!variable)
+        continue;
+      variable->declaration = prologue;
+      builder.setInsertionPointToStart(&funcOp.getBody().front());
+      spillAndDeclare(funcOp, prologue,
+                      {funcOp.getArgument(idx + implicitLeadingArgs),
+                       prologue,
+                       {*variable}});
+    }
+  }
+
+  void lowerBody(mlir::LLVM::LLVMFuncOp funcOp) {
+    auto fused =
+        llvm::dyn_cast<mlir::FusedLocWith<mlir::LLVM::DISubprogramAttr>>(
+            mlir::Location(funcOp.getLoc()));
+    if (!fused || funcOp.isExternal())
+      return;
+    mlir::LLVM::DISubprogramAttr function = fused.getMetadata();
+
+    // Codegen tags the op or the block argument that defines a variable (see
+    // `getVariableTag`). Conversion copies the location of an op onto every op
+    // it expands the definition into, so to describe the variable just once we
+    // pick the op whose result *escapes* the tagged group — i.e. is used by an
+    // op that does not have the same location; that is the value the rest of
+    // the program sees.
+    llvm::SmallVector<DescribedValue> values;
+    llvm::DenseSet<std::pair<mlir::Attribute, mlir::Attribute>> declared;
+    auto describe = [&](mlir::Value value, mlir::Location loc) {
+      DescribedValue described{value, lower(loc, function), {}};
+      forEachVariable(loc, [&](mlir::Attribute attr, mlir::Location at) {
+        if (!declared.insert({attr, at}).second)
+          return;
+        if (auto variable = makeVariable(attr, lower(at, function), function))
+          described.variables.push_back(*variable);
+      });
+      if (!described.variables.empty())
+        values.push_back(std::move(described));
+    };
+    // A parameter of `funcOp` can be the argument of a call that is replaced by
+    // the body of its callee. It has a value even if this body does not use it.
+    funcOp->walk([&](mlir::Block *block) {
+      for (mlir::BlockArgument arg : block->getArguments())
+        if (block->isEntryBlock() || !arg.use_empty())
+          describe(arg, arg.getLoc());
+      for (mlir::Operation &op : *block)
+        if (op.getNumResults() == 1 &&
+            llvm::any_of(op.getUsers(), [&](mlir::Operation *user) {
+              return user->getLoc() != op.getLoc();
+            }))
+          describe(op.getResult(0), op.getLoc());
+    });
+
+    // Once the function carries a `DISubprogram`, LLVM requires every inlinable
+    // call in its body to carry a debug location. Ops built from span-less
+    // synthetic MIR still sit at `UnknownLoc` here — the FFI comparison-bridge
+    // adapters (`synthesize_eq_bridge` and friends build their whole bodies
+    // with `synth_node`) and stray materialized constants; ops lowered from
+    // source always carry their span. `lower` puts those location-less ops at
+    // line 0, the same convention the argument spills use for the prologue.
+    funcOp->walk([&](mlir::Block *block) {
+      for (mlir::BlockArgument arg : block->getArguments())
+        arg.setLoc(lower(arg.getLoc(), function));
+      for (mlir::Operation &op : *block)
+        op.setLoc(lower(op.getLoc(), function));
+    });
+
+    mlir::Location prologue = artificialLoc(function.getFile());
+    for (const DescribedValue &described : values) {
+      builder.setInsertionPointAfterValue(described.value);
+      spillAndDeclare(funcOp, prologue, described);
+    }
+    declareParameters(funcOp, prologue, function);
+  }
+
+  mlir::ModuleOp moduleOp;
+  mlir::MLIRContext *context;
+  mlir::LLVM::DIFileAttr file;
+  mlir::LLVM::DICompileUnitAttr unit;
+  DebugTypeCache types;
+  mlir::OpBuilder builder;
+  // The subprogram of each function whose code can be in another function.
+  llvm::DenseMap<DBGSubprogramAttr, mlir::LLVM::DISubprogramAttr> subprograms;
+};
 } // namespace
 
 void lowerFusedDBGAttributeInLocations(mlir::ModuleOp moduleOp) {
@@ -716,181 +994,9 @@ void lowerFusedDBGAttributeInLocations(mlir::ModuleOp moduleOp) {
       moduleOp->getAttr("reussir.dbg.file_directory"));
   if (!fileBasename || !fileDirectory)
     return;
-  auto llvmDIFileAttr =
-      mlir::LLVM::DIFileAttr::get(context, fileBasename, fileDirectory);
-  // Reussir is a Rust-like language (sum types, `_R…` mangling). Tagging the
-  // compile unit as Rust is both more accurate and what makes debuggers expose
-  // the `DW_TAG_variant_part` an enum lowers to (see `fixupVariantDebugInfo`):
-  // under a C/C++ language they ignore variant parts entirely.
-  auto dbgCompileUnitAttr = mlir::LLVM::DICompileUnitAttr::get(
-      mlir::DistinctAttr::create(mlir::UnitAttr::get(context)),
-      llvm::dwarf::DW_LANG_Rust, llvmDIFileAttr,
-      mlir::StringAttr::get(context, "reussir"), true,
-      mlir::LLVM::DIEmissionKind::Full);
-  DebugTypeCache types(moduleOp);
-  mlir::OpBuilder builder(moduleOp);
-  moduleOp->walk([&](mlir::LLVM::LLVMFuncOp funcOp) {
-    mlir::LocationAttr funcLoc = funcOp->getLoc();
-    if (auto fused =
-            llvm::dyn_cast_if_present<mlir::FusedLocWith<DBGSubprogramAttr>>(
-                funcLoc)) {
-      // The subprogram's own file: a multi-file translation unit stamps each
-      // function's `FileLineColLoc` with its declaration file, which may not
-      // be the compile unit's (the module attribute names the crate root).
-      // Deriving the `DIFile` from the location keeps `decl_file` correct;
-      // the module-level file remains the fallback for a function whose
-      // location carries no file (e.g. re-ingested IR with missing sources).
-      mlir::LLVM::DIFileAttr funcFileAttr = llvmDIFileAttr;
-      for (mlir::Location loc : fused.getLocations()) {
-        if (auto flc = llvm::dyn_cast<mlir::FileLineColLoc>(loc)) {
-          llvm::StringRef file = flc.getFilename().getValue();
-          if (!file.empty())
-            funcFileAttr = mlir::LLVM::DIFileAttr::get(
-                context, llvm::sys::path::filename(file),
-                llvm::sys::path::parent_path(file));
-          break;
-        }
-      }
-
-      auto subprogram = translateDBGAttrToLLVM<mlir::LLVM::DISubprogramAttr>(
-          moduleOp, fused.getMetadata(), funcFileAttr, dbgCompileUnitAttr,
-          funcOp, nullptr, funcLoc, types);
-      if (subprogram) {
-        auto updated =
-            mlir::FusedLoc::get(context, fused.getLocations(), subprogram);
-        funcOp->setLoc(updated);
-        // Once the function carries a `DISubprogram`, LLVM requires every
-        // inlinable call in its body to carry a debug location. Ops built
-        // from span-less synthetic MIR still sit at `UnknownLoc` here — the
-        // FFI comparison-bridge adapters (`synthesize_eq_bridge` and
-        // friends build their whole bodies with `synth_node`) and stray
-        // materialized constants; ops lowered from source always carry
-        // their span. Stamp only those location-less ops with the
-        // conventional line-0 ("no source line") location, the same
-        // convention the argument spills below use for the prologue.
-        mlir::Location artificialLoc = mlir::FileLineColLoc::get(
-            context, funcFileAttr.getName().getValue(), /*line=*/0,
-            /*column=*/0);
-        funcOp->walk([&](mlir::Operation *op) {
-          if (op != funcOp && llvm::isa<mlir::UnknownLoc>(op->getLoc()))
-            op->setLoc(artificialLoc);
-        });
-      }
-
-      // Process function argument debug info attribute
-      // Note: Use funcOp->getLoc() which has the updated subprogram
-      auto updatedFuncLoc = funcOp->getLoc();
-      if (auto dbgFuncArgsAttr =
-              funcOp->getAttrOfType<mlir::ArrayAttr>("reussir.dbg_func_args")) {
-        // `dbg_func_args` describes the SOURCE parameters; the lowered
-        // function may take leading implicit arguments in front of them — a
-        // `regional` function receives the region it allocates into as its
-        // first argument. Bind each debug attr to the corresponding trailing
-        // argument, or a regional fn's first source parameter gets described
-        // as the region pointer.
-        size_t implicitLeadingArgs =
-            funcOp.getNumArguments() >= dbgFuncArgsAttr.size()
-                ? funcOp.getNumArguments() - dbgFuncArgsAttr.size()
-                : 0;
-        for (auto [idx, argAttr] :
-             llvm::enumerate(dbgFuncArgsAttr.getValue())) {
-          if (auto funcArgAttr = mlir::dyn_cast<DBGFuncArgAttr>(argAttr)) {
-            auto translated =
-                translateDBGAttrToLLVM<mlir::LLVM::DILocalVariableAttr>(
-                    moduleOp, funcArgAttr, funcFileAttr, dbgCompileUnitAttr,
-                    funcOp, subprogram, updatedFuncLoc, types);
-            if (translated &&
-                idx + implicitLeadingArgs < funcOp.getNumArguments()) {
-              auto argValue = funcOp.getArgument(idx + implicitLeadingArgs);
-              auto &entryBlock = funcOp.getBody().front();
-              builder.setInsertionPointToStart(&entryBlock);
-              // Spill the argument to a stack slot and describe *that* with
-              // `dbg.declare`. A `dbg.value` on the SSA argument goes stale
-              // once its registers are reused (right after the prologue spills
-              // it), so a debugger reads garbage; a stack slot is a stable
-              // location.
-              //
-              // The spill is emitted at a line-0 (prologue) location so it is
-              // covered by the function prologue: a debugger setting a
-              // breakpoint on the function skips to the first body statement,
-              // by which point the argument has been stored and is inspectable.
-              mlir::Location prologueLoc = mlir::FileLineColLoc::get(
-                  context, funcFileAttr.getName().getValue(),
-                  /*line=*/0, /*column=*/0);
-              spillAndDeclare(
-                  builder, prologueLoc, context, argValue, translated,
-                  boxedExpr(types.getDataLayout(), funcArgAttr.getDbgType()));
-            }
-          }
-        }
-        // Remove the attribute after processing
-        funcOp->removeAttr("reussir.dbg_func_args");
-      }
-      // Local variables: codegen tags the op defining a `let` binding with a
-      // `DBGLocalVar` on its fused location. Conversion copies that location
-      // onto every op it expands the definition into, so to describe the
-      // variable just once we pick the op whose result *escapes* the tagged
-      // group — i.e. is used by an op that does not carry the same metadata;
-      // that is the value the rest of the program sees. We spill it and
-      // `dbg.declare` it (declaring each variable once), then strip the Reussir
-      // metadata off every tagged op so they translate cleanly.
-      //
-      // Declaration is deferred to after the walk so the escape check sees the
-      // original, un-stripped locations.
-      llvm::SmallVector<std::tuple<mlir::Operation *, mlir::Location,
-                                   mlir::LLVM::DILocalVariableAttr,
-                                   mlir::LLVM::DIExpressionAttr>>
-          toDeclare;
-      llvm::SmallVector<std::pair<mlir::Operation *, mlir::Location>> toStrip;
-      llvm::DenseSet<mlir::Attribute> declared;
-      funcOp->walk([&](mlir::Operation *op) {
-        auto innerFused =
-            llvm::dyn_cast_if_present<mlir::FusedLoc>(op->getLoc());
-        if (!innerFused)
-          return;
-        mlir::Attribute meta = innerFused.getMetadata();
-        // A fused location need not carry metadata at all.
-        if (!meta)
-          return;
-        auto localVar = translateDBGAttrToLLVM<mlir::LLVM::DILocalVariableAttr>(
-            moduleOp, meta, funcFileAttr, dbgCompileUnitAttr, funcOp,
-            subprogram, op->getLoc(), types);
-        if (!localVar)
-          return;
-        mlir::Location varLoc = innerFused.getLocations().empty()
-                                    ? mlir::Location(innerFused)
-                                    : innerFused.getLocations().front();
-        toStrip.push_back({op, varLoc});
-        if (op->getNumResults() != 1 || !declared.insert(localVar).second)
-          return;
-        bool escapes = false;
-        for (mlir::Operation *user : op->getResult(0).getUsers()) {
-          auto userFused =
-              llvm::dyn_cast_if_present<mlir::FusedLoc>(user->getLoc());
-          if (!userFused || userFused.getMetadata() != meta) {
-            escapes = true;
-            break;
-          }
-        }
-        if (escapes) {
-          auto localVarAttr = llvm::dyn_cast<DBGLocalVarAttr>(meta);
-          auto expr = localVarAttr ? boxedExpr(types.getDataLayout(),
-                                               localVarAttr.getDbgType())
-                                   : mlir::LLVM::DIExpressionAttr{};
-          toDeclare.push_back({op, varLoc, localVar, expr});
-        } else {
-          declared.erase(localVar);
-        }
-      });
-      for (auto &[op, varLoc, localVar, expr] : toDeclare) {
-        builder.setInsertionPointAfter(op);
-        spillAndDeclare(builder, varLoc, context, op->getResult(0), localVar,
-                        expr);
-      }
-      for (auto &[op, varLoc] : toStrip)
-        op->setLoc(varLoc);
-    }
-  });
+  DebugInfoLowering(moduleOp, mlir::LLVM::DIFileAttr::get(context, fileBasename,
+                                                          fileDirectory))
+      .run();
 }
 
 namespace {

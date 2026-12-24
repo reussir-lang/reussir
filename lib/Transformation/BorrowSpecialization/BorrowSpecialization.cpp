@@ -200,7 +200,7 @@ private:
     entry.getBody().getBlocks().clear();
     auto *block = entry.addEntryBlock();
     mlir::OpBuilder builder(block, block->begin());
-    auto loc = entry.getLoc();
+    auto loc = withoutSubprogram(entry.getLoc());
     entry->setAttr("reussir.borrow_entry", builder.getUnitAttr());
     for (unsigned index : ownedPositions.set_bits())
       entry.setArgAttr(index, BorrowedAttr::name,

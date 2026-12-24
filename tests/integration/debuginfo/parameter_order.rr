@@ -1,0 +1,13 @@
+// RUN: %rrc %s -O none -g --emit llvm-ir -o %t.ll
+// RUN: %FileCheck %s < %t.ll
+
+// A closure has no debug type. The parameters around it must still name their
+// own arguments.
+// CHECK: define i64 @{{.*}}apply(i64 %[[FIRST:[0-9]+]], ptr %{{[0-9]+}}, i64 %[[LAST:[0-9]+]])
+// CHECK-DAG: store i64 %[[FIRST]], ptr %[[FIRST_SLOT:[0-9]+]]
+// CHECK-DAG: #dbg_declare(ptr %[[FIRST_SLOT]], ![[FIRST_VAR:[0-9]+]],
+// CHECK-DAG: store i64 %[[LAST]], ptr %[[LAST_SLOT:[0-9]+]]
+// CHECK-DAG: #dbg_declare(ptr %[[LAST_SLOT]], ![[LAST_VAR:[0-9]+]],
+// CHECK-DAG: ![[FIRST_VAR]] = !DILocalVariable(name: "first", arg: 1,
+// CHECK-DAG: ![[LAST_VAR]] = !DILocalVariable(name: "last", arg: 3,
+pub fn apply(first: u64, f: u64 -> u64, last: u64) -> u64 { f(first) + last }

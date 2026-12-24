@@ -596,6 +596,7 @@ unsafe extern "C" {
         raw_name: MlirAttribute,
         n_type_params: isize,
         type_params: *const MlirAttribute,
+        declaration: mlir_sys::MlirLocation,
     ) -> MlirAttribute;
     pub fn reussirDBGBoxedTypeAttrGet(
         context: MlirContext,

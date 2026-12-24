@@ -7,6 +7,10 @@
 //! reads. A variable's *type* is built precisely from its ground MIR type
 //! ([`dbg_type`](Lowerer::dbg_type)).
 //!
+//! A call can be lowered as the body of its callee (see [`DebugScope`]). Then
+//! each location also has the position of the call, and the variables of the
+//! callee belong to its subprogram.
+//!
 //! Emitted debug types cover scalars, by-value and managed (`[shared]`) records
 //! — the latter boxed, reached through a `DIExpression` past the rc-box header —
 //! anonymous tuples, and enums (`variant`), described as a tag plus a union of the per-case
@@ -17,12 +21,17 @@
 
 use reussir_backend::builders;
 use reussir_backend::dialect::dbg;
+use reussir_backend::melior::Context;
 use reussir_backend::melior::ir::attribute::{ArrayAttribute, StringAttribute};
-use reussir_backend::melior::ir::operation::{OperationMutLike, OperationResult};
-use reussir_backend::melior::ir::{Attribute, Identifier, Location, Module, Type, Value};
+use reussir_backend::melior::ir::block::BlockArgument;
+use reussir_backend::melior::ir::operation::{OperationLike, OperationMutLike, OperationResult};
+use reussir_backend::melior::ir::{
+    Attribute, Identifier, Location, Module, Type, Value, ValueLike,
+};
 
 use reussir_core::full::mir;
 use reussir_core::semi::ty::{FpTy, IntTy, Ty, TyKind};
+use reussir_core::surface::Span;
 use reussir_syntax::kind::TokenKey;
 
 use super::expr::Lowerer;
@@ -31,19 +40,87 @@ mod cache;
 
 pub(super) use cache::DebugTypeCache;
 
+/// The span of the declaration of `func`. A function with no declaration span
+/// takes the span of its body.
+fn declaration_span(func: &mir::Function<'_>) -> Option<Span> {
+    func.span.or(func.body.and_then(|b| b.span))
+}
+
+/// The function whose body is being lowered, as locations describe it.
+#[derive(Clone, Copy, Default)]
+pub(super) struct DebugScope<'c> {
+    /// The debug subprogram of the function, when debug info is on.
+    subprogram: Option<Attribute<'c>>,
+    /// The location of the call that this body replaces. It is `None` for a
+    /// body that is lowered in its own function.
+    call: Option<Location<'c>>,
+}
+
+impl<'c> DebugScope<'c> {
+    /// The location of code at `position` in this function. In a body that
+    /// replaces a call, it includes the location of the call. There, code with
+    /// no position of its own takes the location of the call. With debug info,
+    /// it stays in the subprogram of the callee instead.
+    pub(super) fn locate(&self, context: &'c Context, position: Location<'c>) -> Location<'c> {
+        match self.call {
+            None => position,
+            Some(call) if self.subprogram.is_none() && position == Location::unknown(context) => {
+                call
+            }
+            Some(call) => Location::call_site(self.with_subprogram(context, position), call),
+        }
+    }
+
+    /// The scope of a callee whose body is lowered at `position`. `position`
+    /// is a location that [`locate`](Self::locate) gave.
+    fn enter(
+        &self,
+        context: &'c Context,
+        callee: Option<Attribute<'c>>,
+        position: Location<'c>,
+    ) -> Self {
+        let call = match self.call {
+            Some(_) => position,
+            // LLVM drops a variable of the callee if the call has no scope.
+            None => self.with_subprogram(context, position),
+        };
+        DebugScope {
+            subprogram: callee,
+            call: Some(call),
+        }
+    }
+
+    fn with_subprogram(&self, context: &'c Context, position: Location<'c>) -> Location<'c> {
+        match self.subprogram {
+            Some(subprogram) => Location::fused(context, &[position], subprogram),
+            None => position,
+        }
+    }
+}
+
 impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     /// Resolve an interned source name, if a resolver is available.
     fn source_name(&self, token: TokenKey) -> Option<&'p str> {
         self.names.map(|r| r.resolve(token))
     }
 
-    /// Attach a local-variable debug attribute to the op that defines a `let`
-    /// binding (a fused location carrying a `DBGLocalVar`). The conversion pass
-    /// then describes the variable from that op's lowered storage.
-    ///
-    /// A binding whose value merely aliases a parameter or another local is a
-    /// block argument with no defining op, and is skipped — as is a value with no
-    /// representable debug type.
+    /// The scope of `func` for the body that is lowered in its own function.
+    pub(super) fn function_scope(&self, func: &mir::Function<'tcx>) -> DebugScope<'c> {
+        DebugScope {
+            subprogram: self.subprogram(func),
+            call: None,
+        }
+    }
+
+    /// The scope of `callee` for the body that replaces the current call.
+    pub(super) fn callee_scope(&self, callee: &mir::Function<'tcx>) -> DebugScope<'c> {
+        self.scope
+            .get()
+            .enter(self.context, self.subprogram(callee), self.loc())
+    }
+
+    /// Describe `value` as the `let` binding `name`. A value with no
+    /// representable debug type is skipped.
     pub(super) fn tag_local<'b>(&self, value: Value<'c, 'b>, name: TokenKey, ty: Ty<'tcx>) {
         if !self.debug_enabled() {
             return;
@@ -51,16 +128,52 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         let (Some(dbg_type), Some(var_name)) = (self.dbg_type(ty), self.source_name(name)) else {
             return;
         };
-        let Ok(result) = OperationResult::try_from(value) else {
-            return;
-        };
         let attr = dbg::local_var(
             self.context,
             dbg_type,
             StringAttribute::new(self.context, var_name),
         );
-        let location = Location::fused(self.context, &[self.loc()], attr);
-        builders::set_location(result.owner(), location);
+        self.tag_value(value, attr, self.loc());
+    }
+
+    /// Describe `values` as the parameters of `callee`, whose body replaces a
+    /// call. The current scope is the scope of the callee.
+    pub(super) fn tag_arguments<'b>(
+        &self,
+        callee: &mir::Function<'tcx>,
+        values: impl IntoIterator<Item = Value<'c, 'b>>,
+    ) {
+        if !self.debug_enabled() {
+            return;
+        }
+        let declaration = self.location(declaration_span(callee));
+        for (value, param) in values.into_iter().zip(self.dbg_params(callee)) {
+            if let Some(param) = param {
+                self.tag_value(value, param, declaration);
+            }
+        }
+    }
+
+    /// Describe `value` as the source variable `variable`, declared at
+    /// `declaration`. The description goes on the location of the op or of the
+    /// block that defines the value. The conversion pass then describes the
+    /// variable from the lowered value. A value can have many variables. The
+    /// declaration is a named location, because MLIR joins equal children of a
+    /// fused location and the op can have the same position.
+    fn tag_value<'b>(
+        &self,
+        value: Value<'c, 'b>,
+        variable: Attribute<'c>,
+        declaration: Location<'c>,
+    ) {
+        let declaration = Location::name(self.context, "declaration", declaration);
+        let location = |at| Location::fused(self.context, &[at, declaration], variable);
+        if let Ok(result) = OperationResult::try_from(value) {
+            let op = result.owner();
+            builders::set_location(op, location(op.location()));
+        } else if let Ok(argument) = BlockArgument::try_from(value) {
+            builders::set_argument_location(argument, location(value.location()));
+        }
     }
 
     /// Set the module-level debug attributes the conversion pass reads (the
@@ -87,9 +200,14 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     /// attribute. A function with no declaration span takes the position of
     /// its body.
     pub(super) fn subprogram_location(&self, func: &mir::Function<'tcx>) -> Location<'c> {
-        let base = self.location(func.span.or(func.body.and_then(|b| b.span)));
+        let declaration = self.position(func.file, declaration_span(func));
+        self.scope.get().with_subprogram(self.context, declaration)
+    }
+
+    /// The debug subprogram attribute of `func`, when debug info is on.
+    fn subprogram(&self, func: &mir::Function<'tcx>) -> Option<Attribute<'c>> {
         if !self.debug_enabled() {
-            return base;
+            return None;
         }
         let raw_name = StringAttribute::new(self.context, self.program.symbol(func.symbol));
         let param_types: Vec<Attribute<'c>> = func
@@ -97,8 +215,13 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             .iter()
             .filter_map(|p| self.dbg_type(p.ty))
             .collect();
-        let subprogram = dbg::subprogram(self.context, raw_name, &param_types);
-        Location::fused(self.context, &[base], subprogram)
+        let declaration = self.position(func.file, declaration_span(func));
+        Some(dbg::subprogram(
+            self.context,
+            raw_name,
+            &param_types,
+            declaration,
+        ))
     }
 
     /// The location for a `reussir.trampoline`: its declaration's position,
@@ -109,19 +232,20 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     /// inlines into the entry, which at `-O default` is the whole program.
     pub(super) fn trampoline_location(&self, t: &mir::Trampoline) -> Location<'c> {
         // The span indexes the declaration's own file.
-        self.cur_file.set(t.file);
-        let base = self.location(t.span);
+        let base = self.position(t.file, t.span);
         if !self.debug_enabled() || t.import {
             return base;
         }
         let raw_name = StringAttribute::new(self.context, self.program.symbol(t.export));
-        let subprogram = dbg::subprogram(self.context, raw_name, &[]);
+        let subprogram =
+            dbg::subprogram(self.context, raw_name, &[], Location::unknown(self.context));
         Location::fused(self.context, &[base], subprogram)
     }
 
     /// The `reussir.dbg_func_args` attribute describing a function's parameters
     /// (name, debug type, 1-based index), or `None` when debug info is off or no
-    /// parameter has a representable debug type.
+    /// parameter has a representable debug type. A unit attribute keeps the
+    /// place of one parameter that has none.
     pub(super) fn dbg_func_args_attr(
         &self,
         func: &mir::Function<'tcx>,
@@ -129,27 +253,35 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         if !self.debug_enabled() {
             return None;
         }
-        let args: Vec<Attribute<'c>> = func
-            .params
-            .iter()
-            // Unit parameters have no block argument. Keep unsupported-debug
-            // non-unit parameters in the count so later argument indices match.
-            .filter(|p| !matches!(p.ty.kind(), TyKind::Unit))
-            .enumerate()
-            .filter_map(|(i, p)| {
-                let dbg_type = self.dbg_type(p.ty)?;
-                let name = StringAttribute::new(self.context, self.source_name(p.name)?);
-                Some(dbg::func_arg(self.context, dbg_type, name, i as u32 + 1))
-            })
-            .collect();
-        if args.is_empty() {
+        let args: Vec<Option<Attribute<'c>>> = self.dbg_params(func).collect();
+        if args.iter().all(Option::is_none) {
             return None;
         }
+        let unit = Attribute::unit(self.context);
+        let args: Vec<_> = args.into_iter().map(|arg| arg.unwrap_or(unit)).collect();
         let array = ArrayAttribute::new(self.context, &args);
         Some((
             Identifier::new(self.context, "reussir.dbg_func_args"),
             array.into(),
         ))
+    }
+
+    /// The debug attribute of each parameter of `func` that has a value. A unit
+    /// parameter has no value. `None` keeps the place of a parameter that has no
+    /// representable debug type.
+    fn dbg_params<'a>(
+        &'a self,
+        func: &'a mir::Function<'tcx>,
+    ) -> impl Iterator<Item = Option<Attribute<'c>>> + 'a {
+        func.params
+            .iter()
+            .filter(|p| !matches!(p.ty.kind(), TyKind::Unit))
+            .enumerate()
+            .map(|(i, p)| {
+                let dbg_type = self.dbg_type(p.ty)?;
+                let name = StringAttribute::new(self.context, self.source_name(p.name)?);
+                Some(dbg::func_arg(self.context, dbg_type, name, i as u32 + 1))
+            })
     }
 
     /// Build the debug type attribute for a ground MIR type, or `None` if it has

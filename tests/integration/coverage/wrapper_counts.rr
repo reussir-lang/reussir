@@ -1,0 +1,35 @@
+// REQUIRES: profile-runtime
+// RUN: %rrc %s --package-name wrapper --instrument-coverage --emit executable --relocation-mode pic %rrc_linker -o %t.exe
+// RUN: env LLVM_PROFILE_FILE=%t.profraw %t.exe
+// RUN: %llvm-profdata merge -sparse %t.profraw -o %t.profdata
+// RUN: %llvm-cov export -format=lcov %t.exe -instr-profile=%t.profdata | %FileCheck %s
+import core::intrinsic::cell;
+
+// Without coverage, codegen puts the body of `read` in place of the call. With
+// it, the call stays, so that `read` has its own count and `pick` does not
+// count the lines of the functions above it.
+
+// CHECK-DAG: FNDA:1,{{.*}}read
+// CHECK-DAG: FNDA:0,{{.*}}untouched
+// CHECK-DAG: FNDA:1,{{.*}}pick
+
+// CHECK: DA:[[#@LINE+1]],1
+fn read(c: Cell<u64>) -> u64 {
+    let value = cell::get(c);
+    value
+}
+
+// CHECK: DA:[[#@LINE+1]],0
+pub fn untouched(n: u64) -> u64 {
+    n * 7
+}
+
+pub fn pick(n: u64) -> u64 {
+    let c = cell::alloc(n);
+    if n > 3 { read(c) } else { 0 }
+}
+
+#[main]
+pub fn entry() {
+    let picked = pick(5);
+}
