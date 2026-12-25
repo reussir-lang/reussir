@@ -20,7 +20,7 @@
 
 use reussir_syntax::import::import_bindings;
 use reussir_syntax::kind::{ResolvedNode, ResolvedToken, SyntaxKind, TokenKey};
-use reussir_syntax::literal::{unescape_char, unescape_string};
+use reussir_syntax::literal::{unescape_char, unescape_foreign, unescape_string};
 use smallvec::{SmallVec, smallvec};
 
 use crate::literal::{self, FloatLit, Integer};
@@ -1066,7 +1066,8 @@ pub struct Attribute {
 }
 
 /// An opaque foreign source block (`[{ ... }]`); `body` includes the
-/// surrounding braces.
+/// surrounding braces. Its escapes are decoded, so it can be shorter than
+/// `body_span`.
 #[derive(Clone, Debug)]
 pub struct SourceBlock {
     pub body: String,
@@ -1133,7 +1134,7 @@ pub struct ExternTrampoline {
     pub ty_args: SmallVec<[Type; 2]>,
 }
 
-/// An opaque MLIR transform script. `body` includes its surrounding braces.
+/// An opaque MLIR transform script. `body` is the same as in [`SourceBlock`].
 #[derive(Clone, Debug)]
 pub struct TransformScript {
     pub body: String,
@@ -1420,7 +1421,7 @@ fn source_block_of(node: &ResolvedNode) -> Option<SourceBlock> {
     let text = token.text();
     let span = token_span(token);
     Some(SourceBlock {
-        body: text[1..text.len() - 1].to_owned(),
+        body: unescape_foreign(&text[1..text.len() - 1]),
         body_span: Span {
             start: span.start + 1,
             end: span.end - 1,
@@ -1715,7 +1716,7 @@ fn transform_of(node: &ResolvedNode) -> TransformScript {
     let text = token.text();
     let span = token_span(token);
     TransformScript {
-        body: text[1..text.len() - 1].to_owned(),
+        body: unescape_foreign(&text[1..text.len() - 1]),
         body_span: Span {
             start: span.start + 1,
             end: span.end - 1,

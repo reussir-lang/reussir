@@ -3670,6 +3670,7 @@ dependencies = [
  "lasso",
  "litrs",
  "logos 0.15.1",
+ "memchr",
  "palc",
  "serde_json",
  "stacker",

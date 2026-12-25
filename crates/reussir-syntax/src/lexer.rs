@@ -10,7 +10,9 @@
 //! * strings are double-quoted and characters are single-quoted, following
 //!   Rust's escape grammar (`\n`, `\xNN`, `\u{...}`, ...); the lexer scans
 //!   the token extent and both validation (here) and decoding (in the AST
-//!   emitter) go through [`crate::literal`].
+//!   emitter) go through [`crate::literal`],
+//! * a foreign block starts with `[{` and ends with `}]`; the text between them
+//!   is opaque, except that `[{[{` and `}]}]` stand for `[{` and `}]`.
 //!
 //! Keyword policy: only the words that introduce syntactic forms become
 //! keyword tokens. Contextual words (`trampoline`, capability names like
@@ -41,8 +43,9 @@ pub enum LexErrorKind {
     UnterminatedChar,
     InvalidChar,
     UnterminatedBlockComment,
-    UnterminatedRawMlirLiteral,
-    InvalidRawMlirLiteralTerminator,
+    UnterminatedForeignBlock,
+    /// A `[{` in a foreign block without an escape, at this offset in the token.
+    UnescapedForeignBlockStart(usize),
 }
 
 #[derive(Logos, Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +82,7 @@ pub enum RawToken {
     String,
     #[token("'", lex_char)]
     Char,
-    #[token("[{", lex_raw_mlir_literal)]
+    #[token("[{", lex_foreign_block)]
     RawMlirLiteral,
 
     #[token("::")]
@@ -218,62 +221,41 @@ fn lex_block_comment(lex: &mut logos::Lexer<RawToken>) -> Result<(), LexErrorKin
     }
 }
 
-/// Scan an opaque `[{ ... }]` block. Braces inside strings and comments do
-/// not affect the nesting depth; every other byte is deliberately left to
-/// MLIR's parser.
-fn lex_raw_mlir_literal(lex: &mut logos::Lexer<RawToken>) -> Result<(), LexErrorKind> {
+/// Scan a foreign block after the opening `[{`. The block ends at the first
+/// `}]` that is not part of the escape `}]}]`, and a `[{` inside the block must
+/// be part of the escape `[{[{`. Braces, comments and literals of the foreign
+/// language have no effect.
+///
+/// After an error the scan continues to the end of the block, so that the text
+/// of the block does not cause more errors.
+fn lex_foreign_block(lex: &mut logos::Lexer<RawToken>) -> Result<(), LexErrorKind> {
     let bytes = lex.remainder().as_bytes();
-    let mut depth = 1usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'"' => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    match bytes[i] {
-                        b'\\' => i = (i + 2).min(bytes.len()),
-                        b'"' => {
-                            i += 1;
-                            break;
-                        }
-                        _ => i += 1,
-                    }
-                }
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i += 2;
-                while i + 1 < bytes.len() && &bytes[i..i + 2] != b"*/" {
-                    i += 1;
-                }
-                i = (i + 2).min(bytes.len());
-            }
-            b'{' => {
-                depth += 1;
-                i += 1;
-            }
-            b'}' => {
-                depth -= 1;
-                i += 1;
-                if depth == 0 {
-                    if bytes.get(i) == Some(&b']') {
-                        lex.bump(i + 1);
-                        return Ok(());
-                    }
-                    lex.bump(i);
-                    return Err(LexErrorKind::InvalidRawMlirLiteralTerminator);
-                }
-            }
-            _ => i += 1,
+    let mut unescaped_start = None;
+    let mut escape_end = 0;
+    for i in memchr::memchr2_iter(b'[', b'}', bytes) {
+        let Some(pair @ (b"[{" | b"}]")) = bytes.get(i..i + 2) else {
+            continue;
+        };
+        if i < escape_end {
+            continue;
+        }
+        if bytes[i + 2..].starts_with(pair) {
+            escape_end = i + 4;
+        } else if pair == b"[{" {
+            unescaped_start.get_or_insert(lex.slice().len() + i);
+        } else {
+            lex.bump(i + 2);
+            return match unescaped_start {
+                None => Ok(()),
+                Some(at) => Err(LexErrorKind::UnescapedForeignBlockStart(at)),
+            };
         }
     }
     lex.bump(bytes.len());
-    Err(LexErrorKind::UnterminatedRawMlirLiteral)
+    Err(unescaped_start.map_or(
+        LexErrorKind::UnterminatedForeignBlock,
+        LexErrorKind::UnescapedForeignBlockStart,
+    ))
 }
 
 /// Scan a string literal after the opening quote (it may span newlines) and
@@ -436,15 +418,18 @@ pub fn tokenize(source: &str) -> (Vec<Token>, Vec<LexError>) {
                 range,
             }),
             Err(kind) => {
+                let mut span = range;
                 let message = match kind {
                     LexErrorKind::UnterminatedString => "unterminated string literal",
                     LexErrorKind::InvalidString => "invalid string literal",
                     LexErrorKind::UnterminatedChar => "unterminated character literal",
                     LexErrorKind::InvalidChar => "invalid character literal",
                     LexErrorKind::UnterminatedBlockComment => "unterminated block comment",
-                    LexErrorKind::UnterminatedRawMlirLiteral => "unterminated MLIR literal block",
-                    LexErrorKind::InvalidRawMlirLiteralTerminator => {
-                        "MLIR literal block must end with `}]`"
+                    LexErrorKind::UnterminatedForeignBlock => "unterminated foreign block",
+                    LexErrorKind::UnescapedForeignBlockStart(at) => {
+                        let at = range.0 + at as u32;
+                        span = (at, at + 2);
+                        "`[{` in a foreign block must be written as `[{[{`"
                     }
                     LexErrorKind::Unrecognized => {
                         if lexer.slice().starts_with(|c: char| c.is_ascii_digit()) {
@@ -455,10 +440,7 @@ pub fn tokenize(source: &str) -> (Vec<Token>, Vec<LexError>) {
                         }
                     }
                 };
-                errors.push(LexError {
-                    span: range,
-                    message,
-                });
+                errors.push(LexError { span, message });
                 tokens.push(Token {
                     kind: SyntaxKind::ErrorToken,
                     range,
@@ -493,25 +475,41 @@ mod tests {
     }
 
     #[test]
-    fn raw_mlir_literal_is_one_opaque_token() {
-        let source = r#"[{
-            %x = transform.structured.match ops{["scf.for"]} in %target
-            transform.include @tail failures(propagate) (%x)
-            // braces in comments do not count: {
-            transform.test "string with }]" ^bb0 $opaque
-        }]"#;
-        assert_eq!(kinds(source), vec![K::RawMlirLiteral]);
+    fn foreign_block_is_one_token() {
+        for source in [
+            "[{}]",
+            // Only `[{` and `}]` are significant.
+            "[{ if c == '{' { 1 } else { 0 } }]",
+            r#"[{ "a string { /* " // a comment {
+            }]"#,
+            "[{ [[{[{ }}]}] }]",
+            "[{[{[{}]}]}]",
+        ] {
+            assert_eq!(kinds(source), vec![K::RawMlirLiteral], "{source}");
+        }
+        assert_eq!(
+            kinds("[{ a }] [{ b }]"),
+            vec![K::RawMlirLiteral, K::RawMlirLiteral]
+        );
     }
 
     #[test]
-    fn malformed_raw_mlir_literal_is_reported() {
-        let (_, errors) = tokenize("[{ transform.yield }");
-        assert_eq!(errors.len(), 1);
-        assert!(errors[0].message.contains("must end"));
+    fn malformed_foreign_block_is_reported() {
+        for source in ["[{ a", "[{ a }", "[{ a }]}]"] {
+            let (_, errors) = tokenize(source);
+            assert_eq!(errors.len(), 1, "{source}");
+            assert_eq!(errors[0].message, "unterminated foreign block", "{source}");
+        }
 
-        let (_, errors) = tokenize("[{ transform.yield");
+        // The error is at the first `[{` without an escape, and the subsequent
+        // tokens are not part of the block.
+        let source = "[{ a [{ b [{ c }] fn";
+        let (tokens, errors) = tokenize(source);
         assert_eq!(errors.len(), 1);
-        assert!(errors[0].message.contains("unterminated"));
+        assert_eq!(errors[0].span, (5, 7));
+        assert!(errors[0].message.contains("`[{[{`"));
+        assert_eq!(tokens.first().unwrap().text(source), "[{ a [{ b [{ c }]");
+        assert_eq!(tokens.last().unwrap().kind, K::FnKw);
     }
 
     #[test]

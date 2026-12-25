@@ -78,6 +78,7 @@ use reussir_core::semi::hir::InlineMode;
 use reussir_core::semi::ty::TyCtxt;
 use reussir_core::surface::Span;
 use reussir_syntax::kind::{Resolver, TokenKey};
+use reussir_syntax::literal::foreign_raw_offset;
 use rustc_hash::FxHashMap;
 
 use crate::source::{FileId, SourceCache};
@@ -854,7 +855,7 @@ impl TransformSource<'_> {
         let width = tail.chars().next()?.len_utf8();
         let start = script_span
             .start
-            .checked_add(u32::try_from(relative).ok()?)?;
+            .checked_add(u32::try_from(foreign_raw_offset(&self.script.body, relative)).ok()?)?;
         let end = start.checked_add(u32::try_from(width).ok()?)?;
         (end <= script_span.end).then_some(Span { start, end })
     }
@@ -1187,6 +1188,7 @@ transform [{
         let source = r#"#[transform_anchor]
 fn target(x: i32) -> i32 { x }
 transform [{
+  // The escapes [{[{ and }]}] do not move the error.
   transform.not_a_real_op %target
   transform.yield
 }];"#;
