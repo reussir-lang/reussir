@@ -231,22 +231,24 @@ fn lex_block_comment(lex: &mut logos::Lexer<RawToken>) -> Result<(), LexErrorKin
 fn lex_foreign_block(lex: &mut logos::Lexer<RawToken>) -> Result<(), LexErrorKind> {
     let bytes = lex.remainder().as_bytes();
     let mut unescaped_start = None;
-    let mut i = 0;
-    while let Some(pair) = bytes.get(i..i + 2) {
-        match pair {
-            b"[{" | b"}]" if bytes[i + 2..].starts_with(pair) => i += 4,
-            b"[{" => {
-                unescaped_start.get_or_insert(lex.slice().len() + i);
-                i += 2;
-            }
-            b"}]" => {
-                lex.bump(i + 2);
-                return match unescaped_start {
-                    None => Ok(()),
-                    Some(at) => Err(LexErrorKind::UnescapedForeignBlockStart(at)),
-                };
-            }
-            _ => i += 1,
+    let mut escape_end = 0;
+    for i in memchr::memchr2_iter(b'[', b'}', bytes) {
+        let Some(pair @ (b"[{" | b"}]")) = bytes.get(i..i + 2) else {
+            continue;
+        };
+        if i < escape_end {
+            continue;
+        }
+        if bytes[i + 2..].starts_with(pair) {
+            escape_end = i + 4;
+        } else if pair == b"[{" {
+            unescaped_start.get_or_insert(lex.slice().len() + i);
+        } else {
+            lex.bump(i + 2);
+            return match unescaped_start {
+                None => Ok(()),
+                Some(at) => Err(LexErrorKind::UnescapedForeignBlockStart(at)),
+            };
         }
     }
     lex.bump(bytes.len());
