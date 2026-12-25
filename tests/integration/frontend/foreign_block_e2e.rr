@@ -1,0 +1,40 @@
+// UNSUPPORTED: darwin
+// A foreign block ends at the first `}]` that is not an escape. Braces in a
+// character, a string or a comment of the foreign language have no effect, and
+// `[{[{` and `}]}]` stand for `[{` and `}]`.
+
+// RUN: %rrc %s -o %t.o --relocation-mode pic
+// RUN: %cc %t.o %S/foreign_block_e2e.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.exe
+
+// The HIR text holds the decoded block.
+// RUN: %rrc %s --emit hir -o %t.hir
+// RUN: %FileCheck %s < %t.hir
+// CHECK: fn #{{.*}}last_x() -> i64
+// CHECK-SAME: Point { x: 2 }])
+// RUN: %rrc %t.hir -o %t.hir.o --relocation-mode pic
+// RUN: %cc %t.hir.o %S/foreign_block_e2e.c -o %t.hir.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.hir.exe
+
+// RUN: echo 'extern "rust" [{ const A: [P; 1] = [{ P }]; }]; fn f() {}' > %t.bad.rr
+// RUN: %not %rrc %t.bad.rr --emit hir -o - 2>&1 | %FileCheck %s --check-prefix=BAD
+// BAD: `[{` in a foreign block must be written as `[{[{`
+// BAD: bad.rr:1:36
+
+extern "rust" [{
+    struct Point { x: i64 }
+    fn last(points: &[Point]) -> i64 { points[points.len() - 1].x }
+}];
+
+#[ffi(import)]
+fn last_x() -> i64 [{ last(&[Point { x: 1 }, Point { x: 2 }]}]) }];
+
+#[ffi(import)]
+fn count_open() -> i64 [{
+    // An open brace: {
+    "{[{[{".chars().filter(|&c| c == '{').count() as i64
+}];
+
+pub fn main() -> i64 { last_x() * 10 + count_open() }
+
+extern "C" trampoline "reussir_main" = main;
