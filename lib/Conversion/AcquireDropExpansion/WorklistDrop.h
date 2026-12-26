@@ -19,18 +19,18 @@ mlir::LogicalResult prepareWorklistDropBridges(mlir::ModuleOp module,
                                                mlir::PatternRewriter &rewriter,
                                                DropGlueSymbols &symbols);
 void emitWorklistDrop(mlir::Value ref, mlir::Location loc,
-                      mlir::PatternRewriter &rewriter, DropGlueSymbols *symbols,
+                      mlir::PatternRewriter &rewriter, DropGlueSymbols &symbols,
                       bool run = false);
 void emitWorklistRelease(mlir::Value rc, mlir::Location loc,
                          mlir::PatternRewriter &rewriter,
-                         DropGlueSymbols *symbols, bool run = false,
+                         DropGlueSymbols &symbols, bool run = false,
                          bool tailRecursiveDrops = true);
 void emitWorklistArrayDrop(mlir::Value ref, mlir::Location loc,
                            mlir::PatternRewriter &rewriter,
-                           DropGlueSymbols *symbols,
+                           DropGlueSymbols &symbols,
                            bool tailRecursiveDrops = true);
 void emitWorklistDecrement(mlir::Value rc, mlir::Location loc,
                            mlir::PatternRewriter &rewriter,
-                           DropGlueSymbols *symbols, bool run = false,
+                           DropGlueSymbols &symbols, bool run = false,
                            bool tailRecursiveDrops = true);
 } // namespace reussir

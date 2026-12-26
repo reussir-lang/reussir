@@ -98,10 +98,7 @@ private:
     function->setAttr("llvm.linkage",
                       rewriter.getAttr<mlir::LLVM::LinkageAttr>(
                           mlir::LLVM::linkage::Linkage::Internal));
-    if (tables)
-      tables->getSymbolTable(module).insert(function);
-    else
-      mlir::SymbolTable(module).insert(function);
+    symbols.tables.getSymbolTable(module).insert(function);
     inheritSanitizerPassthrough(module, function);
     it->second = function;
     rewriter.setInsertionPointToStart(function.addEntryBlock());
@@ -224,7 +221,7 @@ private:
           ReussirRefLoadOp::create(rewriter, op.getLoc(), rcType, op.getRef());
       if (emitTailDropRelease(loaded, op.getLoc(),
                               op->getParentOfType<mlir::ModuleOp>(), rewriter,
-                              tables)) {
+                              &symbols.tables)) {
         rewriter.eraseOp(op);
         return mlir::success();
       }
@@ -376,7 +373,7 @@ private:
       if (outlineRecord && tailRecursiveDrops &&
           emitTailDropRelease(nonNullBlock->getArgument(0), op.getLoc(),
                               op->getParentOfType<mlir::ModuleOp>(), rewriter,
-                              tables)) {
+                              &symbols.tables)) {
         ReussirScfYieldOp::create(rewriter, op.getLoc(), nullptr);
         rewriter.eraseOp(op);
         return mlir::success();
@@ -411,8 +408,7 @@ private:
 
   bool outlineRecord;
   bool tailRecursiveDrops;
-  DropGlueSymbols *symbols;
-  mlir::SymbolTableCollection *tables;
+  DropGlueSymbols &symbols;
 
   bool shouldOutline(ReussirRefDropOp op, RecordType type) const {
     if (!outlineRecord || isInsideWorklistGlue(op))
@@ -446,10 +442,10 @@ private:
 
 public:
   DropExpansionPattern(mlir::MLIRContext *context, bool outlineRecord,
-                       DropGlueSymbols *symbols, bool tailRecursiveDrops)
+                       DropGlueSymbols &symbols, bool tailRecursiveDrops)
       : mlir::OpRewritePattern<ReussirRefDropOp>(context),
         outlineRecord(outlineRecord), tailRecursiveDrops(tailRecursiveDrops),
-        symbols(symbols), tables(symbols ? &symbols->tables : nullptr) {}
+        symbols(symbols) {}
 
   mlir::LogicalResult
   matchAndRewrite(ReussirRefDropOp op,
@@ -497,7 +493,7 @@ public:
             mlir::ModuleOp moduleOp = op->getParentOfType<mlir::ModuleOp>();
             mlir::func::FuncOp dtor =
                 createDtorIfNotExists(moduleOp, recordType, rewriter,
-                                      refType.getAtomicKind(), tables);
+                                      refType.getAtomicKind(), &symbols.tables);
             mlir::func::CallOp::create(rewriter, op.getLoc(), dtor,
                                        op.getRef());
             rewriter.eraseOp(op);
@@ -522,11 +518,11 @@ public:
 };
 
 class WorklistDecrementPattern : public mlir::OpRewritePattern<ReussirRcDecOp> {
-  DropGlueSymbols *symbols;
+  DropGlueSymbols &symbols;
   bool tailRecursiveDrops;
 
 public:
-  WorklistDecrementPattern(mlir::MLIRContext *context, DropGlueSymbols *symbols,
+  WorklistDecrementPattern(mlir::MLIRContext *context, DropGlueSymbols &symbols,
                            bool tailRecursiveDrops)
       : mlir::OpRewritePattern<ReussirRcDecOp>(context, 2), symbols(symbols),
         tailRecursiveDrops(tailRecursiveDrops) {}
@@ -772,7 +768,7 @@ static void outlineUnreusedDecrements(mlir::func::FuncOp func,
     while (!release.empty())
       release.back().erase();
     rewriter.setInsertionPointToEnd(&release);
-    emitWorklistRelease(rc, outlined.getLoc(), rewriter, &symbols, run,
+    emitWorklistRelease(rc, outlined.getLoc(), rewriter, symbols, run,
                         tailRecursiveDrops);
     mlir::scf::YieldOp::create(rewriter, outlined.getLoc());
 
@@ -822,8 +818,8 @@ struct AcquireDropExpansionPass
       for (auto func : module.getOps<mlir::func::FuncOp>())
         outlineUnreusedDecrements(func, symbols, tailRecursiveDrops);
     mlir::RewritePatternSet patterns(&getContext());
-    populateAcquireDropExpansionConversionPatterns(
-        patterns, outlineRecord, &symbols, tailRecursiveDrops);
+    populateAcquireDropExpansionConversionPatterns(patterns, outlineRecord,
+                                                   symbols, tailRecursiveDrops);
     if (expandDecrement)
       populateRcDecrementExpansionConversionPatterns(patterns);
     if (failed(
@@ -844,14 +840,14 @@ struct AcquireDropExpansionPass
 
 void populateAcquireDropExpansionConversionPatterns(
     mlir::RewritePatternSet &patterns, bool outlineRecord,
-    DropGlueSymbols *symbols, bool tailRecursiveDrops) {
+    DropGlueSymbols &symbols, bool tailRecursiveDrops) {
   patterns.add<DropExpansionPattern>(patterns.getContext(), outlineRecord,
                                      symbols, tailRecursiveDrops);
   if (outlineRecord)
     patterns.add<WorklistDecrementPattern>(patterns.getContext(), symbols,
                                            tailRecursiveDrops);
   patterns.add<AcquireExpansionPattern>(patterns.getContext(), outlineRecord,
-                                        symbols ? &symbols->tables : nullptr);
+                                        &symbols.tables);
 }
 
 } // namespace reussir
