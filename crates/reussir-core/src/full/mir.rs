@@ -152,14 +152,13 @@ pub struct Function<'tcx> {
     /// (*agentic-note*: design-rri-inline-functions).
     pub inline: Option<InlineMode>,
     pub visibility: Visibility,
-    /// The symbol must stay externally linkable even when private: the
-    /// function is reachable from a generic body another compilation may
-    /// instantiate (see [`super::mono::mono_exports`]), so a foreign
-    /// object's instance can call it across the link. In-memory only —
-    /// computed by one traversal of the HIR bodies (elaborated or loaded
-    /// from a textual dump), never serialized; a program re-entered from
-    /// textual MIR has no generic bodies left to witness reachability and
-    /// defaults to `false`.
+    /// The function is private, but another package can use its symbol (see
+    /// [`super::mono::mono_exports`]): it refers to a ground function across
+    /// the link, or defines its own copy of a generic instance or an
+    /// `#[inline]` function. In-memory only — computed by one traversal of
+    /// the HIR bodies (elaborated or loaded from a textual dump), never
+    /// serialized; a program re-entered from textual MIR has no generic
+    /// bodies left to witness reachability and defaults to `false`.
     pub mono_exported: bool,
     pub is_regional: bool,
     pub is_kernel: bool,

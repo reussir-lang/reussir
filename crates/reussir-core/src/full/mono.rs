@@ -216,36 +216,39 @@ pub struct Instance<'tcx> {
     pub atomic: bool,
 }
 
-/// The private ground functions whose symbols must stay externally linkable:
-/// everything reachable from a generic body that a *foreign* compilation may
-/// instantiate.
+/// The private functions that another package can use. The other private
+/// functions are local to this package, and their linkage can be `internal`.
 ///
-/// A `pub` generic's body is compiled wherever it is instantiated — under a
-/// package HIR index, in another package's objects entirely. Any ground call
-/// inside such a body then resolves at link time against *this* package's
-/// artifacts, so an `internal` callee would leave the foreign instance with an
-/// unresolvable symbol. The set is seeded with every `pub` generic body and
-/// closed transitively through the (private) generics those bodies call —
-/// their bodies travel and instantiate the same way. Ground `pub` functions
-/// are not seeds: their code is compiled here and only their (already
-/// external) symbol crosses the boundary.
+/// A `pub` generic's body is compiled wherever it is instantiated, and so is
+/// each generic or `#[inline]` function that it calls: another package can
+/// define the same symbol, and the linker keeps one definition. A ground
+/// function that such a body calls is compiled here only, and the foreign
+/// instance refers to its symbol. The bodies of `pub` ground functions do not
+/// leave this package, so their callees are not in the set.
+///
+/// The set includes the imported private functions that have a body, because
+/// their package and its other consumers can define them too.
 pub fn mono_exports(input: &MonoInput<'_, '_>) -> FxHashSet<DefId> {
-    // Derived from the interface export closure — the prototypes it ships are
-    // exactly the ground functions foreign instantiations can reach, and the
-    // private ones among them are the symbols that must not go `internal`.
-    // One traversal, so the linkage promise and the `.rri` contents cannot
-    // drift.
+    use crate::surface::Visibility::Private;
+
+    // Derived from the interface export closure, which selects what the
+    // `.rri` has. One traversal, so the linkage promise and the `.rri`
+    // contents cannot drift.
     let by_def: FxHashMap<DefId, &Function<'_>> =
         input.elaborated.iter().map(|f| (f.def, f)).collect();
-    super::interface::export_closure(input)
+    let closure = super::interface::export_closure(input);
+    let exported = closure
         .protos
         .into_iter()
-        .filter(|def| {
-            by_def
-                .get(def)
-                .is_some_and(|f| f.visibility == crate::surface::Visibility::Private)
-        })
-        .collect()
+        .chain(closure.bodies)
+        .filter(|def| by_def.get(def).is_some_and(|f| f.visibility == Private));
+    let imported = input
+        .externs
+        .functions
+        .iter()
+        .filter(|f| f.visibility == Private && super::interface::ships_body(f))
+        .map(|f| f.def);
+    exported.chain(imported).collect()
 }
 
 /// Visit every expression node under `expr` — through closure bodies, match
@@ -4358,10 +4361,10 @@ mod tests {
         );
     }
 
-    /// The mono-export set: private ground functions reachable from `pub`
-    /// generic bodies — transitively through private generics — and nothing
-    /// else. `pub` ground bodies do not seed (their code never leaves this
-    /// package), and unreachable privates stay unexported.
+    /// The mono-export set: private functions reachable from `pub` generic
+    /// bodies — transitively through private generics — and nothing else.
+    /// `pub` ground bodies do not seed (their code never leaves this package),
+    /// and unreachable privates stay unexported.
     #[test]
     fn mono_exports_reach_through_generic_bodies() {
         let source = "
@@ -4369,8 +4372,9 @@ mod tests {
             fn mid<T : Num>(x: T) -> i64 { deep(2) }
             fn from_ground(x: i64) -> i64 { x + 3 }
             fn unreachable_helper(x: i64) -> i64 { x + 4 }
+            fn local<T : Num>(x: T) -> T { x }
             pub fn api<T : Num>(x: T) -> i64 { mid(x) }
-            pub fn ground(x: i64) -> i64 { from_ground(x) }
+            pub fn ground(x: i64) -> i64 { from_ground(local(x)) + api(x) }
         ";
         with_tcx(|tcx| {
             let interner = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
@@ -4385,16 +4389,17 @@ mod tests {
             );
             let (full, reports) = monomorphize(&elab.mono_input());
             assert!(reports.is_empty(), "mono reports: {reports:#?}");
-            let exported: Vec<&str> = full
+            let mut exported: Vec<&str> = full
                 .functions
                 .iter()
                 .filter(|f| f.mono_exported)
                 .map(|f| full.symbol(f.symbol))
                 .collect();
-            // `deep` crosses the boundary: `api<T>` → `mid<T>` → `deep`.
-            // `from_ground` does not (`pub` ground bodies stay home), and the
-            // unreachable helper stays plain private.
-            assert_eq!(exported, ["_RC4deep"], "{:?}", symbols(&full));
+            exported.sort_unstable();
+            // `mid` and `deep` cross the boundary: `api<T>` → `mid<T>` →
+            // `deep`. `from_ground` and `local<T>` do not (`pub` ground bodies
+            // stay home), and the unreachable helper stays plain private.
+            assert_eq!(exported, ["_RC4deep", "_RIC3midxE"], "{:?}", symbols(&full));
         });
     }
 
@@ -5775,13 +5780,15 @@ mod tests {
     }
 
     /// Imported items never join the consumer's export surface: the closure
-    /// seeds from the consumer's own items only, and no dep-derived MIR
-    /// function is `mono_exported`.
+    /// seeds from the consumer's own items only. An imported private function
+    /// with a body is `mono_exported`, because its package can define the same
+    /// symbol; a declaration and a `pub` function are not.
     #[test]
     fn imported_functions_never_seed_exports() {
         mono_with_dep(
             "fn helper(x: i64) -> i64 { x }\n\
-             pub fn api<T : Num>(x: T) -> T { helper(0); x }",
+             fn inner<T : Num>(x: T) -> T { x }\n\
+             pub fn api<T : Num>(x: T) -> T { helper(0); inner(x) }",
             "fn local_helper(x: i64) -> i64 { x }\n\
              pub fn wrap<T : Num>(x: T) -> T { local_helper(0); dep::api(x) }",
             |text| text,
@@ -5796,12 +5803,9 @@ mod tests {
                     );
                 }
                 for f in &full.functions {
-                    if full.symbol(f.symbol).contains("dep") {
-                        assert!(
-                            !f.mono_exported,
-                            "{} must not be mono-exported",
-                            full.symbol(f.symbol)
-                        );
+                    let symbol = full.symbol(f.symbol);
+                    if symbol.contains("dep") {
+                        assert_eq!(f.mono_exported, symbol.contains("inner"), "{symbol}");
                     }
                 }
                 // The consumer's own reachable private ground still exports.

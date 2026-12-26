@@ -375,6 +375,12 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 }
     }
 
+    /// Whether no other object can define `func` or refer to it. All its calls
+    /// are then in this module, so a pass can change the body for them.
+    fn is_local(&self, func: &mir::Function<'tcx>) -> bool {
+        func.visibility == Visibility::Private && !func.mono_exported && !self.unit.is_split()
+    }
+
     /// Record that the module refers to the function `symbol`.
     pub(super) fn use_function(&self, symbol: mir::Symbol) {
         if let Some(func) = self.functions.get(&symbol)
@@ -550,14 +556,14 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         }
 
         // A `private` function carries an explicit `sym_visibility` attribute;
-        // the printer renders it as the `private` keyword. A partitioned build
-        // promotes every *defined* function to external visibility — a private
-        // symbol could not be called from another unit — while a body-less
+        // the printer renders it as the `private` keyword. Only a local
+        // function has it: `sccp` changes the body of a private function for
+        // the arguments of the calls in this module, but the linker can keep a
+        // mergeable definition for the calls of other objects
+        // (*agentic-note*: design-rri-inline-functions). A body-less
         // declaration must be `private` (an MLIR `func.func` rule; its LLVM
         // linkage is external either way, which is what cross-unit resolution
-        // needs). An `#[inline]` function is not `private`: `sccp` changes the
-        // body of a private function for the arguments of the calls in this
-        // module, but the linker can keep this copy for other modules.
+        // needs).
         let mut attributes = vec![(
             Identifier::new(self.context, "reussir.coverage_origin"),
             StringAttribute::new(self.context, symbol).into(),
@@ -572,13 +578,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 Attribute::unit(self.context),
             ));
         }
-        if !emit_body
-            || func.body.is_none()
-            || (func.visibility == Visibility::Private
-                && !func.mono_exported
-                && !self.unit.is_split()
-                && !self.defined_by_use(func))
-        {
+        if !emit_body || func.body.is_none() || self.is_local(func) {
             attributes.push((
                 Identifier::new(self.context, "sym_visibility"),
                 StringAttribute::new(self.context, "private").into(),
@@ -802,52 +802,42 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     /// widening the MIR itself.
     fn llvm_linkage(&self, func: &mir::Function<'tcx>) -> Option<&'static str> {
         let symbol = self.program.symbol(func.symbol);
-        if self.defined_by_use(func) {
-            return Some("linkonce_odr");
-        }
+        let defined_by_use = self.defined_by_use(func);
         // Declarations — body-less functions, and every function outside its
         // home codegen unit — stay plain external for cross-object resolution.
-        if func.body.is_none() || !self.unit.is_home(symbol) {
+        if func.body.is_none() || !(defined_by_use || self.unit.is_home(symbol)) {
             return None;
         }
-        match self.linkage {
-            LinkagePolicy::Jit => None,
-            LinkagePolicy::Aot { dedup_instances } => {
-                if self
-                    .program
-                    .ffi_trait_glue
-                    .iter()
-                    .any(|glue| glue.target == func.symbol)
-                {
-                    dedup_instances.then_some("weak_odr")
-                } else if symbol.starts_with("_RI") {
-                    // Another compilation unit may instantiate the same
-                    // generic — emit the definition as mergeable. This holds
-                    // for private generics too: a pub generic caller can force
-                    // their instantiation from downstream units. `weak_odr`
-                    // rather than `linkonce_odr`: the home unit of a
-                    // partitioned build may hold no reference of its own to
-                    // the instance (only sibling units do), and a
-                    // `linkonce_odr` definition with no local use is fair
-                    // game for GlobalDCE — the definition must survive to
-                    // satisfy the other units' external declarations.
-                    dedup_instances.then_some("weak_odr")
-                } else if func.visibility == Visibility::Private
-                    && !func.mono_exported
-                    && !self.unit.is_split()
-                {
-                    // Mirrors the `sym_visibility` promotion above: in a
-                    // partitioned build any other unit may call this symbol,
-                    // so the definition must stay externally linkable. A
-                    // `mono_export` function keeps its external symbol even
-                    // in a single unit: a foreign package instantiating a
-                    // generic body of this package calls it across the link
-                    // (see `mir::Function::mono_exported`).
-                    Some("internal")
-                } else {
-                    None
-                }
-            }
+        let LinkagePolicy::Aot { dedup_instances } = self.linkage else {
+            return None;
+        };
+        if self.is_local(func) {
+            return Some("internal");
+        }
+        if defined_by_use {
+            return Some("linkonce_odr");
+        }
+        // Another compilation unit may instantiate the same generic, or emit
+        // the same trait glue — emit the definition as mergeable. This holds
+        // for a private generic too: a pub generic caller can force its
+        // instantiation from downstream packages.
+        let is_instance = symbol.starts_with("_RI")
+            || self
+                .program
+                .ffi_trait_glue
+                .iter()
+                .any(|glue| glue.target == func.symbol);
+        if !is_instance || !dedup_instances {
+            return None;
+        }
+        // The home unit of a partitioned build may hold no reference of its
+        // own to the instance (only sibling units do), and a `linkonce_odr`
+        // definition with no local use is fair game for GlobalDCE. With one
+        // unit, each object that calls a private instance defines it.
+        if func.visibility == Visibility::Private && !self.unit.is_split() {
+            Some("linkonce_odr")
+        } else {
+            Some("weak_odr")
         }
     }
 

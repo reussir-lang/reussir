@@ -1,0 +1,20 @@
+// The dependency behind extern_private_generic.rr.
+
+fn shared<T>(n: u64, by: u64, tag: T) -> u64 {
+    if n < 2 { by } else {
+        shared<T>(n / 2, by, tag) + (n % by) * 3 + shared<T>(n - 2, by, tag) % 11
+    }
+}
+
+fn kept<T>(n: u64, by: u64, tag: T) -> u64 {
+    if n < 2 { by } else { kept<T>(n - 1, by, tag) + n % by }
+}
+
+pub fn via<T>(n: u64, by: u64, tag: T) -> u64 { shared<T>(n, by, tag) }
+
+pub fn ten() -> u64 { shared<u64>(9, 10, 0) }
+
+pub fn six() -> u64 { kept<u64>(9, 6, 0) }
+
+extern "C" trampoline "extern_private_generic_ten" = ten;
+extern "C" trampoline "extern_private_generic_six" = six;
