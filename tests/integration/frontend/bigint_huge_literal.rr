@@ -1,0 +1,11 @@
+// REQUIRES: rcgmp, linux
+// Constants and match keys of 50000 decimal digits compile in less than the
+// time limit. MLIR parses decimal digits in cubic time, so codegen writes them
+// in hexadecimal. The program compares each literal with the same power, which
+// it calculates at run time.
+
+// RUN: %python %S/Inputs/bigint_huge_literal.py %t.rr
+// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri -o %t.core.rri
+// RUN: timeout 120 %rrc %t.rr --package-name bigint --extern core=%t.core.rri -o %t.o --relocation-mode pic
+// RUN: %cc %t.o %S/bigint_huge_literal.c -o %t.exe -L%library_path -lreussir_rt %rcgmp_runtime %rpath_flag %extra_sys_libs
+// RUN: %t.exe
