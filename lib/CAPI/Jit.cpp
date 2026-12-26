@@ -17,10 +17,12 @@
 
 #include <llvm-c/Core.h>
 
+#include <llvm/Analysis/TargetTransformInfo.h>
 #include <llvm/CodeGen/Passes.h>
 #include <llvm/CodeGen/TargetPassConfig.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IR/ModuleSummaryIndex.h>
 #include <llvm/IR/PassManager.h>
 #include <llvm/MC/MCSubtargetInfo.h>
 #include <llvm/MC/TargetRegistry.h>
@@ -81,6 +83,20 @@ bool reussirTargetMachineHasFeature(LLVMTargetMachineRef machine,
   const llvm::MCSubtargetInfo &subtarget =
       reinterpret_cast<llvm::TargetMachine *>(machine)->getMCSubtargetInfo();
   return subtarget.checkFeatures("+" + std::string(feature));
+}
+
+unsigned reussirTargetMachineVectorRegisterBits(LLVMTargetMachineRef machine) {
+  auto *target = reinterpret_cast<llvm::TargetMachine *>(machine);
+  // TargetTransformInfo is given for a function. A function without target
+  // attributes takes the CPU and the features of the machine.
+  llvm::LLVMContext context;
+  llvm::Module module("", context);
+  llvm::Function *function = llvm::Function::Create(
+      llvm::FunctionType::get(llvm::Type::getVoidTy(context), false),
+      llvm::Function::ExternalLinkage, "", module);
+  return target->getTargetTransformInfo(*function)
+      .getRegisterBitWidth(llvm::TargetTransformInfo::RGK_FixedWidthVector)
+      .getFixedValue();
 }
 
 void reussirRunBackendLLVMPipeline(LLVMModuleRef module, ReussirJitOptLevel opt,
@@ -167,6 +183,7 @@ void reussirRunBackendLLVMPipeline(LLVMModuleRef module, ReussirJitOptLevel opt,
   pb.registerLoopAnalyses(lam);
   pb.crossRegisterProxies(lam, fam, cgam, mam);
 
+  llvm::ModuleSummaryIndex noExports(/*HaveGVs=*/false);
   llvm::ModulePassManager mpm;
   mpm.addPass(reussir::llvmpass::RuntimeFunctionAttributorPass());
   // Whole-program devirtualization of closures, ahead of the module pipeline
@@ -198,8 +215,12 @@ void reussirRunBackendLLVMPipeline(LLVMModuleRef module, ReussirJitOptLevel opt,
     // so the GUIDs derive from their final names.
     mpm.addPass(llvm::NameAnonGlobalPass());
     mpm.addPass(llvm::AssignGUIDPass());
+    // Without a summary, LLVM 23 builds one from the module and handles it as a
+    // ThinLTO export: each local target becomes an external
+    // `<name>.llvm.merged`, and two objects with the same closure do not link.
+    // An empty summary exports nothing.
     mpm.addPass(llvm::WholeProgramDevirtPass(
-        /*ExportSummary=*/nullptr, /*ImportSummary=*/nullptr,
+        /*ExportSummary=*/&noExports, /*ImportSummary=*/nullptr,
         /*DevirtSpeculatively=*/true));
   }
   // Then consume the artifacts (`llvm.type.test` + `assume`): drop the

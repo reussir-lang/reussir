@@ -5,9 +5,7 @@
 
 use std::path::Path;
 
-use reussir_codegen::lower::{
-    CodegenUnit, LinkagePolicy, LoweringError, Sanitizer, lower_program, lower_unit,
-};
+use reussir_codegen::lower::{CodegenUnit, LinkagePolicy, LoweringError, Sanitizer, lower_unit};
 use reussir_codegen::source::{FileId, SourceCache};
 use reussir_core::feature::FeatureSet;
 use reussir_core::full::interface;
@@ -544,39 +542,31 @@ pub(crate) fn finish_mir<'c, 'tcx>(
     // trampolines and pub functions stay the object's external ABI surface.
     let linkage = LinkagePolicy::aot_for_triple(cli.target_triple.as_deref());
     let sanitizers: Vec<Sanitizer> = cli.sanitizer.iter().map(|&s| s.into()).collect();
-    if cli.codegen_units > 1 {
-        let mut units = Vec::with_capacity(cli.codegen_units as usize);
-        for index in 0..cli.codegen_units {
-            let unit = CodegenUnit {
-                index,
-                count: cli.codegen_units,
-            };
-            let module = lower_or_render(
-                lower_unit(
-                    context,
-                    tcx,
-                    program,
-                    sources,
-                    names,
-                    unit,
-                    linkage,
-                    &sanitizers,
-                ),
+    let lower = |index, count| {
+        lower_or_render(
+            lower_unit(
+                context,
+                tcx,
+                program,
                 sources,
-                name,
-                cli.use_color(),
-            )?;
-            units.push(module);
-        }
+                names,
+                CodegenUnit { index, count },
+                linkage,
+                &sanitizers,
+                cli.instrument_coverage,
+            ),
+            sources,
+            name,
+            cli.use_color(),
+        )
+    };
+    if cli.codegen_units > 1 {
+        let units = (0..cli.codegen_units)
+            .map(|index| lower(index, cli.codegen_units))
+            .collect::<Result<_, _>>()?;
         return Ok(Produced::Units(units, Some(exports)));
     }
-    let module = lower_or_render(
-        lower_program(context, tcx, program, sources, names, linkage, &sanitizers),
-        sources,
-        name,
-        cli.use_color(),
-    )?;
-    Ok(Produced::Module(module, Some(exports)))
+    Ok(Produced::Module(lower(0, 1)?, Some(exports)))
 }
 
 #[cfg(test)]

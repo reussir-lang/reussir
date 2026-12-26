@@ -10,6 +10,9 @@
 // capture gains a per-iteration inc at the splice point and a dec where the
 // box's dec stood.
 
+!box = !reussir.record<compound "Box" {i64}>
+!pair = !reussir.record<compound "Pair" [value] {!box, i64}>
+
 module @test attributes { dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i64, dense<64> : vector<2xi64>>>} {
   // A fold-shaped loop: the closure body lands inside the loop, every
   // closure op and the token vanish.
@@ -226,6 +229,34 @@ module @test attributes { dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i64, dense
     func.call @sink(%c) : (!reussir.rc<!reussir.closure<(i64) -> i64>>) -> ()
     return
   }
+
+  // NEGATIVE: the capture is a `[value]` record with a shared member. It is
+  // not rc-typed, so an `rc.inc` cannot retain it for each iteration;
+  // everything stays.
+  func.func @value_capture(%pair: !pair, %n: index) -> i64 {
+    %c = reussir.closure.create -> !reussir.rc<!reussir.closure<(!pair, i64) -> i64>> {
+      body {
+        ^bb0(%p : !pair, %a : i64):
+          %b = reussir.record.extract(%p : !pair) [1] : i64
+          %spilled = reussir.ref.spilled(%p : !pair) : !reussir.ref<!pair>
+          reussir.ref.drop(%spilled : !reussir.ref<!pair>)
+          %s = arith.addi %a, %b : i64
+          reussir.closure.yield %s : i64
+      }
+    }
+    %c1 = reussir.closure.apply (%pair : !pair) to (%c : !reussir.rc<!reussir.closure<(!pair, i64) -> i64>>) : !reussir.rc<!reussir.closure<(i64) -> i64>>
+    %lb = arith.constant 0 : index
+    %step = arith.constant 1 : index
+    %zero = arith.constant 0 : i64
+    %r = scf.for %i = %lb to %n step %step iter_args(%acc = %zero) -> (i64) {
+      reussir.rc.inc (%c1 : !reussir.rc<!reussir.closure<(i64) -> i64>>)
+      %u = reussir.closure.uniqify (%c1 : !reussir.rc<!reussir.closure<(i64) -> i64>>) : !reussir.rc<!reussir.closure<(i64) -> i64>>
+      %y = reussir.closure.eval (%u : !reussir.rc<!reussir.closure<(i64) -> i64>>) with (%acc : i64) : i64
+      scf.yield %y : i64
+    }
+    reussir.rc.dec (%c1 : !reussir.rc<!reussir.closure<(i64) -> i64>>)
+    return %r : i64
+  }
 }
 
 // CHECK-LABEL: func.func @fold
@@ -289,3 +320,13 @@ module @test attributes { dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<i64, dense
 // CHECK: reussir.closure.create
 // CHECK: reussir.closure.eval
 // CHECK: call @sink
+
+// CHECK-LABEL: func.func @value_capture
+// CHECK: reussir.closure.create
+// CHECK: reussir.closure.apply
+// CHECK: scf.for
+// CHECK: reussir.rc.inc
+// CHECK: reussir.closure.uniqify
+// CHECK: reussir.closure.eval
+// CHECK: }
+// CHECK: reussir.rc.dec

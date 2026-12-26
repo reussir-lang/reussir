@@ -1,0 +1,7 @@
+// RUN: %not %rrc %s --emit mir -o - 2>&1 | %FileCheck %s
+// Each `Deep` member needs one more instance of `Dbl`.
+pub struct Pair<T> { a: T, b: T }
+pub enum Dbl<T> { Flat(T), Deep(Dbl<Pair<T>>) }
+pub fn hold(d: Dbl<i64>) -> i64 { 0 }
+// CHECK: type-argument nesting depth 129 exceeds the recursion limit (128) while instantiating `Dbl`
+// CHECK-NOT: panicked

@@ -16,6 +16,7 @@ pub mod externs;
 pub mod package;
 
 use std::ffi::{CString, c_char};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use llvm_sys::core::{
@@ -198,7 +199,6 @@ fn implied_target_features(triple: &str) -> &'static str {
 pub struct TargetMachine {
     machine: LLVMTargetMachineRef,
     triple: CString,
-    features: CString,
     data_layout: CString,
 }
 
@@ -275,30 +275,14 @@ impl TargetMachine {
             Ok(TargetMachine {
                 machine,
                 triple,
-                features,
                 data_layout,
             })
         }
     }
 
-    /// Whether the target feature `name` is enabled, as the last mention of
-    /// `+name` or `-name` in the feature string decides.
-    pub fn has_feature(&self, name: &str) -> bool {
-        let features = self.features.to_str().unwrap_or_default();
-        features
-            .split(',')
-            .rev()
-            .find_map(|f| match f.split_at_checked(1) {
-                Some(("+", n)) if n == name => Some(true),
-                Some(("-", n)) if n == name => Some(false),
-                _ => None,
-            })
-            .unwrap_or(false)
-    }
-
     /// Whether the subtarget has the feature `name`: by the feature string
-    /// or by what the CPU implies, which `has_feature` does not see.
-    fn subtarget_has(&self, name: &str) -> bool {
+    /// or by what the CPU implies.
+    fn has_feature(&self, name: &str) -> bool {
         let Ok(name) = CString::new(name) else {
             return false;
         };
@@ -314,18 +298,25 @@ impl TargetMachine {
     pub fn swizzle_lanes(&self) -> u32 {
         let triple = self.triple();
         if triple.starts_with("x86_64") || triple.starts_with("i686") {
-            return match (
-                self.subtarget_has("avx512vbmi"),
-                self.subtarget_has("ssse3"),
-            ) {
+            return match (self.has_feature("avx512vbmi"), self.has_feature("ssse3")) {
                 (true, _) => 64,
                 (false, true) => 16,
                 (false, false) => 0,
             };
         }
-        let neon = triple.starts_with("aarch64") && self.subtarget_has("neon");
-        let wasm = triple.starts_with("wasm") && self.subtarget_has("simd128");
+        let neon = triple.starts_with("aarch64") && self.has_feature("neon");
+        let wasm = triple.starts_with("wasm") && self.has_feature("simd128");
         if neon || wasm { 16 } else { 0 }
+    }
+
+    /// The scale at which `Simd<[u8; [16]]>` is one vector register of the
+    /// target: the width that LLVM prefers for a fixed vector there, in units
+    /// of 128 bits, and one where the target has no register that wide.
+    pub fn vector_register_scale(&self) -> NonZeroU32 {
+        let bits = unsafe {
+            reussir_backend_sys::reussirTargetMachineVectorRegisterBits(self.machine.cast())
+        };
+        NonZeroU32::new(bits / 128).unwrap_or(NonZeroU32::MIN)
     }
 
     /// Whether the target has scalable vectors: AArch64 with SVE, or RISC-V

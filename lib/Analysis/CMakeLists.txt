@@ -4,6 +4,7 @@ add_mlir_library(MLIRReussirAnalysis
   BorrowAnalysis.cpp
   EquivalenceAnalysis.cpp
   PjrtDonationAnalysis.cpp
+  RcLowerBoundAnalysis.cpp
   TokenCompatibility.cpp
   LINK_LIBS PUBLIC
     immer
@@ -14,3 +15,7 @@ add_mlir_library(MLIRReussirAnalysis
     ${dialect_libs}
 )
 
+
+if(REUSSIR_USE_SNMALLOC)
+  target_compile_definitions(obj.MLIRReussirAnalysis PRIVATE REUSSIR_USE_SNMALLOC)
+endif()

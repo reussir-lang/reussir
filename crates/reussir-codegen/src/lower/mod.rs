@@ -74,46 +74,92 @@ use reussir_backend::pipeline::{INLINE_TRANSFORM_ATTR, INLINE_TRANSFORM_ENTRY_PO
 
 use reussir_core::full::mir;
 use reussir_core::semi::TransformScript;
+use reussir_core::semi::hir::InlineMode;
 use reussir_core::semi::ty::TyCtxt;
 use reussir_core::surface::Span;
 use reussir_syntax::kind::{Resolver, TokenKey};
+use reussir_syntax::literal::foreign_raw_offset;
+use rustc_hash::FxHashMap;
 
 use crate::source::{FileId, SourceCache};
 use expr::Lowerer;
 
-/// A straight-line wrapper around one intrinsic has no useful call boundary.
-/// Recognize its body structurally so ordinary member functions and imported
-/// generic instances work identically, including when re-entering textual MIR.
-/// Calls, control flow and closures are excluded: this is not a recursive or
-/// heuristic whole-program inliner. Explicit transform anchors retain their
-/// function boundary.
-fn intrinsic_wrapper_body<'tcx>(function: &mir::Function<'tcx>) -> Option<&'tcx mir::Expr<'tcx>> {
-    use mir::ExprKind::*;
-    fn simple(expr: &mir::Expr<'_>, intrinsics: &mut usize) -> bool {
-        match expr.kind {
-            Intrinsic { args, .. } | ArrayOp { args, .. } | TensorOp { args, .. } => {
-                *intrinsics += 1;
-                *intrinsics == 1 && args.iter().all(|arg| simple(arg, intrinsics))
-            }
-            Var(_) | GlobalStr(_) | ConstChar(_) | ConstInt(_) | ConstFloat(_) | ConstBool(_)
-            | ConstSeq(_) | TypeOffset(_) => true,
-            Tuple(fields) | Seq(fields) => fields.iter().all(|field| simple(field, intrinsics)),
-            Proj(value, _) | Cast(value, _) | Negate(value) | Not(value) => {
-                simple(value, intrinsics)
-            }
-            Let { value, .. } => simple(value, intrinsics),
-            Arith(left, _, right) | Cmp(left, _, right) => {
-                simple(left, intrinsics) && simple(right, intrinsics)
-            }
-            _ => false,
+/// The functions of a program by symbol.
+type FunctionTable<'p, 'tcx> = FxHashMap<mir::Symbol, &'p mir::Function<'tcx>>;
+
+fn function_table<'p, 'tcx>(program: &'p mir::Program<'tcx>) -> FunctionTable<'p, 'tcx> {
+    program.functions.iter().map(|f| (f.symbol, f)).collect()
+}
+
+/// What a body needs from the place where it replaces a call.
+#[derive(Clone, Copy, Default)]
+struct BodyShape {
+    exprs: usize,
+    has_launch: bool,
+    has_region_run: bool,
+}
+
+impl BodyShape {
+    fn of(body: &mir::Expr<'_>) -> Self {
+        let mut shape = Self::default();
+        mir::for_each_expr(body, &mut |e| {
+            shape.exprs += 1;
+            shape.has_launch |= matches!(e.kind, mir::ExprKind::Launch { .. });
+            shape.has_region_run |= matches!(e.kind, mir::ExprKind::RegionRun(_));
+        });
+        shape
+    }
+}
+
+/// The calls that `#[inline(substitution)]` bodies replace in one function.
+#[derive(Default)]
+struct Substitutions {
+    /// The functions whose bodies are being lowered: the current definition,
+    /// then each function that replaces a call in it.
+    active: Vec<mir::Symbol>,
+    /// The number of expressions that replaced calls in the definition.
+    exprs: usize,
+    shapes: FxHashMap<mir::Symbol, BodyShape>,
+}
+
+impl Substitutions {
+    /// The most expressions that can replace calls in one definition. If each
+    /// function of a chain calls the next one two times, the size doubles with
+    /// each function.
+    const MAX_EXPRS: usize = 1 << 16;
+
+    /// Start the definition of the function `symbol`.
+    fn define(&mut self, symbol: mir::Symbol) {
+        self.active = vec![symbol];
+        self.exprs = 0;
+    }
+
+    /// The body that replaces a call to `function`, or `None` if the call
+    /// stays. A call to an active function is recursive and stays, so the
+    /// substitution always ends.
+    fn body<'tcx>(
+        &mut self,
+        function: &mir::Function<'tcx>,
+        can_replace: impl FnOnce(BodyShape) -> bool,
+    ) -> Option<&'tcx mir::Expr<'tcx>> {
+        if function.inline != Some(InlineMode::Substitution)
+            || function.transform_anchor
+            || self.active.contains(&function.symbol)
+        {
+            return None;
         }
+        let body = function.body?;
+        let shape = *self
+            .shapes
+            .entry(function.symbol)
+            .or_insert_with(|| BodyShape::of(body));
+        let exprs = self.exprs + shape.exprs;
+        if exprs > Self::MAX_EXPRS || !can_replace(shape) {
+            return None;
+        }
+        self.exprs = exprs;
+        Some(body)
     }
-    if function.transform_anchor || function.is_regional {
-        return None;
-    }
-    let body = function.body?;
-    let mut intrinsics = 0;
-    (simple(body, &mut intrinsics) && intrinsics == 1).then_some(body)
 }
 
 /// How lowered functions map to LLVM linkage.
@@ -129,20 +175,29 @@ pub enum LinkagePolicy {
     /// Every definition keeps external linkage (the pre-policy behavior).
     Jit,
     /// Ahead-of-time linkage, mirroring rustc's model:
-    /// - monomorphized generic instances (`_RI…` symbols) are `weak_odr`
+    /// - private functions, also generic instances and `#[inline]` ones, are
+    ///   `internal` in a build with one unit. The exception is a function that
+    ///   another package can use (`mono_exported`), because a generic or
+    ///   `#[inline]` body that it compiles calls the function;
+    /// - other `#[inline]` functions are `linkonce_odr` when `dedup_instances`
+    ///   holds, and each module that calls one defines it. No other object
+    ///   refers to the symbol, so LLVM can drop a copy that it inlined;
+    /// - other monomorphized generic instances (`_RI…` symbols) are `weak_odr`
     ///   when `dedup_instances` holds — any other compilation unit may emit
     ///   the same instance and the linker keeps one; `weak_odr` rather than
     ///   `linkonce_odr` because the instance's home unit may not reference
-    ///   it itself. The mechanism carrying the merge is per-format: ELF and
-    ///   Mach-O bind weak symbols natively, while on COFF the backend
-    ///   attaches `comdat any` to every weak-for-linker definition once the
-    ///   final `llvm::Module` exists (`reussirAttachCoffComdats`, called
-    ///   from `LlvmLowering::finish`);
-    /// - private non-generic functions are `internal`, unless marked
-    ///   `mono_export` (reachable from a generic body a foreign package may
-    ///   instantiate, so the symbol must survive for cross-package links);
-    /// - `pub` non-generic functions and trampolines stay strong external —
+    ///   it itself. A private instance in a build with one unit is
+    ///   `linkonce_odr`: each object that calls it defines it. The mechanism
+    ///   carrying the merge is per-format: ELF and Mach-O bind weak symbols
+    ///   natively, while on COFF the backend attaches `comdat any` to every
+    ///   weak-for-linker definition once the final `llvm::Module` exists
+    ///   (`reussirAttachCoffComdats`, called from `LlvmLowering::finish`);
+    /// - other non-generic functions and trampolines stay strong external —
     ///   they are the object's ABI surface.
+    ///
+    /// Only an `internal` definition is private in MLIR. The linker can keep a
+    /// mergeable one for the calls of other objects, so no pass may change its
+    /// body for the calls in this module.
     Aot { dedup_instances: bool },
 }
 
@@ -336,7 +391,9 @@ fn sanitizer_attr_strings(sanitizers: &[Sanitizer]) -> Vec<&'static str> {
 /// partition is deterministic across builds and compiler versions): a
 /// function's body is emitted only in its home unit, every other unit sees a
 /// body-less
-/// declaration the linker resolves across objects. Symbols are mangled from
+/// declaration the linker resolves across objects. An `#[inline]` function has
+/// no home unit: each unit that calls it has the body, so that LLVM can inline
+/// the call. Symbols are mangled from
 /// fully-qualified paths, so the assignment is reproducible for a given
 /// program. With more than one unit, `private` functions are promoted to
 /// external visibility — a cross-unit call must resolve at link time.
@@ -389,6 +446,7 @@ pub fn lower_program<'c, 'tcx>(
         CodegenUnit { index: 0, count: 1 },
         linkage,
         sanitizers,
+        false,
     )
 }
 
@@ -396,6 +454,7 @@ pub fn lower_program<'c, 'tcx>(
 /// functions with bodies, every other unit's as declarations, trampolines
 /// co-located with their targets, and the full record set (layout metadata
 /// carries no symbols, so each unit is self-contained for types).
+/// `source_coverage` prepares the module for source coverage.
 #[allow(clippy::too_many_arguments)]
 pub fn lower_unit<'c, 'tcx>(
     context: &'c Context,
@@ -406,6 +465,7 @@ pub fn lower_unit<'c, 'tcx>(
     unit: CodegenUnit,
     linkage: LinkagePolicy,
     sanitizers: &[Sanitizer],
+    source_coverage: bool,
 ) -> Result<Module<'c>> {
     let mut module = Module::new(Location::unknown(context));
     if let Some(order) = program.drop_order {
@@ -417,7 +477,8 @@ pub fn lower_unit<'c, 'tcx>(
     let sanitize_attrs = sanitizer_attr_strings(sanitizers);
     let lowerer = Lowerer::new(context, tcx, program, source, names, linkage)
         .with_unit(unit)
-        .with_sanitize_attrs(sanitize_attrs.clone());
+        .with_sanitize_attrs(sanitize_attrs.clone())
+        .with_source_coverage(source_coverage);
     lowerer.set_module_debug_attrs(&mut module);
     // Backend passes that create functions after codegen (outlined closure
     // bodies, drop/acquire glue, trampolines) read this module attribute and
@@ -441,7 +502,8 @@ pub fn lower_unit<'c, 'tcx>(
         ));
     }
     // Constant sequences live inline in the MIR; their globals are collected
-    // from every body, since intrinsic wrappers inline across functions.
+    // from every body, since a call can be replaced with the body of another
+    // unit's function.
     let mut const_seqs = Vec::new();
     for function in &program.functions {
         if let Some(body) = function.body {
@@ -484,7 +546,7 @@ pub fn lower_unit<'c, 'tcx>(
         if function.is_kernel {
             return err("launch is a host-only operation");
         }
-        if unit.is_home(program.symbol(function.symbol)) {
+        if !lowerer.defined_by_use(function) && unit.is_home(program.symbol(function.symbol)) {
             body.append_operation(launch::outline(
                 context,
                 &kernel_lowerer,
@@ -494,6 +556,9 @@ pub fn lower_unit<'c, 'tcx>(
         }
     }
     for func in &program.functions {
+        if lowerer.defined_by_use(func) {
+            continue;
+        }
         if func.is_kernel {
             // A host launch owns a self-contained device compilation unit.
             // Standalone kernel MLIR remains inspectable when no launch exists.
@@ -511,6 +576,7 @@ pub fn lower_unit<'c, 'tcx>(
         if !unit.is_home(program.symbol(t.target)) {
             continue;
         }
+        lowerer.use_function(t.target);
         let build = if t.import {
             builders::trampoline_import
         } else {
@@ -611,7 +677,44 @@ pub fn lower_unit<'c, 'tcx>(
         if !unit.is_home(program.symbol(glue.entry)) {
             continue;
         }
+        lowerer.use_function(glue.target);
         body.append_operation(lowerer.ffi_trait_glue(glue)?);
+    }
+    let mut defined = 0;
+    let mut define_inline_uses = |private: bool| -> Result<()> {
+        while let Some(func) = lowerer.inline_use(defined) {
+            defined += 1;
+            for (_, expr) in launches.iter().filter(|(f, _)| f.symbol == func.symbol) {
+                body.append_operation(launch::outline(
+                    context,
+                    &kernel_lowerer,
+                    &lowerer.tys,
+                    expr,
+                )?);
+            }
+            let mut function = lowerer.function(func)?;
+            if private {
+                function.set_attribute(
+                    "sym_visibility",
+                    StringAttribute::new(context, "private").into(),
+                );
+            }
+            body.append_operation(function);
+        }
+        Ok(())
+    };
+    define_inline_uses(false)?;
+    // The coverage report includes the functions that nothing calls. As a
+    // private function, such a definition leaves only its record when
+    // `symbol-dce` runs. No code that can run calls it, so no pass changes its
+    // body for a call.
+    if source_coverage {
+        for func in &program.functions {
+            if unit.is_home(program.symbol(func.symbol)) {
+                lowerer.use_function(func.symbol);
+            }
+        }
+        define_inline_uses(true)?;
     }
     // Every opaque instance's drop hook is declared in every unit: the
     // `rc.dec` lowering calls it, and its verifier requires the symbol. The
@@ -758,7 +861,7 @@ impl TransformSource<'_> {
         let width = tail.chars().next()?.len_utf8();
         let start = script_span
             .start
-            .checked_add(u32::try_from(relative).ok()?)?;
+            .checked_add(u32::try_from(foreign_raw_offset(&self.script.body, relative)).ok()?)?;
         let end = start.checked_add(u32::try_from(width).ok()?)?;
         (end <= script_span.end).then_some(Span { start, end })
     }
@@ -1091,6 +1194,7 @@ transform [{
         let source = r#"#[transform_anchor]
 fn target(x: i32) -> i32 { x }
 transform [{
+  // The escapes [{[{ and }]}] do not move the error.
   transform.not_a_real_op %target
   transform.yield
 }];"#;
@@ -1481,13 +1585,15 @@ transform [{
                     "{borrowed_entry}"
                 );
 
+                // Each object that has the entry has its own adapter.
                 let adapter = defined_function(&deduplicated, target);
                 assert!(adapter.contains("reussir.rc.dec"), "{adapter}");
                 assert!(
                     adapter
                         .lines()
                         .next()
-                        .is_some_and(|head| head.contains("#llvm.linkage<weak_odr>")),
+                        .is_some_and(|head| head.contains("func.func private")
+                            && head.contains("#llvm.linkage<internal>")),
                     "{adapter}"
                 );
             }
@@ -1495,12 +1601,10 @@ transform [{
             let non_deduplicated = lower(LinkagePolicy::Aot {
                 dedup_instances: false,
             });
-            for (entry, target, _) in CASES {
-                for symbol in [entry, target] {
-                    let function = defined_function(&non_deduplicated, symbol);
-                    let head = function.lines().next().expect("function head");
-                    assert!(!head.contains("llvm.linkage"), "{head}");
-                }
+            for (entry, _, _) in CASES {
+                let function = defined_function(&non_deduplicated, entry);
+                let head = function.lines().next().expect("function head");
+                assert!(!head.contains("llvm.linkage"), "{head}");
             }
 
             for (entry, _, _) in CASES {
@@ -1517,6 +1621,7 @@ transform [{
                                 dedup_instances: true,
                             },
                             &[],
+                            false,
                         )
                         .expect("lower partitioned trait glue");
                         module
@@ -1528,6 +1633,52 @@ transform [{
                     .sum::<usize>();
                 assert_eq!(definitions, 1, "trait glue has exactly one home unit");
             }
+        });
+    }
+
+    #[test]
+    fn an_inline_function_without_a_body_is_a_plain_declaration() {
+        let text = "#[inline(normal)] pub fn @known(v0 (n): u64) -> u64;\n\
+                    pub fn @caller(v0 (n): u64) -> u64 { @known(v0 : u64) : u64 }";
+        let context = crate::testing::context();
+        in_arena(|tcx| {
+            let parsed = parse_program(tcx, text).expect("parse MIR");
+            let linkage = LinkagePolicy::Aot {
+                dedup_instances: true,
+            };
+            let module = lower_program(
+                &context,
+                tcx,
+                &parsed.program,
+                None,
+                None,
+                linkage,
+                &[Sanitizer::Address],
+            )
+            .expect("lower MIR");
+            let printed = module.as_operation().to_string();
+            let declaration = printed.lines().find(|line| line.contains("@known(i64)"));
+            let declaration = declaration.expect("declaration of the callee");
+            assert!(!declaration.contains("llvm."), "{declaration}");
+        });
+    }
+
+    #[test]
+    fn a_transform_anchor_does_not_replace_its_calls() {
+        let text = "#[transform_anchor] #[inline(substitution)]\n\
+                    pub fn @anchor(v0 (n): u64) -> u64 { v0 : u64 }\n\
+                    pub fn @caller(v0 (n): u64) -> u64 { @anchor(v0 : u64) : u64 }";
+        let context = crate::testing::context();
+        in_arena(|tcx| {
+            let parsed = parse_program(tcx, text).expect("parse MIR");
+            let linkage = LinkagePolicy::Aot {
+                dedup_instances: true,
+            };
+            let module = lower_program(&context, tcx, &parsed.program, None, None, linkage, &[])
+                .expect("lower MIR");
+            let printed = module.as_operation().to_string();
+            assert!(printed.contains("call @anchor("), "{printed}");
+            assert!(printed.contains("reussir.transform_anchor"), "{printed}");
         });
     }
 
@@ -1568,6 +1719,7 @@ transform [{
                         dedup_instances: true,
                     },
                     &[],
+                    false,
                 )
                 .expect("unit lowering succeeds");
                 assert!(
@@ -1600,6 +1752,139 @@ transform [{
             // Every function body lands in exactly one unit.
             assert_eq!(definitions, full.functions.len());
             assert_eq!(trampolines, 1, "the trampoline belongs to one unit");
+        });
+    }
+
+    /// Each unit defines the `#[inline]` functions that it calls, also through
+    /// a different inline function, and has no other reference to one.
+    #[test]
+    fn each_unit_defines_the_inline_functions_that_it_calls() {
+        let src = r#"
+            #[inline] fn leaf(n: u64) -> u64 { n + 1 }
+            #[inline] pub fn middle(n: u64) -> u64 { leaf(n) * 2 }
+            #[inline] pub fn unused(n: u64) -> u64 { n }
+            #[inline] fn exported(n: u64) -> u64 { n }
+            pub fn first(n: u64) -> u64 { middle(n) }
+            pub fn second(n: u64) -> u64 { middle(n) + 1 }
+            pub fn third(n: u64) -> u64 { n }
+            extern "C" trampoline "exported_ffi" = exported;
+        "#;
+        let context = crate::testing::context();
+        in_arena(|tcx| {
+            let interner = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
+            let parse = reussir_syntax::parse_with_interner(src, interner.clone());
+            assert!(parse.ok(), "parse errors: {:#?}", parse.errors);
+            let elab = elaborate(tcx, &surface::program(&parse.root), &interner);
+            assert!(!elab.has_errors(), "elab errors: {:#?}", elab.reports);
+            let (full, reports) = monomorphize(&elab.mono_input());
+            assert!(reports.is_empty(), "mono reports: {reports:#?}");
+            let linkage = LinkagePolicy::aot_for_triple(None);
+            for count in [1, 2, 5] {
+                for index in 0..count {
+                    let unit = CodegenUnit { index, count };
+                    let module =
+                        lower_unit(&context, tcx, &full, None, None, unit, linkage, &[], false)
+                            .expect("unit lowering succeeds");
+                    assert!(module.as_operation().verify());
+                    let text = module.as_operation().to_string();
+                    let calls = unit.is_home("_RC5first") || unit.is_home("_RC6second");
+                    for (symbol, used) in [
+                        ("_RC4leaf", calls),
+                        ("_RC6middle", calls),
+                        ("_RC6unused", false),
+                        ("_RC8exported", unit.is_home("_RC8exported")),
+                    ] {
+                        let heads: Vec<&str> = text
+                            .lines()
+                            .filter(|l| {
+                                l.contains("func.func") && l.contains(&format!("@{symbol}("))
+                            })
+                            .collect();
+                        assert_eq!(heads.len(), usize::from(used), "{symbol}: {text}");
+                        // No other package can use `exported`, thus one unit
+                        // keeps it local.
+                        let local = symbol == "_RC8exported" && count == 1;
+                        let linkage = if local { "internal" } else { "linkonce_odr" };
+                        for head in heads {
+                            assert!(
+                                head.contains(&format!("#llvm.linkage<{linkage}>")),
+                                "{head}"
+                            );
+                            assert_eq!(head.contains("func.func private"), local, "{head}");
+                            assert!(head.ends_with('{'), "{symbol} has no body: {head}");
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// Only a definition that no other object can define or refer to is
+    /// private in MLIR: a pass can change the body of a private function for
+    /// the calls in the module, but the linker shares a mergeable one.
+    #[test]
+    fn only_internal_definitions_are_private() {
+        let src = r#"
+            fn kept<T>(n: u64, tag: T) -> u64 { n + 1 }
+            fn shipped<T>(n: u64, tag: T) -> u64 { n + 2 }
+            fn ground(n: u64) -> u64 { n + 3 }
+            fn called(n: u64) -> u64 { n + 4 }
+            pub fn api<T>(n: u64, tag: T) -> u64 { shipped(called(n), tag) }
+            pub fn run(n: u64) -> u64 { api<u64>(kept<u64>(ground(n), 0), 0) }
+        "#;
+        let context = crate::testing::context();
+        in_arena(|tcx| {
+            let interner = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
+            let parse = reussir_syntax::parse_with_interner(src, interner.clone());
+            assert!(parse.ok(), "parse errors: {:#?}", parse.errors);
+            let elab = elaborate(tcx, &surface::program(&parse.root), &interner);
+            assert!(!elab.has_errors(), "elab errors: {:#?}", elab.reports);
+            let (full, reports) = monomorphize(&elab.mono_input());
+            assert!(reports.is_empty(), "mono reports: {reports:#?}");
+            // The linkage in a build with one unit, and with more units.
+            let expected = [
+                ("_RIC4keptyE", Some("internal"), Some("weak_odr")),
+                ("_RIC7shippedyE", Some("linkonce_odr"), Some("weak_odr")),
+                ("_RC6ground", Some("internal"), None),
+                ("_RC6called", None, None),
+                ("_RIC3apiyE", Some("weak_odr"), Some("weak_odr")),
+                ("_RC3run", None, None),
+            ];
+            for count in [1, 3] {
+                let mut definitions = 0;
+                for index in 0..count {
+                    let unit = CodegenUnit { index, count };
+                    let linkage = LinkagePolicy::aot_for_triple(None);
+                    let module =
+                        lower_unit(&context, tcx, &full, None, None, unit, linkage, &[], false)
+                            .expect("unit lowering succeeds");
+                    assert!(module.as_operation().verify());
+                    let text = module.as_operation().to_string();
+                    for head in text
+                        .lines()
+                        .filter(|l| l.contains("func.func") && l.ends_with('{'))
+                    {
+                        let (_, one, split) = expected
+                            .iter()
+                            .find(|(symbol, ..)| head.contains(&format!("@{symbol}(")))
+                            .unwrap_or_else(|| panic!("unexpected definition: {head}"));
+                        let linkage = if count == 1 { one } else { split };
+                        match linkage {
+                            Some(name) => {
+                                assert!(head.contains(&format!("#llvm.linkage<{name}>")), "{head}");
+                            }
+                            None => assert!(!head.contains("llvm.linkage"), "{head}"),
+                        }
+                        assert_eq!(
+                            head.contains("func.func private"),
+                            *linkage == Some("internal"),
+                            "{head}"
+                        );
+                        definitions += 1;
+                    }
+                }
+                assert_eq!(definitions, expected.len());
+            }
         });
     }
 

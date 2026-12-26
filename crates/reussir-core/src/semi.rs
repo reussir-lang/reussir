@@ -842,6 +842,42 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_inline_attributes() {
+        let reports = reports_of(
+            "#[inline(always)] fn with_arg() {}\n\
+             #[inline] fn declaration();\n\
+             #[inline] #[inline] fn duplicate() {}\n\
+             #[inline] #[transform_anchor] fn anchor() {}\n\
+             #[inline(substitution)] #[transform_anchor] fn substituted_anchor() {}\n\
+             #[inline(substitution)] fn substituted_declaration();\n\
+             #[inline(normal, substitution)] fn two_modes() {}\n\
+             #[inline(normal)] #[kernel] fn kernel() {}",
+        );
+        let messages: Vec<&str> = reports.iter().map(|r| r.message.as_str()).collect();
+        for (expected, count) in [
+            ("must be `normal` or `substitution`", 2),
+            ("requires a function body", 2),
+            ("duplicate `#[inline]`", 1),
+            ("cannot be combined with `#[transform_anchor]`", 2),
+            ("cannot be combined with `#[kernel]`", 1),
+        ] {
+            let found = messages.iter().filter(|message| message.contains(expected));
+            assert_eq!(found.count(), count, "{expected:?}: {messages:#?}");
+        }
+    }
+
+    #[test]
+    fn accepts_inline_modes() {
+        let reports = reports_of(
+            "#[inline] fn plain() {}\n\
+             #[inline(normal)] fn normal() {}\n\
+             #[inline(substitution)] fn substitution() {}\n\
+             #[kernel] #[inline(substitution)] fn kernel(x: i32) -> i32 { x }",
+        );
+        assert!(reports.is_empty(), "{reports:#?}");
+    }
+
+    #[test]
     fn package_elaboration_resolves_across_modules() {
         // The reference `module_basic` shape: `lib.rr` calls `math::add`.
         check_package(

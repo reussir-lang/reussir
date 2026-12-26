@@ -21,7 +21,7 @@ pub enum SyntaxKind {
     FloatLit,
     StringLit,
     CharLit,
-    /// An opaque MLIR literal block: `[{ ... }]`.
+    /// A foreign block: `[{ ... }]`.
     RawMlirLiteral,
 
     // ===== Tokens: hard keywords =====
@@ -308,7 +308,7 @@ impl SyntaxKind {
             FloatLit => "a floating-point literal",
             StringLit => "a string literal",
             CharLit => "a character literal",
-            RawMlirLiteral => "an MLIR literal block",
+            RawMlirLiteral => "a foreign block",
             FnKw => "`fn`",
             StructKw => "`struct`",
             EnumKw => "`enum`",

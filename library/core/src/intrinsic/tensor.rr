@@ -24,6 +24,7 @@ impl<T> Future<T> {
     /// Resolve the single Tensor payload inside a kernel. The current XLA
     /// backend requires one done per future; reuse the Tensor for fan-out.
     #[kernel]
+    #[inline(substitution)]
     pub fn done(self: Self) -> T {
         core::intrinsic::tensor::async_done(self)
     }
@@ -99,48 +100,70 @@ pub fn transpose<Result, Input>(input: Input) -> Result;
 impl<T> Tensor<T> {
     /// Fill a statically shaped tensor. Annotate the scalar dtype when needed.
     #[kernel]
+    #[inline(substitution)]
     pub fn fill<V>(value: V) -> Self { core::intrinsic::tensor::fill<Self>(value) }
     /// Enumerate along axis zero. Use the free iota intrinsic for another axis.
     #[kernel]
+    #[inline(substitution)]
     pub fn iota() -> Self { core::intrinsic::tensor::iota<Self>(0) }
     #[kernel]
+    #[inline(substitution)]
     pub fn dynamic_fill<V, S>(value: V, shape: S) -> Self { core::intrinsic::tensor::dynamic_fill<Self>(value, shape) }
     #[kernel]
+    #[inline(substitution)]
     pub fn dynamic_iota<S>(shape: S) -> Self { core::intrinsic::tensor::dynamic_iota<Self>(shape, 0) }
     #[kernel]
+    #[inline(substitution)]
     pub fn add(self: Self, rhs: Self) -> Self { core::intrinsic::tensor::add(self, rhs) }
     #[kernel]
+    #[inline(substitution)]
     pub fn sub(self: Self, rhs: Self) -> Self { core::intrinsic::tensor::sub(self, rhs) }
     #[kernel]
+    #[inline(substitution)]
     pub fn mul(self: Self, rhs: Self) -> Self { core::intrinsic::tensor::mul(self, rhs) }
     #[kernel]
+    #[inline(substitution)]
     pub fn div(self: Self, rhs: Self) -> Self { core::intrinsic::tensor::div(self, rhs) }
     #[kernel]
+    #[inline(substitution)]
     pub fn rem(self: Self, rhs: Self) -> Self { core::intrinsic::tensor::rem(self, rhs) }
     #[kernel]
+    #[inline(substitution)]
     pub fn min(self: Self, rhs: Self) -> Self { core::intrinsic::tensor::min(self, rhs) }
     #[kernel]
+    #[inline(substitution)]
     pub fn max(self: Self, rhs: Self) -> Self { core::intrinsic::tensor::max(self, rhs) }
     #[kernel]
+    #[inline(substitution)]
     pub fn neg(self: Self) -> Self { core::intrinsic::tensor::neg(self) }
     #[kernel]
+    #[inline(substitution)]
     pub fn abs(self: Self) -> Self { core::intrinsic::tensor::abs(self) }
     #[kernel]
+    #[inline(substitution)]
     pub fn eq<R>(self: Self, rhs: Self) -> R { core::intrinsic::tensor::eq<R>(self, rhs) }
     #[kernel]
+    #[inline(substitution)]
     pub fn ne<R>(self: Self, rhs: Self) -> R { core::intrinsic::tensor::ne<R>(self, rhs) }
     #[kernel]
+    #[inline(substitution)]
     pub fn lt<R>(self: Self, rhs: Self) -> R { core::intrinsic::tensor::lt<R>(self, rhs) }
     #[kernel]
+    #[inline(substitution)]
     pub fn le<R>(self: Self, rhs: Self) -> R { core::intrinsic::tensor::le<R>(self, rhs) }
     #[kernel]
+    #[inline(substitution)]
     pub fn gt<R>(self: Self, rhs: Self) -> R { core::intrinsic::tensor::gt<R>(self, rhs) }
     #[kernel]
+    #[inline(substitution)]
     pub fn ge<R>(self: Self, rhs: Self) -> R { core::intrinsic::tensor::ge<R>(self, rhs) }
     #[kernel]
+    #[inline(substitution)]
     pub fn dot<R, O>(self: Self, rhs: R) -> O { core::intrinsic::tensor::dot<O>(self, rhs) }
     #[kernel]
+    #[inline(substitution)]
     pub fn transpose<O>(self: Self) -> O { core::intrinsic::tensor::transpose<O>(self) }
     #[kernel]
+    #[inline(substitution)]
     pub fn select<V>(self: Self, lhs: V, rhs: V) -> V { core::intrinsic::tensor::select(self, lhs, rhs) }
 }

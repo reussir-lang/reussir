@@ -11,7 +11,7 @@
 // RUN: %cc %t.opt.o %S/cell_e2e.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
 // RUN: %t.opt.exe
 
-import core::intrinsic::cell;
+import core::intrinsic::{array, cell};
 
 struct [shared] Boxed {
     value: i64
@@ -20,6 +20,13 @@ struct [shared] Boxed {
 struct [value] Holder {
     cell: RefCell<Boxed>
 }
+
+enum Tree {
+    Leaf(i64),
+    Two(Tree, Tree)
+}
+
+struct [shared] Root(Tree);
 
 struct [shared] CycleNode {
     value: i64,
@@ -114,3 +121,24 @@ pub fn test_rc_cycle() -> i64 {
     value
 }
 extern "C" trampoline "test_rc_cycle_ffi" = test_rc_cycle;
+
+// The set replaces the root between two reads, so the second read must give the
+// tree of the new root.
+pub fn test_replaced_root() -> i64 {
+    let c = cell::alloc(Root(Tree::Leaf(1)));
+    let first = match cell::get(c) { Root(Tree::Leaf(n)) => n, _ => 0 };
+    cell::set(c, Root(Tree::Leaf(3)));
+    let second = match cell::get(c) { Root(Tree::Leaf(n)) => n, _ => 0 };
+    first * 10 + second
+}
+extern "C" trampoline "test_replaced_root_ffi" = test_replaced_root;
+
+// The body of the array replaces the value that `first` holds. The release of
+// the last value must not cancel the retain of `first`.
+pub fn test_set_in_array_body() -> i64 {
+    let c = cell::alloc(Boxed { value: 1 });
+    let first = cell::get(c);
+    let a = array::tabulate<[i64; 4]>(|i: i64| { cell::set(c, Boxed { value: 3 }); 7 });
+    first.value + array::get(a, 0)
+}
+extern "C" trampoline "test_set_in_array_body_ffi" = test_set_in_array_body;

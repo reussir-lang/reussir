@@ -188,6 +188,7 @@ impl Program {
 #[derive(Clone, Debug)]
 pub struct Func {
     pub transform_anchor: bool,
+    pub inline: Option<crate::semi::hir::InlineMode>,
     pub is_pub: bool,
     pub regional: bool,
     pub kernel: bool,

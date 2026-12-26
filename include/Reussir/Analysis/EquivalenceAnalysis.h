@@ -40,7 +40,8 @@ namespace reussir {
 /// Key rules:
 /// 1. Identity: a value is equivalent to itself.
 /// 2. Type compatibility: only values of the same type kind (MLIR type ID)
-///    are related; everything else is "unknown".
+///    are related, and refs only when their element types are equal;
+///    everything else is "unknown".
 /// 3. Reference projection: refs projected at the same index from
 ///    equivalent parents are equivalent.
 /// 4. RC borrowing: refs borrowed from equivalent RC pointers are
@@ -50,9 +51,9 @@ namespace reussir {
 /// 6. Record coercion: refs coerced (or dispatched) from equivalent variant
 ///    refs are equivalent.
 /// 7. Loads: RC/nullable values loaded from equivalent refs are equivalent.
-///    This rule leans on Reussir's immutability of shared box content —
-///    the referenced slot cannot be overwritten between the two loads —
-///    and additionally recognizes reads of the same field of the same
+///    The storage inside a record box is immutable. A cell or a regional
+///    field is not, so its two loads must have no write between them. The
+///    rule additionally recognizes reads of the same field of the same
 ///    by-value record through *distinct* spill slots (equal contents in
 ///    different storage: value equivalence where address aliasing would be
 ///    plain wrong).
@@ -92,6 +93,10 @@ private:
 /// reached through projections, coercions and dispatch arms. Such storage is
 /// never written while it is reachable, so loads from it can be shared.
 bool isImmutableRecordStorage(mlir::Value ref);
+
+/// The record box whose immutable storage `ref` addresses, or null. A value
+/// loaded from that storage is a member of the box.
+mlir::Value getImmutableStorageBox(mlir::Value ref);
 
 /// Register the Reussir equivalence analysis on the given aggregate, adapted
 /// to the `mlir::AliasAnalysis` vocabulary: equivalent values report

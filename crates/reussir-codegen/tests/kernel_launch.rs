@@ -52,3 +52,23 @@ fn outlines_launches_and_preserves_configuration() {
         assert!(text.contains(expected), "missing {expected}: {text}");
     }
 }
+
+/// The outlined module of a launch belongs to the function that has the launch.
+#[test]
+fn a_call_to_a_body_with_a_launch_stays() {
+    let result = lower(
+        r#"
+        #[kernel] fn identity(x: Tensor<f32>) -> Tensor<f32> { x }
+        #[inline(substitution)] fn start(x: DevArray<f32>) -> DevArray<f32> {
+            core::intrinsic::pjrt::launch(identity, x)
+        }
+        pub fn restart(x: DevArray<f32>) -> DevArray<f32> { start(start(x)) }
+    "#,
+    );
+    if !enabled() {
+        assert!(result.unwrap_err().contains("the `openxla` feature"));
+        return;
+    }
+    let text = result.unwrap();
+    assert_eq!(text.matches("call @_RC5start(").count(), 2, "{text}");
+}

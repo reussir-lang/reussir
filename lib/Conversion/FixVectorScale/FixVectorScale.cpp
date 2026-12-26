@@ -14,9 +14,12 @@
 //===----------------------------------------------------------------------===//
 
 #include "Reussir/Conversion/FixVectorScale.h"
+#include "Reussir/IR/ReussirOps.h"
 
 #include <llvm/ADT/STLExtras.h>
 #include <mlir/Dialect/Arith/IR/Arith.h>
+#include <mlir/Dialect/LLVMIR/LLVMDialect.h>
+#include <mlir/Dialect/Math/IR/Math.h>
 #include <mlir/Dialect/Vector/IR/VectorOps.h>
 #include <mlir/IR/AttrTypeSubElements.h>
 #include <mlir/IR/BuiltinOps.h>
@@ -50,6 +53,7 @@ struct ReussirFixVectorScalePass
     llvm::SmallVector<vector::VectorScaleOp> scales;
     llvm::SmallVector<std::pair<vector::ScalableExtractOp, int64_t>> extracts;
     llvm::SmallVector<std::pair<vector::ScalableInsertOp, int64_t>> inserts;
+    llvm::SmallVector<ReussirVectorCttzEltsOp> firsts;
     auto lanes = [&](VectorType part, uint64_t pos) {
       return static_cast<int64_t>(pos) * (part.isScalable() ? factor : 1);
     };
@@ -62,6 +66,8 @@ struct ReussirFixVectorScalePass
       else if (auto insert = llvm::dyn_cast<vector::ScalableInsertOp>(op))
         inserts.emplace_back(
             insert, lanes(insert.getSourceVectorType(), insert.getPos()));
+      else if (auto first = llvm::dyn_cast<ReussirVectorCttzEltsOp>(op))
+        firsts.push_back(first);
     });
 
     auto fixed = [&](VectorType type) {
@@ -108,6 +114,25 @@ struct ReussirFixVectorScalePass
       rewriter.replaceOpWithNewOp<vector::InsertStridedSliceOp>(
           insert, insert.getValueToStore(), insert.getDest(),
           llvm::ArrayRef<int64_t>{pos}, llvm::ArrayRef<int64_t>{1});
+    }
+    // Only targets with scalable vectors have an instruction that finds the
+    // first set lane. The others count the trailing zeros of the mask as an
+    // integer with a bit per lane. The cast goes to the integer itself: LLVM
+    // does not see through a vector of one integer when it selects NEON code.
+    for (ReussirVectorCttzEltsOp first : firsts) {
+      rewriter.setInsertionPoint(first);
+      Location loc = first.getLoc();
+      Type bits =
+          rewriter.getIntegerType(first.getMask().getType().getNumElements());
+      Value count = math::CountTrailingZerosOp::create(
+          rewriter, loc,
+          LLVM::BitcastOp::create(rewriter, loc, bits, first.getMask()));
+      Type result = first.getResult().getType();
+      if (bits.getIntOrFloatBitWidth() < result.getIntOrFloatBitWidth())
+        count = arith::ExtUIOp::create(rewriter, loc, result, count);
+      else if (bits.getIntOrFloatBitWidth() > result.getIntOrFloatBitWidth())
+        count = arith::TruncIOp::create(rewriter, loc, result, count);
+      rewriter.replaceOp(first, count);
     }
   }
 };

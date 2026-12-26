@@ -51,6 +51,10 @@ if(NOT rustc_libdir_result EQUAL 0)
 endif()
 set(REUSSIR_RUST_LIBDIR "${REUSSIR_RUST_LIBDIR}" PARENT_SCOPE)
 
+if(REUSSIR_USE_SNMALLOC)
+    set(REUSSIR_RT_ALLOCATOR_ARGS --no-default-features --features reussir-rt/snmalloc)
+endif()
+
 # Disable workspace ThinLTO here. Thus `libreussir_fuzzer` holds native object
 # files, not bitcode, as `rene` compiles the standalone runtime.
 add_custom_target(reussir-rt ALL
@@ -58,7 +62,7 @@ add_custom_target(reussir-rt ALL
         CARGO_TARGET_DIR=${CMAKE_BINARY_DIR}/target-rt
         CARGO_PROFILE_RELEASE_LTO=false
         RUSTFLAGS=-Awarnings
-        ${REUSSIR_CARGO} build ${REUSSIR_CARGO_TARGET_ARGS} -p reussir-rt -p reussir-fuzzer --locked --profile ${CARGO_PROFILE} --quiet
+        ${REUSSIR_CARGO} build ${REUSSIR_CARGO_TARGET_ARGS} -p reussir-rt -p reussir-fuzzer ${REUSSIR_RT_ALLOCATOR_ARGS} --locked --profile ${CARGO_PROFILE} --quiet
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     COMMENT "Building reussir-rt with cargo (${CARGO_PROFILE} profile)"
 )
@@ -90,7 +94,7 @@ if(REUSSIR_ENABLE_OPENXLA)
             REUSSIR_STABLEHLO_LIB_DIR=${CMAKE_LIBRARY_OUTPUT_DIRECTORY}
             RUSTFLAGS=-Awarnings
             ${REUSSIR_CARGO} build ${REUSSIR_CARGO_TARGET_ARGS} --locked --profile ${CARGO_PROFILE}
-            --features pjrt --quiet
+            ${REUSSIR_RT_ALLOCATOR_ARGS} --features pjrt --quiet
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         DEPENDS ReussirStablehloRuntime
         COMMENT "Building the PJRT-enabled reussir-rt with cargo (${CARGO_PROFILE} profile)"

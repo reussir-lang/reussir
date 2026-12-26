@@ -1,0 +1,33 @@
+// RUN: %rrc %s -o %t.none.o --relocation-mode pic -O none
+// RUN: %cc %t.none.o %S/nested_match_variant_member.c -o %t.none.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.none.exe
+// RUN: %rrc %s -o %t.aggr.o --relocation-mode pic -O aggressive
+// RUN: %cc %t.aggr.o %S/nested_match_variant_member.c -o %t.aggr.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.aggr.exe
+
+// The outer match tests a `[value]` enum member of `Mark`. Its fallback arm
+// matches the same scrutinee again. The variant tag of that member must not
+// go to the drop of the member of `Node` at the same position.
+
+enum [value] Color { Red, Blue }
+enum Leaf { Nil, Num(i64) }
+enum Tree { Tip(i64), Mark(Color), Node(Leaf, Tree) }
+
+fn classify(t: Tree) -> i64 {
+    match t {
+        Tree::Mark(Color::Blue) => 1,
+        _ => match t {
+            Tree::Node(..) => 2,
+            _ => 3
+        }
+    }
+}
+
+pub fn test() -> i64 {
+    classify(Tree::Mark(Color::Blue)) * 1000
+        + classify(Tree::Mark(Color::Red)) * 100
+        + classify(Tree::Node(Leaf::Num(4), Tree::Tip(1))) * 10
+        + classify(Tree::Tip(9))
+}
+
+extern "C" trampoline "test" = test;

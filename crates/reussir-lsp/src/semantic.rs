@@ -2,6 +2,7 @@
 
 use async_lsp::lsp_types::{SemanticToken, SemanticTokenModifier, SemanticTokenType};
 use reussir_syntax::kind::{ResolvedNode, ResolvedToken, SyntaxKind};
+use reussir_syntax::literal::{foreign_raw_offset, unescape_foreign};
 use reussir_syntax::parse;
 
 use crate::embedded::{self, EmbeddedLanguage};
@@ -130,7 +131,7 @@ pub(crate) fn semantic_tokens(source: &str) -> Vec<SemanticToken> {
 
 fn highlight_embedded(token: &ResolvedToken) -> Vec<RawSemanticToken> {
     let text = token.text();
-    let Some(body) = text
+    let Some(raw) = text
         .strip_prefix("[{")
         .and_then(|text| text.strip_suffix("}]"))
     else {
@@ -144,7 +145,13 @@ fn highlight_embedded(token: &ResolvedToken) -> Vec<RawSemanticToken> {
         SyntaxKind::FnStmt => EmbeddedLanguage::RustBody,
         _ => return Vec::new(),
     };
-    embedded::highlight(body, body_start, language)
+    let body = unescape_foreign(raw);
+    let mut tokens = embedded::highlight(&body, language);
+    for token in &mut tokens {
+        token.start = body_start + foreign_raw_offset(&body, token.start);
+        token.end = body_start + foreign_raw_offset(&body, token.end);
+    }
+    tokens
 }
 
 fn classify_reussir(token: &ResolvedToken) -> Option<(SemanticKind, u32)> {
@@ -736,6 +743,22 @@ extern "rust" [{ use crate::Thing; }];
                 .any(|(text, kind, _, _)| text == "[:T:]" && *kind == SemanticKind::Type)
         );
         assert!(!tokens.iter().any(|(text, _, _, _)| text.starts_with("[{")));
+    }
+
+    #[test]
+    fn highlights_after_an_escape_in_an_embedded_block() {
+        let tokens = decoded("#[ffi(import)] fn f() -> i64 [{ g([P { x: 1 }]}]); last() }];");
+        for (text, kind) in [
+            ("g", SemanticKind::Function),
+            ("last", SemanticKind::Function),
+        ] {
+            assert!(
+                tokens
+                    .iter()
+                    .any(|(actual, actual_kind, _, _)| actual == text && *actual_kind == kind),
+                "missing {text:?}: {tokens:#?}"
+            );
+        }
     }
 
     #[test]

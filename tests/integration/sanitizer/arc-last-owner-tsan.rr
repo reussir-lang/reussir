@@ -1,0 +1,68 @@
+// REQUIRES: tsan
+// Each thread owns one reference to one `Arc<Root>`. `work` reads each member
+// out of the root and releases the root, so each thread can be the last
+// owner while the other threads retain the members. A retain that comes
+// after the release of the root is a use after free when the last owner has
+// released the member. The members are released in the opposite order of
+// their retains, so the last owner releases `h` first.
+
+// RUN: %rrc %s -o %t.none.ll -t llvm-ir --relocation-mode pic -Onone --sanitizer thread --nullary-variant-encoding arch-independent
+// RUN: %cc %tsan_flags -c -x ir %t.none.ll -o %t.none.o
+// RUN: %cc %tsan_flags -pthread %t.none.o %S/Inputs/arc-last-owner-tsan-harness.c %reussir_rt_tsan -o %t.none.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: %tsan_env %t.none.exe | %FileCheck %s
+
+// RUN: %rrc %s -o %t.aggr.ll -t llvm-ir --relocation-mode pic -Oaggressive --sanitizer thread --nullary-variant-encoding arch-independent
+// RUN: %cc %tsan_flags -c -x ir %t.aggr.ll -o %t.aggr.o
+// RUN: %cc %tsan_flags -pthread %t.aggr.o %S/Inputs/arc-last-owner-tsan-harness.c %reussir_rt_tsan -o %t.aggr.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: %tsan_env %t.aggr.exe | %FileCheck %s
+
+// CHECK: total = 144000
+
+pub struct Label { id: i64 }
+
+pub struct Root {
+    a: Arc<Label>,
+    b: Arc<Label>,
+    c: Arc<Label>,
+    d: Arc<Label>,
+    e: Arc<Label>,
+    f: Arc<Label>,
+    g: Arc<Label>,
+    h: Arc<Label>,
+}
+
+pub fn make() -> Arc<Root> {
+    Arc<Root> {
+        a: Arc<Label> { id: 1 },
+        b: Arc<Label> { id: 2 },
+        c: Arc<Label> { id: 3 },
+        d: Arc<Label> { id: 4 },
+        e: Arc<Label> { id: 5 },
+        f: Arc<Label> { id: 6 },
+        g: Arc<Label> { id: 7 },
+        h: Arc<Label> { id: 8 },
+    }
+}
+extern "C" trampoline "make_ffi" = make;
+
+// Splits one reference into two, so that each thread owns one.
+pub struct [value] Pair { keep: Arc<Root>, extra: Arc<Root> }
+
+pub fn dup(r: Arc<Root>) -> Pair { Pair { keep: r, extra: r } }
+extern "C" trampoline "dup_ffi" = dup;
+
+fn label_id(l: Arc<Label>) -> i64 { l.id }
+
+pub fn work(r: Arc<Root>) -> i64 {
+    let a = r.a;
+    let b = r.b;
+    let c = r.c;
+    let d = r.d;
+    let e = r.e;
+    let f = r.f;
+    let g = r.g;
+    let h = r.h;
+    label_id(h) + label_id(g) + label_id(f) + label_id(e)
+        + label_id(d) + label_id(c) + label_id(b) + label_id(a)
+}
+extern "C" trampoline "work_ffi" = work;

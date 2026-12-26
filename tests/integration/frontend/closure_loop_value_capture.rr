@@ -1,0 +1,53 @@
+// RUN: %rrc %s -o %t.o --relocation-mode pic -O aggressive
+// RUN: %cc %t.o %S/closure_loop_value_capture.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.exe
+
+// A loop calls a closure. The closure captures a value that is not an rc
+// pointer but owns one: a `[value]` record, a tuple, a `Nullable`, or a
+// `[value]` enum. Each call releases its own copy of the capture, so each
+// call must first retain the counted member.
+
+import core::intrinsic::array;
+
+struct Box(i64);
+struct [value] Pair { a: Box, b: i64 }
+enum [value] Opt { None, Some(Box) }
+
+pub fn value_record(n: i64) -> i64 {
+    let p = Pair { a: Box(1), b: 7 };
+    let f = |x: i64| x + p.b;
+    let (i, acc) = while [i = 0, acc = 0] (i < n) { (i + 1, f(acc)) };
+    acc
+}
+
+pub fn tuple(n: i64) -> i64 {
+    let p = (Box(1), 7);
+    let f = |x: i64| x + p.1;
+    let (i, acc) = while [i = 0, acc = 0] (i < n) { (i + 1, f(acc)) };
+    acc
+}
+
+pub fn nullable(n: i64) -> i64 {
+    let p: Nullable<Box> = Nullable::NonNull(Box(1));
+    let f = |x: i64| match p { Nullable::NonNull(b) => x + b.0, Nullable::Null => x };
+    let (i, acc) = while [i = 0, acc = 0] (i < n) { (i + 1, f(acc)) };
+    acc
+}
+
+pub fn value_enum(n: i64) -> i64 {
+    let p = Opt::Some(Box(1));
+    let f = |x: i64| match p { Opt::Some(b) => x + b.0, Opt::None => x };
+    let (i, acc) = while [i = 0, acc = 0] (i < n) { (i + 1, f(acc)) };
+    acc
+}
+
+pub fn fold() -> i64 {
+    let p = Pair { a: Box(1), b: 7 };
+    array::fold(array::splat<[i64; 5]>(8), 2, |s: i64, x: i64| s + x + p.b)
+}
+
+extern "C" trampoline "value_record" = value_record;
+extern "C" trampoline "tuple" = tuple;
+extern "C" trampoline "nullable" = nullable;
+extern "C" trampoline "value_enum" = value_enum;
+extern "C" trampoline "fold" = fold;

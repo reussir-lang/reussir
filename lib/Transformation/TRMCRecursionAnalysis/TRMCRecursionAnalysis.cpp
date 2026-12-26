@@ -764,22 +764,21 @@ static void rewriteOriginalToWrapper(mlir::func::FuncOp funcOp,
     block.dropAllReferences();
 
   mlir::OpBuilder builder(funcOp.getContext());
-  llvm::SmallVector<mlir::Location> argLocs(funcOp.getNumArguments(),
-                                            funcOp.getLoc());
+  mlir::Location loc = withoutSubprogram(funcOp.getLoc());
+  llvm::SmallVector<mlir::Location> argLocs(funcOp.getNumArguments(), loc);
   mlir::Block *entry = builder.createBlock(&body, body.begin(),
                                            funcOp.getArgumentTypes(), argLocs);
   while (&body.back() != entry)
     body.back().erase();
 
   builder.setInsertionPointToStart(entry);
-  mlir::Value empty =
-      ReussirCctxEmptyOp::create(builder, funcOp.getLoc(), ctxType);
+  mlir::Value empty = ReussirCctxEmptyOp::create(builder, loc, ctxType);
   llvm::SmallVector<mlir::Value> args(entry->getArguments());
   args.push_back(empty);
   auto call = mlir::func::CallOp::create(
-      builder, funcOp.getLoc(), helperName,
-      mlir::TypeRange{ctxType.getElementType()}, args);
-  mlir::func::ReturnOp::create(builder, funcOp.getLoc(), call.getResults());
+      builder, loc, helperName, mlir::TypeRange{ctxType.getElementType()},
+      args);
+  mlir::func::ReturnOp::create(builder, loc, call.getResults());
 }
 
 struct TRMCRecursionAnalysisPass

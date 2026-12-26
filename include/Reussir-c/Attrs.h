@@ -59,10 +59,12 @@ reussirDBGRecordTypeAttrGet(MlirContext context, intptr_t nMembers,
 // A debug subprogram (function) attribute: `rawName` is the source function
 // name
 // (`StringAttr`); `typeParams` an array of parameter debug-type attributes.
+// `declaration` is the position of the declaration, or an unknown location.
 MlirAttribute reussirDBGSubprogramAttrGet(MlirContext context,
                                           MlirAttribute rawName,
                                           intptr_t nTypeParams,
-                                          MlirAttribute const *typeParams);
+                                          MlirAttribute const *typeParams,
+                                          MlirLocation declaration);
 
 // A debug type for a reference-counted (boxed) value, wrapping the payload's
 // debug type. `regional` selects the box header to skip past: a shared box has

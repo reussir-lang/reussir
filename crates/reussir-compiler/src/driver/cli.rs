@@ -9,7 +9,7 @@ use reussir_backend::pipeline::{Anchor, OptLevel};
 use reussir_codegen::source::SourceCache;
 use reussir_core::drop_order::DropOrder;
 
-use super::stage::{Lto, RuntimeLinkage, SanitizerCli, Stage, VariantEncoding};
+use super::stage::{FallbackVscale, Lto, RuntimeLinkage, SanitizerCli, Stage, VariantEncoding};
 use crate::RelocMode;
 
 /// When diagnostics and tracing should carry ANSI styling.
@@ -155,10 +155,17 @@ pub(crate) struct Cli {
     /// The scale of scalable vectors on a target without them (anything but
     /// AArch64 with SVE and RISC-V with the vector extension), where
     /// `Simd<[u8; [16]]>` is compiled as a fixed vector of 16 times this many
-    /// lanes. Defaults to 4. Every package linked into one program must use
-    /// the same scale: a scalable vector in a signature has that size.
-    #[arg(long = "fallback-vscale", value_name = "N")]
-    pub(crate) fallback_vscale: Option<std::num::NonZeroU32>,
+    /// lanes. `auto` takes the scale at which that vector is one vector
+    /// register of the target: 1 for a register of 128 bits, 2 for 256 bits,
+    /// 4 for 512 bits. Every package linked into one program must use the
+    /// same scale: a scalable vector in a signature has that size. With
+    /// `auto`, that means the same target CPU and features.
+    #[arg(
+        long = "fallback-vscale",
+        value_name = "N|auto",
+        default_value = "auto"
+    )]
+    pub(crate) fallback_vscale: FallbackVscale,
 
     /// A dependency package interface: `NAME=PATH` loads the `.rri` at PATH
     /// under the package name NAME (which must match the interface's own

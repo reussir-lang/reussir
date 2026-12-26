@@ -1,15 +1,17 @@
 //! The stage chain and the emission knobs riding on it: where the pipeline
 //! can be entered and left, and the value-enum flavors of the codegen options
 //! (`--lto`, `--runtime-linkage`, `--sanitizer`,
-//! `--nullary-variant-encoding`).
+//! `--nullary-variant-encoding`, `--fallback-vscale`).
 
+use std::num::NonZeroU32;
 use std::path::Path;
+use std::str::FromStr;
 
 use reussir_backend::llvm::LtoMode;
 use reussir_backend::pipeline::NullaryVariantEncoding;
 use reussir_codegen::lower::Sanitizer;
 
-use crate::OutputKind;
+use crate::{OutputKind, TargetMachine};
 
 /// A stage on the compilation chain, ordered from source to object so a target
 /// can be compared against the input (`>=` means "reachable going forward").
@@ -145,6 +147,40 @@ impl VariantEncoding {
             }
             VariantEncoding::ArchIndependent => NullaryVariantEncoding::Immortal,
             VariantEncoding::Boxed => NullaryVariantEncoding::Boxed,
+        }
+    }
+}
+
+/// The value of `--fallback-vscale`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FallbackVscale {
+    /// The scale at which `Simd<[u8; [16]]>` is one vector register of the
+    /// target.
+    Auto,
+    /// This scale on every target.
+    Fixed(NonZeroU32),
+}
+
+impl FromStr for FallbackVscale {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "auto" => Ok(FallbackVscale::Auto),
+            number => number
+                .parse()
+                .map(FallbackVscale::Fixed)
+                .map_err(|_| format!("expected `auto` or a positive number, got `{number}`")),
+        }
+    }
+}
+
+impl FallbackVscale {
+    /// Resolves the CLI choice against the target `machine`.
+    pub(crate) fn resolve(self, machine: &TargetMachine) -> NonZeroU32 {
+        match self {
+            FallbackVscale::Auto => machine.vector_register_scale(),
+            FallbackVscale::Fixed(scale) => scale,
         }
     }
 }

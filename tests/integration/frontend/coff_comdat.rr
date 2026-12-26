@@ -22,7 +22,7 @@
 // RUN: %llvm-readobj --sections %t.coff.obj | %FileCheck %s --check-prefix=SECTIONS
 
 // A generic whose instance any other compilation unit may also emit.
-fn dup<T : Num>(x: T) -> T {
+pub fn dup<T : Num>(x: T) -> T {
     x + x
 }
 

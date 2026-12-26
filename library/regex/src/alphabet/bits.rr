@@ -10,8 +10,10 @@ pub struct [value] Bits {
     words: Simd<[u64; 4]>
 }
 
+#[inline(substitution)]
 fn zero() -> Simd<[u64; 4]> { simd::splat<Simd<[u64; 4]>>(0) }
 
+#[inline(substitution)]
 fn ones() -> Simd<[u64; 4]> { simd::splat<Simd<[u64; 4]>>(18446744073709551615) }
 
 impl Bits {
@@ -83,6 +85,7 @@ impl Bits {
         Bits { words: simd::and(self.words, simd::not(other.words)) }
     }
 
+    #[inline(substitution)]
     pub fn is_empty(self: Self) -> bool {
         let any: u64 = simd::reduce_or(self.words);
         any == 0

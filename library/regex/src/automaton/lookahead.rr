@@ -3,8 +3,9 @@
 //! A match skips the bytes of a run without a step for each. As in
 //! Paguroidea, the set is tried first, then its complement, each when its
 //! stretches cost at most four: one for a single byte and two for a longer
-//! stretch, which is the number of vectors that sixteen bytes at a time are
-//! compared with. Those vectors are kept ready, four to a state with a run.
+//! stretch, which is the number of vectors that the bytes are compared with,
+//! a vector register at a time. The bytes that those vectors repeat are
+//! kept, four to a state with a run.
 //! A set that fits neither way goes into the lookup table, which packs
 //! eight sets into 256 bytes, one bit for each set, and marks the bytes
 //! that leave the state:
@@ -34,7 +35,7 @@ import regex::automaton::arrange::Arranged;
 import regex::automaton::{encoding, native, shuffle};
 import regex::automaton::vectors::{self, Four};
 
-/// The words, vectors and tables of the runs of an automaton, one run
+/// The words, bytes and tables of the runs of an automaton, one run
 /// added after another. The lookup tables and the shuffle tables are shared
 /// by all runs, as the `GLOBAL_LUT` of Paguroidea's `LoopOptimizer` is.
 pub struct LoopOptimizer {
@@ -254,13 +255,12 @@ impl LoopOptimizer {
         self.words
     }
 
-    /// Four vectors of sixteen bytes for every run.
-    pub fn vectors(self: Self) -> [u8; ?] {
+    /// The four bytes of every run, one after another.
+    pub fn fours(self: Self) -> [u8; ?] {
         let fours = self.fours;
         let words = array::tabulate<[u32; ?]>(fours.len(), |run: i64| fours.get_or(run as u64, 0));
-        array::tabulate<[u8; ?]>(fours.len() * 64, |at: i64| {
-            let word = array::get(words, at / 64);
-            vectors::lane(word, (at as u64) % 64)
+        array::tabulate<[u8; ?]>(fours.len() * 4, |at: i64| {
+            vectors::byte_of(array::get(words, at / 4), (at % 4) as u32)
         })
     }
 

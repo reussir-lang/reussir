@@ -1,7 +1,7 @@
 //! Kernel-only lowering. Source products are flattened into SSA lists; no
 //! ownership operations, host aggregates, or scalar host instructions enter
 //! this path. Control-flow extensions share this environment and type mapping.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
 use super::ty::TypeCtx;
@@ -58,9 +58,13 @@ pub(super) struct KernelLowerer<'c, 'p, 'tcx> {
     pub(super) context: &'c Context,
     pub(super) tcx: &'p TyCtxt<'tcx>,
     pub(super) program: &'p mir::Program<'tcx>,
+    functions: super::FunctionTable<'p, 'tcx>,
+    substitutions: RefCell<super::Substitutions>,
     tys: TypeCtx<'c, 'p, 'tcx>,
     source: Option<&'p SourceCache>,
     file: Cell<FileId>,
+    /// The location of the call that the current body replaces.
+    call: Cell<Option<Location<'c>>>,
 }
 impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
     pub(super) fn new(
@@ -73,9 +77,12 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
             context,
             tcx,
             program,
+            functions: super::function_table(program),
+            substitutions: RefCell::default(),
             tys: TypeCtx::new(context, tcx, program),
             source,
             file: Cell::new(FileId::from_index(0)),
+            call: Cell::new(None),
         }
     }
     pub(super) fn loc(&self, span: Option<Span>) -> Location<'c> {
@@ -84,17 +91,17 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
             if source.is_available(file) {
                 let (sl, sc) = source.line_col(file, span.start as usize);
                 let (el, ec) = source.line_col(file, span.end as usize);
-                return Location::file_line_col_range(
-                    self.context,
-                    source.name(file),
-                    sl,
-                    sc,
-                    el,
-                    ec,
-                );
+                let position =
+                    Location::file_line_col_range(self.context, source.name(file), sl, sc, el, ec);
+                return match self.call.get() {
+                    Some(call) => Location::call_site(position, call),
+                    None => position,
+                };
             }
         }
-        Location::unknown(self.context)
+        self.call
+            .get()
+            .unwrap_or_else(|| Location::unknown(self.context))
     }
     pub(super) fn error(
         &self,
@@ -254,6 +261,7 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
         unit: CodegenUnit,
     ) -> Result<Operation<'c>> {
         self.file.set(function.file);
+        self.substitutions.borrow_mut().define(function.symbol);
         if stablehlo_token(self.context).is_none() {
             return Err(self.error(
                 super::feature_disabled_message("openxla", "kernel lowering"),
@@ -412,10 +420,9 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
                 regional,
             } => {
                 let function = self
-                    .program
                     .functions
-                    .iter()
-                    .find(|f| f.symbol == callee)
+                    .get(&callee)
+                    .copied()
                     .ok_or_else(|| self.error("unknown kernel callee", e.span))?;
                 if !function.is_kernel || regional {
                     return Err(self.error(
@@ -446,7 +453,8 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
                     .collect::<Vec<_>>();
                 self.check_values(&values, &inputs, e.span)?;
                 let results = self.types(function.return_ty)?;
-                if let Some(body) = super::intrinsic_wrapper_body(function) {
+                let substituted = self.substitutions.borrow_mut().body(function, |_| true);
+                if let Some(body) = substituted {
                     // Evaluate actual arguments once in source order, then bind
                     // the resulting SSA values in an isolated callee frame.
                     // This also preserves tuple/unit flattening across calls.
@@ -455,9 +463,13 @@ impl<'c, 'p, 'tcx> KernelLowerer<'c, 'p, 'tcx> {
                         self.check_values(&argument, &self.types(parameter.ty)?, e.span)?;
                         frame.vars.insert(parameter.var, argument);
                     }
+                    let saved_call = self.call.replace(Some(self.loc(e.span)));
                     let saved_file = self.file.replace(function.file);
+                    self.substitutions.borrow_mut().active.push(function.symbol);
                     let result = self.expr(block, &mut frame, body);
+                    self.substitutions.borrow_mut().active.pop();
                     self.file.set(saved_file);
+                    self.call.set(saved_call);
                     let values = result?;
                     self.check_values(&values, &results, e.span)?;
                     self.check_values(&values, &self.types(e.ty)?, e.span)?;

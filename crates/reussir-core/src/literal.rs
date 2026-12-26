@@ -360,6 +360,13 @@ pub fn signed_width(n: &Integer) -> u64 {
     magnitude_bits + 1
 }
 
+/// The text of `n` as an MLIR integer attribute with [`signed_width`] bits.
+/// The digits are hexadecimal, because MLIR parses decimal digits in cubic
+/// time: it multiplies the full `APInt` for each digit.
+pub fn mlir_integer_attr_text(n: &Integer) -> String {
+    format!("{n:#x} : i{}", signed_width(n))
+}
+
 /// The low 64 bits of `n`, two's complement — the value MLIR's
 /// `DenseI64ArrayAttribute` and friends want for a key that fits its type.
 pub fn low_u64(n: &Integer) -> u64 {
@@ -386,6 +393,17 @@ mod tests {
         assert_eq!(width("-128"), 8);
         assert_eq!(width("128"), 9);
         assert_eq!(width("18446744073709551616"), 66);
+    }
+
+    #[test]
+    fn mlir_integer_attr_text_is_hexadecimal() {
+        let text = |text: &str| mlir_integer_attr_text(&text.parse::<Integer>().unwrap());
+        assert_eq!(text("0"), "0x0 : i1");
+        assert_eq!(text("-1"), "-0x1 : i1");
+        assert_eq!(text("127"), "0x7f : i8");
+        assert_eq!(text("-128"), "-0x80 : i8");
+        assert_eq!(text("-129"), "-0x81 : i9");
+        assert_eq!(text("18446744073709551616"), "0x10000000000000000 : i66");
     }
 
     #[test]

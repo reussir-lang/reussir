@@ -82,7 +82,7 @@ def ReussirDebugInfoConversionPass
   let description = [{
     `reussir-lowering-debug-info` translates the Reussir `DBG*` attributes that
     ride on fused locations (subprograms, local variables, function arguments)
-    into LLVM debug-info attributes, and materializes `llvm.dbg.value` ops. It
+    into LLVM debug-info attributes, and materializes `llvm.dbg.declare` ops. It
     must run *after* `convert-to-llvm`: the conversion preserves the fused
     locations and the `reussir.dbg_func_args` attribute onto the `llvm.func`,
     and a function's debug info only survives translation once its `llvm.func`
@@ -410,12 +410,16 @@ def ReussirFixVectorScalePass
     vector type becomes the fixed type whose scalable extent is multiplied by
     it, `vector.vscale` becomes that constant, and `vector.scalable.extract`
     and `vector.scalable.insert` become the strided-slice operations on fixed
-    vectors.
+    vectors. Such a target also has no instruction that finds the first set
+    lane of a mask, so `reussir.vector.cttz_elts` becomes a count of the
+    trailing zeros of the mask as an integer.
   }];
   // The default is `DEFAULT_FALLBACK_VSCALE` of the Rust pipeline.
   let options = [Option<"scale", "scale", "unsigned", /*default=*/"4",
                         "The scale a scalable vector takes">];
   let dependentDialects = ["::mlir::arith::ArithDialect",
+                           "::mlir::LLVM::LLVMDialect",
+                           "::mlir::math::MathDialect",
                            "::mlir::vector::VectorDialect"];
 }
 

@@ -9,22 +9,22 @@
 // any allocator (mimalloc or a size-strict one alike).
 
 module @test {
-    // Same-bin (24 and 32 both in the 32-byte mimalloc bin): still a real
+    // Same-bin (72 and 80 both in the 80-byte bin): still a real
     // realloc, not a launder.
     // CHECK-LABEL: @same_bin
     // CHECK: reussir.token.realloc
     // CHECK-NOT: reussir.token.launder
-    func.func @same_bin(%t: !reussir.nullable<!reussir.token<align: 8, size: 24>>) -> !reussir.token<align: 8, size: 32> {
-        %0 = reussir.token.realloc(%t : !reussir.nullable<!reussir.token<align: 8, size: 24>>) : !reussir.token<align: 8, size: 32>
-        return %0 : !reussir.token<align: 8, size: 32>
+    func.func @same_bin(%t: !reussir.nullable<!reussir.token<align: 8, size: 72>>) -> !reussir.token<align: 8, size: 80> {
+        %0 = reussir.token.realloc(%t : !reussir.nullable<!reussir.token<align: 8, size: 72>>) : !reussir.token<align: 8, size: 80>
+        return %0 : !reussir.token<align: 8, size: 80>
     }
 
     // CHECK-LABEL: @same_bin_plain
     // CHECK: reussir.token.realloc
     // CHECK-NOT: reussir.token.launder
-    func.func @same_bin_plain(%t: !reussir.token<align: 8, size: 24>) -> !reussir.token<align: 8, size: 32> {
-        %0 = reussir.token.realloc(%t : !reussir.token<align: 8, size: 24>) : !reussir.token<align: 8, size: 32>
-        return %0 : !reussir.token<align: 8, size: 32>
+    func.func @same_bin_plain(%t: !reussir.token<align: 8, size: 72>) -> !reussir.token<align: 8, size: 80> {
+        %0 = reussir.token.realloc(%t : !reussir.token<align: 8, size: 72>) : !reussir.token<align: 8, size: 80>
+        return %0 : !reussir.token<align: 8, size: 80>
     }
 
     // CHECK-LABEL: @cross_bin

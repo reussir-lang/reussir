@@ -1,0 +1,20 @@
+// Textual MIR has no comments.
+// RUN: grep -v '^//' %s > %t.mir
+// RUN: %rrc %t.mir -O none -g --emit llvm-ir -o %t.ll
+// RUN: %FileCheck %s < %t.ll
+
+// Textual MIR can have a function without source positions. When its body
+// replaces a call, its parameter must stay in its own scope: LLVM accepts only
+// one first parameter in each function.
+// CHECK-DAG: ![[CALLEE:[0-9]+]] = distinct !DISubprogram(name: "callee",
+// CHECK-DAG: ![[CALLER:[0-9]+]] = distinct !DISubprogram(name: "caller",
+// CHECK-DAG: !DILocalVariable(name: "n", arg: 1, scope: ![[CALLEE]],
+// CHECK-DAG: !DILocalVariable(name: "n", arg: 1, scope: ![[CALLER]],
+
+0 = "callee_without_position.rr";
+
+#[inline(substitution)] pub fn @callee(v0 (n): u64) -> u64 { (v0 : u64 + 1 : u64) : u64 }
+
+pub fn @caller(v0 (n): u64) -> u64 in 0 [0..10] {
+    @callee(v0 : u64 [2..3]) : u64 [1..4]
+}

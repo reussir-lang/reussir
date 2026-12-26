@@ -570,7 +570,8 @@ static void insertAssumeUniqueAtEntry(mlir::func::FuncOp funcOp,
     mlir::BlockArgument arg = funcOp.getArgument(index);
     if (!isAssumableRcType(arg.getType()))
       continue;
-    ReussirRcAssumeUniqueOp::create(builder, funcOp.getLoc(), arg);
+    ReussirRcAssumeUniqueOp::create(builder, withoutSubprogram(funcOp.getLoc()),
+                                    arg);
   }
 }
 

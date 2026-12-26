@@ -1,5 +1,5 @@
-//! String and character literal decoding, shared by the lexer and the AST
-//! emitter.
+//! String, character and foreign block decoding, shared by the lexer and the
+//! AST emitter.
 //!
 //! The surface language follows Rust's literal escape grammar (`\n`, `\xNN`,
 //! `\u{...}`, ...), implemented by [`litrs`]. The lexer validates candidate
@@ -38,4 +38,41 @@ pub fn unescape_string(raw: &str) -> String {
 /// [`parse_char`] accepts.
 pub fn unescape_char(raw: &str) -> char {
     parse_char(raw).expect("lexer-validated character literal")
+}
+
+/// Decode the text of a foreign block the lexer has already validated:
+/// `[{[{` gives `[{`, and `}]}]` gives `}]`.
+pub fn unescape_foreign(raw: &str) -> String {
+    raw.replace("[{[{", "[{").replace("}]}]", "}]")
+}
+
+/// The offset in the raw text of a foreign block for `offset` in its decoded
+/// text. A `[{` or `}]` in the decoded text always comes from an escape, which
+/// is two bytes longer.
+pub fn foreign_raw_offset(decoded: &str, offset: usize) -> usize {
+    let escapes = decoded.as_bytes()[..offset]
+        .windows(2)
+        .filter(|pair| matches!(*pair, b"[{" | b"}]"))
+        .count();
+    offset + 2 * escapes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foreign_block_text() {
+        let raw = "{ f([Point {x: 1}]}]) /* [[{[{ */ }";
+        let decoded = unescape_foreign(raw);
+        assert_eq!(decoded, "{ f([Point {x: 1}]) /* [[{ */ }");
+        for text in ["f(", ")", "/*", "*/"] {
+            assert_eq!(
+                foreign_raw_offset(&decoded, decoded.find(text).unwrap()),
+                raw.find(text).unwrap(),
+                "{text}"
+            );
+        }
+        assert_eq!(foreign_raw_offset(&decoded, decoded.len()), raw.len());
+    }
 }

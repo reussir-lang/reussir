@@ -13,10 +13,11 @@
 //! (and any region swap) on return.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use rapidhash::RapidHashMap;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use reussir_backend::builders;
 use reussir_backend::dialect;
@@ -42,7 +43,7 @@ use reussir_core::full::ownership::{
 use reussir_core::intrinsic::{ArrayFn, CellFn, IntrinsicOp};
 use reussir_core::literal::{self, Integer};
 use reussir_core::semi::const_eval::{ConstScalar, ConstValue, is_const_scalar_ty};
-use reussir_core::semi::hir::{ArithOp, CmpOp, ExprId, VarId};
+use reussir_core::semi::hir::{ArithOp, CmpOp, ExprId, InlineMode, VarId};
 use reussir_core::semi::ty::{Flexivity, IntTy, Ty, TyCtxt, TyKind};
 use reussir_core::surface::{Span, Visibility};
 use reussir_core::utils::string::StringToken;
@@ -51,6 +52,7 @@ use smallvec::SmallVec;
 
 use crate::source::{FileId, SourceCache};
 
+use super::debug::DebugScope;
 use super::ty::{TypeCtx, field_link_element, is_unit, num_class, regional_capability};
 use super::{LinkagePolicy, LoweringError, Result, err};
 
@@ -260,14 +262,20 @@ pub(super) struct Lowerer<'c, 'p, 'tcx> {
     pub(super) program: &'p mir::Program<'tcx>,
     pub(super) tys: TypeCtx<'c, 'p, 'tcx>,
     records: RecordTable<'tcx>,
-    kernel_functions: FxHashSet<mir::Symbol>,
+    functions: super::FunctionTable<'p, 'tcx>,
+    /// The `#[inline]` functions that this module refers to, in the order of
+    /// their first use. The module defines each of them (see
+    /// [`super::LinkagePolicy`]).
+    inline_uses: RefCell<IndexSet<mir::Symbol, FxBuildHasher>>,
     /// Resolves MIR byte spans to file/line/column; `None` lowers to `unknown`
     /// locations.
     pub(super) source: Option<&'p SourceCache>,
     /// Resolves interned source names for debug info; `Some` (with `source`)
     /// enables DWARF variable/type emission. See [`debug`](super::debug).
     pub(super) names: Option<&'p dyn Resolver<TokenKey>>,
-    ownership: RefCell<OwnershipTable>,
+    ownership: RefCell<Rc<OwnershipTable>>,
+    /// The tables of the functions that replaced a call.
+    substituted_ownership: RefCell<FxHashMap<mir::Symbol, Rc<OwnershipTable>>>,
     var_tys: RefCell<FxHashMap<VarId, Ty<'tcx>>>,
     /// Ground types of the temporary expressions currently held in
     /// [`Env::temps`], so a reference-count op the ownership pass keyed to such a
@@ -278,18 +286,23 @@ pub(super) struct Lowerer<'c, 'p, 'tcx> {
     /// node), so every op a node emits shares that node's source position.
     cur_loc: RefCell<Location<'c>>,
     /// The file the current function's spans index (functions from different
-    /// files share one module); set by [`function`](Self::function) and, for
-    /// a trampoline, by [`trampoline_location`](Self::trampoline_location).
+    /// files share one module); set by [`function`](Self::function).
     pub(super) cur_file: std::cell::Cell<FileId>,
     cur_symbol: std::cell::Cell<Option<mir::Symbol>>,
+    /// The function that [`location`](Self::location) puts each position in.
+    pub(super) scope: std::cell::Cell<DebugScope<'c>>,
+    /// Keep each call as a call. Source coverage counts the lines of a function
+    /// in the function itself.
+    keep_calls: bool,
+    substitutions: RefCell<super::Substitutions>,
+    /// Whether a `region.run` encloses the current block, also from outside a
+    /// closure body.
+    in_region_run: std::cell::Cell<bool>,
     /// The codegen unit being emitted; functions outside it lower to
     /// declarations (see [`super::CodegenUnit`]).
     unit: super::CodegenUnit,
-    /// Record symbols whose debug composite is currently being built — the
-    /// recursion guard for [`debug`](super::debug). A type that reaches itself
-    /// (directly or through a boxed field) is emitted as a memberless
-    /// forward-declared composite instead of expanding forever.
-    pub(super) dbg_building: RefCell<FxHashSet<mir::Symbol>>,
+    /// The debug types built so far (see [`debug`](super::debug)).
+    pub(super) dbg_types: super::debug::DebugTypeCache<'c, 'tcx>,
     /// String-literal payloads by token, for `str.select` pattern emission.
     string_payloads: RapidHashMap<StringToken, &'p str>,
     /// How definitions map to LLVM linkage (see [`LinkagePolicy`]).
@@ -316,22 +329,23 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             program,
             tys: TypeCtx::new(context, tcx, program),
             records: RecordTable::from_records(&program.records),
-            kernel_functions: program
-                .functions
-                .iter()
-                .filter(|f| f.is_kernel)
-                .map(|f| f.symbol)
-                .collect(),
+            functions: super::function_table(program),
+            inline_uses: RefCell::default(),
             source,
             names,
-            ownership: RefCell::new(OwnershipTable::default()),
+            ownership: RefCell::default(),
+            substituted_ownership: RefCell::default(),
             var_tys: RefCell::new(FxHashMap::default()),
             temp_tys: RefCell::new(FxHashMap::default()),
             cur_loc: RefCell::new(Location::unknown(context)),
             cur_file: std::cell::Cell::new(FileId::ROOT),
             cur_symbol: std::cell::Cell::new(None),
+            scope: std::cell::Cell::default(),
+            keep_calls: false,
+            substitutions: RefCell::default(),
+            in_region_run: std::cell::Cell::new(false),
             unit: super::CodegenUnit { index: 0, count: 1 },
-            dbg_building: RefCell::new(FxHashSet::default()),
+            dbg_types: super::debug::DebugTypeCache::new(),
             string_payloads: program
                 .string_literals
                 .iter()
@@ -348,9 +362,51 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         self
     }
 
+    /// Whether each module that uses `func` defines it, instead of the home
+    /// unit only. The JIT resolves a symbol across modules, so it does not
+    /// copy a function.
+    pub(super) fn defined_by_use(&self, func: &mir::Function<'tcx>) -> bool {
+        func.inline.is_some()
+            && func.body.is_some()
+            && !func.is_kernel
+            && self.linkage
+                == LinkagePolicy::Aot {
+                    dedup_instances: true,
+                }
+    }
+
+    /// Whether no other object can define `func` or refer to it. All its calls
+    /// are then in this module, so a pass can change the body for them.
+    fn is_local(&self, func: &mir::Function<'tcx>) -> bool {
+        func.visibility == Visibility::Private && !func.mono_exported && !self.unit.is_split()
+    }
+
+    /// Record that the module refers to the function `symbol`.
+    pub(super) fn use_function(&self, symbol: mir::Symbol) {
+        if let Some(func) = self.functions.get(&symbol)
+            && self.defined_by_use(func)
+        {
+            self.inline_uses.borrow_mut().insert(symbol);
+        }
+    }
+
+    /// The function of the use `index`, counted from the first one. A
+    /// definition can add more uses.
+    pub(super) fn inline_use(&self, index: usize) -> Option<&'p mir::Function<'tcx>> {
+        let symbol = *self.inline_uses.borrow().get_index(index)?;
+        self.functions.get(&symbol).copied()
+    }
+
     /// Set the sanitizer attribute strings each emitted definition carries.
     pub(super) fn with_sanitize_attrs(mut self, attrs: Vec<&'static str>) -> Self {
         self.sanitize_attrs = attrs;
+        self
+    }
+
+    /// Prepare the module for source coverage (see
+    /// [`keep_calls`](Self::keep_calls)).
+    pub(super) fn with_source_coverage(mut self, source_coverage: bool) -> Self {
+        self.keep_calls = source_coverage;
         self
     }
 
@@ -365,14 +421,21 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         *self.cur_loc.borrow()
     }
 
-    /// Resolve a MIR span (an offset into the current function's file) to a
-    /// `FileLineColRange`, or `unknown` without a source cache or span — or when
-    /// the file's content could not be obtained (a re-ingested dump whose
-    /// source is virtual or missing), since offsets then resolve to nothing.
+    /// The location of a MIR span of the current function, in its
+    /// [`scope`](Self::scope).
     pub(super) fn location(&self, span: Option<Span>) -> Location<'c> {
+        self.scope
+            .get()
+            .locate(self.context, self.position(self.cur_file.get(), span))
+    }
+
+    /// Resolve a MIR span (an offset into `file`) to a `FileLineColRange`, or
+    /// `unknown` without a source cache or span — or when the file's content
+    /// could not be obtained (a re-ingested dump whose source is virtual or
+    /// missing), since offsets then resolve to nothing.
+    pub(super) fn position(&self, file: FileId, span: Option<Span>) -> Location<'c> {
         match (self.source, span) {
-            (Some(cache), Some(span)) if cache.is_available(self.cur_file.get()) => {
-                let file = self.cur_file.get();
+            (Some(cache), Some(span)) if cache.is_available(file) => {
                 let (start_line, start_col) = cache.line_col(file, span.start as usize);
                 let (end_line, end_col) = cache.line_col(file, span.end as usize);
                 Location::file_line_col_range(
@@ -408,6 +471,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         // `location` below resolves against it.
         self.cur_file.set(func.file);
         self.cur_symbol.set(Some(func.symbol));
+        self.scope.set(self.function_scope(func));
+        self.substitutions.borrow_mut().define(func.symbol);
         if func.is_kernel {
             return Err(LoweringError::at_source(
                 "a kernel function must use kernel SSA lowering",
@@ -443,13 +508,14 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
 
         // A partitioned build emits the body only in the function's home
         // unit; everywhere else the symbol is a declaration the linker
-        // resolves across objects.
+        // resolves across objects. An `#[inline]` function has no home unit.
         let symbol = self.program.symbol(func.symbol);
-        let emit_body = self.unit.is_home(symbol);
+        let emit_body = self.defined_by_use(func) || self.unit.is_home(symbol);
 
         // Reset the per-function side-tables, then run the ownership analysis for
         // this body so the tree-walk can emit each node's reference-count ops.
-        *self.ownership.borrow_mut() = analyze_function(self.tcx, func, &self.records);
+        self.ownership
+            .replace(Rc::new(analyze_function(self.tcx, func, &self.records)));
         self.var_tys.borrow_mut().clear();
         self.temp_tys.borrow_mut().clear();
 
@@ -490,9 +556,11 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         }
 
         // A `private` function carries an explicit `sym_visibility` attribute;
-        // the printer renders it as the `private` keyword. A partitioned build
-        // promotes every *defined* function to external visibility — a private
-        // symbol could not be called from another unit — while a body-less
+        // the printer renders it as the `private` keyword. Only a local
+        // function has it: `sccp` changes the body of a private function for
+        // the arguments of the calls in this module, but the linker can keep a
+        // mergeable definition for the calls of other objects
+        // (*agentic-note*: design-rri-inline-functions). A body-less
         // declaration must be `private` (an MLIR `func.func` rule; its LLVM
         // linkage is external either way, which is what cross-unit resolution
         // needs).
@@ -510,12 +578,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 Attribute::unit(self.context),
             ));
         }
-        if !emit_body
-            || func.body.is_none()
-            || (func.visibility == Visibility::Private
-                && !func.mono_exported
-                && !self.unit.is_split())
-        {
+        if !emit_body || func.body.is_none() || self.is_local(func) {
             attributes.push((
                 Identifier::new(self.context, "sym_visibility"),
                 StringAttribute::new(self.context, "private").into(),
@@ -532,10 +595,17 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         // LLVM's sanitizer passes only instrument plain memory accesses in
         // functions carrying them. A declaration needs none — its home unit
         // annotates the body.
-        if emit_body && !self.sanitize_attrs.is_empty() {
-            let strings: Vec<Attribute> = self
-                .sanitize_attrs
-                .iter()
+        let inline_hint = func
+            .inline
+            .filter(|&mode| mode == InlineMode::Normal)
+            .map(|_| "inlinehint");
+        if emit_body
+            && func.body.is_some()
+            && (inline_hint.is_some() || !self.sanitize_attrs.is_empty())
+        {
+            let strings: Vec<Attribute> = inline_hint
+                .into_iter()
+                .chain(self.sanitize_attrs.iter().map(|a| a.as_ref()))
                 .map(|a| StringAttribute::new(self.context, a).into())
                 .collect();
             attributes.push((
@@ -732,49 +802,42 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     /// widening the MIR itself.
     fn llvm_linkage(&self, func: &mir::Function<'tcx>) -> Option<&'static str> {
         let symbol = self.program.symbol(func.symbol);
+        let defined_by_use = self.defined_by_use(func);
         // Declarations — body-less functions, and every function outside its
         // home codegen unit — stay plain external for cross-object resolution.
-        if func.body.is_none() || !self.unit.is_home(symbol) {
+        if func.body.is_none() || !(defined_by_use || self.unit.is_home(symbol)) {
             return None;
         }
-        match self.linkage {
-            LinkagePolicy::Jit => None,
-            LinkagePolicy::Aot { dedup_instances } => {
-                if self
-                    .program
-                    .ffi_trait_glue
-                    .iter()
-                    .any(|glue| glue.target == func.symbol)
-                {
-                    dedup_instances.then_some("weak_odr")
-                } else if symbol.starts_with("_RI") {
-                    // Another compilation unit may instantiate the same
-                    // generic — emit the definition as mergeable. This holds
-                    // for private generics too: a pub generic caller can force
-                    // their instantiation from downstream units. `weak_odr`
-                    // rather than `linkonce_odr`: the home unit of a
-                    // partitioned build may hold no reference of its own to
-                    // the instance (only sibling units do), and a
-                    // `linkonce_odr` definition with no local use is fair
-                    // game for GlobalDCE — the definition must survive to
-                    // satisfy the other units' external declarations.
-                    dedup_instances.then_some("weak_odr")
-                } else if func.visibility == Visibility::Private
-                    && !func.mono_exported
-                    && !self.unit.is_split()
-                {
-                    // Mirrors the `sym_visibility` promotion above: in a
-                    // partitioned build any other unit may call this symbol,
-                    // so the definition must stay externally linkable. A
-                    // `mono_export` function keeps its external symbol even
-                    // in a single unit: a foreign package instantiating a
-                    // generic body of this package calls it across the link
-                    // (see `mir::Function::mono_exported`).
-                    Some("internal")
-                } else {
-                    None
-                }
-            }
+        let LinkagePolicy::Aot { dedup_instances } = self.linkage else {
+            return None;
+        };
+        if self.is_local(func) {
+            return Some("internal");
+        }
+        if defined_by_use {
+            return Some("linkonce_odr");
+        }
+        // Another compilation unit may instantiate the same generic, or emit
+        // the same trait glue — emit the definition as mergeable. This holds
+        // for a private generic too: a pub generic caller can force its
+        // instantiation from downstream packages.
+        let is_instance = symbol.starts_with("_RI")
+            || self
+                .program
+                .ffi_trait_glue
+                .iter()
+                .any(|glue| glue.target == func.symbol);
+        if !is_instance || !dedup_instances {
+            return None;
+        }
+        // The home unit of a partitioned build may hold no reference of its
+        // own to the instance (only sibling units do), and a `linkonce_odr`
+        // definition with no local use is fair game for GlobalDCE. With one
+        // unit, each object that calls a private instance defines it.
+        if func.visibility == Visibility::Private && !self.unit.is_split() {
+            Some("linkonce_odr")
+        } else {
+            Some("weak_odr")
         }
     }
 
@@ -1250,25 +1313,28 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 args,
                 regional,
             } => {
-                if self.kernel_functions.contains(callee) {
+                let function = self.functions.get(callee).copied();
+                if function.is_some_and(|function| function.is_kernel) {
                     return Err(LoweringError::at_source(
                         "kernel launching is not available; a host-to-kernel call cannot be lowered as an ordinary function call",
                         self.cur_file.get(),
                         e.span,
                     ));
                 }
-                if !regional
-                    && let Some(function) = self
-                        .program
-                        .functions
-                        .iter()
-                        .find(|function| function.symbol == *callee)
-                    && let Some(body) = super::intrinsic_wrapper_body(function)
+                // A `regional` callee takes the enclosing region as an implicit
+                // leading argument.
+                let region = if *regional {
+                    Some(env.region.ok_or_else(|| {
+                        LoweringError("regional call outside a region scope".into())
+                    })?)
+                } else {
+                    None
+                };
+                if let Some(function) = function
+                    && let Some(body) = self.substituted_body(function)
                 {
                     if args.len() != function.params.len() {
-                        return err(
-                            "intrinsic wrapper argument count does not match its signature",
-                        );
+                        return err("call argument count does not match the signature");
                     }
                     // Argument evaluation belongs to the caller. Ownership of
                     // the bound values belongs to a fresh callee frame, with
@@ -1277,18 +1343,26 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                     for arg in args.iter() {
                         arguments.push(self.expr(block, env, arg)?);
                     }
-                    // Reuse immutable type/record tables. Only per-function
-                    // state is swapped, avoiding an entire program scan for
-                    // each small wrapper call. Restore it on errors as well.
-                    let saved_ownership =
-                        self.ownership
-                            .replace(analyze_function(self.tcx, function, &self.records));
+                    // Only the state of a function is swapped. Restore it on
+                    // errors as well.
+                    let ownership = self
+                        .substituted_ownership
+                        .borrow_mut()
+                        .entry(function.symbol)
+                        .or_insert_with(|| {
+                            Rc::new(analyze_function(self.tcx, function, &self.records))
+                        })
+                        .clone();
+                    let saved_ownership = self.ownership.replace(ownership);
                     let saved_vars = self.var_tys.replace(FxHashMap::default());
                     let saved_temps = self.temp_tys.replace(FxHashMap::default());
                     let saved_file = self.cur_file.replace(function.file);
                     let saved_symbol = self.cur_symbol.replace(Some(function.symbol));
+                    let saved_scope = self.scope.replace(self.callee_scope(function));
+                    self.substitutions.borrow_mut().active.push(function.symbol);
                     let result = (|| {
-                        let mut frame = Env::new(None, false);
+                        self.tag_arguments(function, arguments.iter().copied().flatten());
+                        let mut frame = Env::new(region, false);
                         for (parameter, argument) in function.params.iter().zip(arguments) {
                             self.bind_var_ty(parameter.var, parameter.ty);
                             match argument {
@@ -1300,29 +1374,24 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                                 }
                                 None if is_unit(parameter.ty) => {}
                                 _ => {
-                                    return err(
-                                        "intrinsic wrapper argument type does not match its signature",
-                                    );
+                                    return err("call argument type does not match the signature");
                                 }
                             }
                         }
                         self.expr(block, &mut frame, body)
                     })();
+                    self.substitutions.borrow_mut().active.pop();
                     self.cur_file.set(saved_file);
                     self.cur_symbol.set(saved_symbol);
+                    self.scope.set(saved_scope);
                     self.temp_tys.replace(saved_temps);
                     self.var_tys.replace(saved_vars);
                     self.ownership.replace(saved_ownership);
                     return result;
                 }
-                // A `regional` callee takes the enclosing region as an implicit
-                // leading argument; thread it ahead of the source arguments.
+                self.use_function(*callee);
                 let mut operands = Vec::with_capacity(args.len() + usize::from(*regional));
-                if *regional {
-                    operands.push(env.region.ok_or_else(|| {
-                        LoweringError("regional call outside a region scope".into())
-                    })?);
-                }
+                operands.extend(region);
                 // Erasure does not erase evaluation: unit-valued arguments
                 // still run in source order before the call.
                 for a in args.iter() {
@@ -1710,6 +1779,18 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         }
     }
 
+    /// The body that replaces a call to `function` in the current block. Two
+    /// bodies need their own function: a launch is outlined one time for its
+    /// function, and a `region.run` cannot enclose another one.
+    fn substituted_body(&self, function: &mir::Function<'tcx>) -> Option<&'tcx Expr<'tcx>> {
+        if self.keep_calls {
+            return None;
+        }
+        self.substitutions.borrow_mut().body(function, |shape| {
+            !shape.has_launch && !(shape.has_region_run && self.in_region_run.get())
+        })
+    }
+
     /// Lower a `region-run` scope to `reussir.region.run`.
     ///
     /// The body lowers into a fresh region whose entry block takes the arena
@@ -1741,7 +1822,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         // The body sees the enclosing locals but allocates into this region's own
         // arena handle; its bindings and the swapped-in region are rewound when
         // the scope returns, before the block is moved into its region below.
-        env.subscope(|scope| {
+        let saved_in_region_run = self.in_region_run.replace(true);
+        let lowered = env.subscope(|scope| {
             scope.region = Some(region_arg);
             let value = self.expr(&body_block, scope, body)?;
             if unit {
@@ -1752,7 +1834,9 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 body_block.append_operation(builders::region_yield(Some(v), loc));
             }
             Ok::<_, LoweringError>(())
-        })?;
+        });
+        self.in_region_run.set(saved_in_region_run);
+        lowered?;
         let body_region = Region::new();
         body_region.append_block(body_block);
         let op = block.append_operation(builders::region_run(result_ty, body_region, loc));
@@ -4775,52 +4859,15 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 let reduce = |kind, vector, ty| {
                     builders::vector_reduction(self.context, kind, vector, ty, None, loc)
                 };
-                match (func, scalable) {
-                    (SimdFn::Any, _) => reduce(Kind::Or, mask, i1),
-                    (SimdFn::All, _) => reduce(Kind::And, mask, i1),
-                    (SimdFn::Count, _) => {
+                match func {
+                    SimdFn::Any => reduce(Kind::Or, mask, i1),
+                    SimdFn::All => reduce(Kind::And, mask, i1),
+                    SimdFn::Count => {
                         let ones = self.append(block, arith::extui(mask, counters, loc));
                         let total = self.append(block, reduce(Kind::Add, ones, i32_ty));
                         arith::extui(total, result, loc)
                     }
-                    (SimdFn::FirstSet, false) => {
-                        use std::cmp::Ordering;
-                        // A fixed mask is one integer with a bit per lane,
-                        // so its first set lane is that integer's count of
-                        // trailing zeros, which is every bit when none is
-                        // set.
-                        let bits_ty: Type = IntegerType::new(self.context, lanes as u32).into();
-                        let word_ty = reussir_backend::dialect::ty::vector(bits_ty, &[1], false);
-                        let word = self.append(block, builders::vector_bitcast(mask, word_ty, loc));
-                        let bits = self.append(
-                            block,
-                            builders::vector_extract(
-                                self.context,
-                                word,
-                                &[VectorPosition::Static(0)],
-                                bits_ty,
-                                loc,
-                            ),
-                        );
-                        let first = super::math::math_operation(
-                            self.context,
-                            reussir_core::intrinsic::MathFn::Cttz,
-                            &[bits],
-                            bits_ty,
-                            None,
-                            loc,
-                        );
-                        // The result is a `u64`.
-                        match lanes.cmp(&64) {
-                            Ordering::Less => arith::extui(self.append(block, first), result, loc),
-                            Ordering::Equal => first,
-                            Ordering::Greater => {
-                                arith::trunci(self.append(block, first), result, loc)
-                            }
-                        }
-                    }
-                    // A scalable mask has no integer type of its width.
-                    (SimdFn::FirstSet, true) => builders::vector_cttz_elts(mask, result, loc),
+                    SimdFn::FirstSet => builders::vector_cttz_elts(mask, result, loc),
                     _ => return err("vector operation reached lowering unelaborated"),
                 }
             }

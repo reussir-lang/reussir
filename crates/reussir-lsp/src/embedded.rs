@@ -47,11 +47,8 @@ pub(crate) enum EmbeddedLanguage {
     Mlir,
 }
 
-pub(crate) fn highlight(
-    source: &str,
-    source_offset: usize,
-    language: EmbeddedLanguage,
-) -> Vec<RawSemanticToken> {
+/// The offsets of the tokens are relative to `source`.
+pub(crate) fn highlight(source: &str, language: EmbeddedLanguage) -> Vec<RawSemanticToken> {
     let (owned_source, kept_start, kept_end) = match language {
         EmbeddedLanguage::RustBody => {
             const PREFIX: &str = "fn __reussir_embedded() {\n";
@@ -114,8 +111,8 @@ pub(crate) fn highlight(
                 }
                 if let Some((kind, modifiers)) = capture_style(capture) {
                     output.push(RawSemanticToken {
-                        start: source_offset + start - kept_start,
-                        end: source_offset + end - kept_start,
+                        start: start - kept_start,
+                        end: end - kept_start,
                         kind,
                         modifiers,
                     });

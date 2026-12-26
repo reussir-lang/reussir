@@ -64,7 +64,10 @@ inline constexpr llvm::StringRef kSanitizeAttr = "reussir.sanitize";
 
 // Whether `op` is a manual count change (`unsafe` on `rc.inc`/`rc.dec`, or on
 // the `rc.fetch`/`rc.fetch_sub` of an expanded manual release). Ownership
-// optimizations must neither remove it nor move a count change across it.
+// optimizations must neither remove it nor pair it with a different count
+// change. A pass that has no rule for a manual retain (`isUnsafeRcRetain`)
+// also moves no count change across it.
+// *agentic-note*: design-manual-count-change
 inline bool isUnsafeRcOperation(mlir::Operation *op) {
   if (auto inc = llvm::dyn_cast<ReussirRcIncOp>(op))
     return inc.getUnsafe();
@@ -75,6 +78,20 @@ inline bool isUnsafeRcOperation(mlir::Operation *op) {
   if (auto fetchSub = llvm::dyn_cast<ReussirRcFetchSubOp>(op))
     return fetchSub.getUnsafe();
   return false;
+}
+
+// Whether `op` is a manual retain. It releases no reference, so a different
+// retain can move past it, and a retain and a release on its two sides can
+// cancel.
+inline bool isUnsafeRcRetain(mlir::Operation *op) {
+  auto inc = llvm::dyn_cast<ReussirRcIncOp>(op);
+  return inc && inc.getUnsafe();
+}
+
+// Whether `op` is a manual release, or a part of its expanded form. It can
+// free its object as each release can, so no retain moves past it.
+inline bool isUnsafeRcRelease(mlir::Operation *op) {
+  return isUnsafeRcOperation(op) && !llvm::isa<ReussirRcIncOp>(op);
 }
 
 // Appends the module's sanitizer attribute strings (if any) to `func`'s

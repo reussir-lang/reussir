@@ -1,0 +1,20 @@
+// Two packages compile the same generic function, which creates a closure.
+// Devirtualization keeps the functions of the closure local to each object, so
+// the two objects link.
+
+// RUN: %rrc --package-root %S/closure_wpd_packages_dep --package-name dep --emit rri -o %t.rri
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit llvm-ir -O aggressive -o %t.ll
+// RUN: %FileCheck %s < %t.ll
+// CHECK-NOT: .llvm.merged
+// CHECK: define internal {{.*}}$closure8evaluate"(
+// CHECK-NOT: .llvm.merged
+
+// RUN: %rrc --package-root %S/closure_wpd_packages_dep --package-name dep -O aggressive --relocation-mode pic -o %t.dep.o
+// RUN: %rrc %s --package-name app --extern dep=%t.rri -O aggressive --relocation-mode pic -o %t.o
+// RUN: %cc %t.o %t.dep.o %S/closure_wpd_packages.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.exe
+
+pub fn total(count: u64) -> u64 {
+    dep::first(count) + dep::run<u64>(dep::steps<u64>(count, count), 2)
+}
+extern "C" trampoline "closure_wpd_packages_total" = total;

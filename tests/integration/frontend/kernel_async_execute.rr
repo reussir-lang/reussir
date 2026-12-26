@@ -18,6 +18,6 @@ pub fn run(x: Tensor<[f32; 8]>) -> (Tensor<[f32; 8]>, Tensor<[f32; 8]>) {
     (delivered, unmatched.done())
 }
 
-// The normal public generic core method is a private instantiated helper.
+// The body of the generic core method replaces the call; its instance stays private.
 // METHOD-DAG: func.func private @_RI{{.*}}6Future4done
 // METHOD-NOT: call @_RI{{.*}}6Future4done

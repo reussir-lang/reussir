@@ -1,0 +1,37 @@
+// Each codegen unit that calls an `#[inline]` function compiles its own copy.
+// The copies share their counters, so four units give the same report as one
+// unit.
+
+// REQUIRES: profile-runtime
+// RUN: %rrc %s --package-name units --instrument-coverage --emit executable --relocation-mode pic -o %t.1.exe %rrc_linker
+// RUN: %rrc %s --package-name units --instrument-coverage --emit executable --relocation-mode pic --codegen-units 4 -o %t.4.exe %rrc_linker
+// RUN: env LLVM_PROFILE_FILE=%t.1.profraw %t.1.exe
+// RUN: env LLVM_PROFILE_FILE=%t.4.profraw %t.4.exe
+// RUN: %llvm-profdata merge -sparse %t.1.profraw -o %t.1.profdata
+// RUN: %llvm-profdata merge -sparse %t.4.profraw -o %t.4.profdata
+// RUN: %llvm-cov show %t.1.exe -instr-profile=%t.1.profdata %s > %t.1.show
+// RUN: %llvm-cov show %t.4.exe -instr-profile=%t.4.profdata %s > %t.4.show
+// RUN: diff %t.1.show %t.4.show
+// RUN: %llvm-cov export -format=text %t.4.exe -instr-profile=%t.4.profdata | %FileCheck %s
+// CHECK-DAG: "count":4,{{[^}]*}}"name":"_RNvC5units5clamp"
+// CHECK-DAG: "count":0,{{[^}]*}}"name":"_RNvC5units6unused"
+// CHECK-DAG: "functions":{"count":6,"covered":5
+
+#[inline]
+fn clamp(n: u64) -> u64 {
+    if n > 100 { 100 } else { n }
+}
+
+#[inline]
+fn unused(n: u64) -> u64 {
+    if n > 100 { clamp(n) } else { n }
+}
+
+pub fn first(n: u64) -> u64 { clamp(n) + 1 }
+pub fn second(n: u64) -> u64 { clamp(n * 2) }
+pub fn third(n: u64) -> u64 { clamp(n * 3) + clamp(n * 40) }
+
+#[main]
+pub fn entry() {
+    let n = first(5) + second(5) + third(5);
+}

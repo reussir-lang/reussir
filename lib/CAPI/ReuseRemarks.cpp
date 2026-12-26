@@ -43,6 +43,8 @@
 #include <mlir/IR/Location.h>
 #include <mlir/IR/Remarks.h>
 
+#include "Reussir/IR/ReussirAttrs.h"
+
 namespace {
 
 using LocationId = uint32_t;
@@ -257,6 +259,8 @@ private:
       appendKeyPart(key, callee.canonicalKey);
       appendKeyPart(key, caller.canonicalKey);
     } else if (auto fused = llvm::dyn_cast<mlir::FusedLoc>(loc)) {
+      if (reussir::getVariableTag(loc))
+        return internLocation(reussir::withoutVariables(loc));
       llvm::SmallVector<InternedLocation, 2> children;
       for (mlir::Location child : fused.getLocations()) {
         children.push_back(internLocation(child));

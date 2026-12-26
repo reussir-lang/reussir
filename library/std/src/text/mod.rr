@@ -147,12 +147,15 @@ impl TextView {
     pub fn base(self: Self) -> Text { self.base }
 
     /// Returns the byte offset into the underlying text.
+    #[inline]
     pub fn offset(self: Self) -> u64 { self.offset }
 
     /// Returns the byte length of the view. O(1).
+    #[inline]
     pub fn len(self: Self) -> u64 { self.length }
 
     /// Returns whether the view has no remaining bytes. O(1).
+    #[inline]
     pub fn is_empty(self: Self) -> bool { self.len() == 0 }
 
     /// Returns the pointer to the first byte of the view. The pointer does

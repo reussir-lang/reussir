@@ -47,7 +47,7 @@ pub fn pack(arranged: Arranged, shared: Columns, runs: LoopOptimizer, sets: Byte
     });
     let winner_cells = array::tabulate<[u32; ?]>(array::get(starts, 5), |place: i64| array::get(rules, place));
     let word_cells = array::tabulate<[u64; ?]>(words.len(), |at: i64| words.get_or(at as u64, 0));
-    let vector_cells = runs.vectors();
+    let four_cells = runs.fours();
     let mark_cells = array::tabulate<[u8; ?]>(marks.len(), |at: i64| marks.get_or(at as u64, 0));
     let pair_cells = array::tabulate<[u8; ?]>(pairs.len(), |at: i64| pairs.get_or(at as u64, 0));
     Automaton {
@@ -59,7 +59,7 @@ pub fn pack(arranged: Arranged, shared: Columns, runs: LoopOptimizer, sets: Byte
         winners: winner_cells,
         runs: encoding::cell(first_run as u32, shift as u32, 0),
         run_words: word_cells,
-        vectors: vector_cells,
+        fours: four_cells,
         lookup: mark_cells,
         nibbles: pair_cells,
         start: encoding::cell(start as u32, shift as u32, array::get(kinds, start as i64))

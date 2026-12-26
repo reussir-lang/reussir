@@ -20,7 +20,7 @@
 
 use reussir_syntax::import::import_bindings;
 use reussir_syntax::kind::{ResolvedNode, ResolvedToken, SyntaxKind, TokenKey};
-use reussir_syntax::literal::{unescape_char, unescape_string};
+use reussir_syntax::literal::{unescape_char, unescape_foreign, unescape_string};
 use smallvec::{SmallVec, smallvec};
 
 use crate::literal::{self, FloatLit, Integer};
@@ -271,7 +271,7 @@ fn expr_children(node: &ResolvedNode) -> impl Iterator<Item = &ResolvedNode> {
 fn name_after(node: &ResolvedNode, kw: SyntaxKind) -> &ResolvedToken {
     let mut seen = false;
     for t in tokens(node) {
-        if t.kind() == kw {
+        if !seen && t.kind() == kw {
             seen = true;
         } else if seen && t.kind().is_ident_like() {
             return t;
@@ -1041,7 +1041,7 @@ impl Expr {
 fn let_name(node: &ResolvedNode) -> Option<&ResolvedToken> {
     let mut seen = false;
     for t in tokens(node) {
-        if t.kind() == LetKw {
+        if !seen && t.kind() == LetKw {
             seen = true;
         } else if seen && t.kind().is_ident_like() {
             return Some(t);
@@ -1066,7 +1066,8 @@ pub struct Attribute {
 }
 
 /// An opaque foreign source block (`[{ ... }]`); `body` includes the
-/// surrounding braces.
+/// surrounding braces. Its escapes are decoded, so it can be shorter than
+/// `body_span`.
 #[derive(Clone, Debug)]
 pub struct SourceBlock {
     pub body: String,
@@ -1133,7 +1134,7 @@ pub struct ExternTrampoline {
     pub ty_args: SmallVec<[Type; 2]>,
 }
 
-/// An opaque MLIR transform script. `body` includes its surrounding braces.
+/// An opaque MLIR transform script. `body` is the same as in [`SourceBlock`].
 #[derive(Clone, Debug)]
 pub struct TransformScript {
     pub body: String,
@@ -1420,7 +1421,7 @@ fn source_block_of(node: &ResolvedNode) -> Option<SourceBlock> {
     let text = token.text();
     let span = token_span(token);
     Some(SourceBlock {
-        body: text[1..text.len() - 1].to_owned(),
+        body: unescape_foreign(&text[1..text.len() - 1]),
         body_span: Span {
             start: span.start + 1,
             end: span.end - 1,
@@ -1715,7 +1716,7 @@ fn transform_of(node: &ResolvedNode) -> TransformScript {
     let text = token.text();
     let span = token_span(token);
     TransformScript {
-        body: text[1..text.len() - 1].to_owned(),
+        body: unescape_foreign(&text[1..text.len() - 1]),
         body_span: Span {
             start: span.start + 1,
             end: span.end - 1,
@@ -1770,6 +1771,36 @@ mod tests {
             // `Type::kind` is the lazy view that runs `prim_type`.
             f.params[0].1.kind();
         }
+    }
+
+    /// The language has no reserved words: an item or a `let` binding can
+    /// have the name of the keyword that introduces it.
+    #[test]
+    fn a_name_can_be_spelled_like_its_keyword() {
+        let parse = parse("fn fn() { let let = 1; } struct struct {} enum enum { A } mod mod;");
+        let prog = program(&parse.root);
+        let resolver = parse.resolver();
+        let names: Vec<&str> = prog
+            .iter()
+            .map(|stmt| match stmt.kind() {
+                StmtKind::Function(f) => resolver.resolve(f.name),
+                StmtKind::Record(r) => resolver.resolve(r.name),
+                StmtKind::Mod(_, name) => resolver.resolve(name),
+                other => panic!("unexpected statement {other:?}"),
+            })
+            .collect();
+        assert_eq!(names, ["fn", "struct", "enum", "mod"]);
+
+        let StmtKind::Function(f) = prog[0].kind() else {
+            panic!("expected a function");
+        };
+        let ExprKind::ExprSeq(body) = f.body.expect("a body").kind() else {
+            panic!("expected a block");
+        };
+        let ExprKind::Let(binding, _, _) = body[0].kind() else {
+            panic!("expected a `let`");
+        };
+        assert_eq!(resolver.resolve(binding.value), "let");
     }
 
     #[test]

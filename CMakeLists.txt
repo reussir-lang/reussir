@@ -3,6 +3,7 @@ project(Reussir LANGUAGES CXX C VERSION 0.1.0)
 
 # Options
 option(REUSSIR_ENABLE_TESTS "Build tests for Reussir" ON)
+option(REUSSIR_USE_SNMALLOC "Use snmalloc for the in-tree runtime and token reuse model" OFF)
 option(REUSSIR_ENABLE_PEDANTIC "Use pedantic compiler flags" OFF)
 option(REUSSIR_ENABLE_OPENXLA "Build StableHLO and IFRT tooling (requires Bazel)" OFF)
 # GMP is not readily available to MSVC toolchains, so arbitrary-precision
@@ -101,6 +102,7 @@ include(cmake/ReussirFeatures.cmake)
 reussir_feature(tpde "${REUSSIR_HAS_TPDE}" "TPDE baseline code generation for the JIT")
 reussir_feature(openxla "${REUSSIR_ENABLE_OPENXLA}" "StableHLO kernels and PJRT device arrays")
 reussir_feature(rcgmp "${REUSSIR_ENABLE_RCGMP}" "Arbitrary-precision integers backed by GMP")
+reussir_feature(snmalloc "${REUSSIR_USE_SNMALLOC}" "snmalloc size classes for token reuse")
 reussir_write_features(${MLIR_TABLEGEN_OUTPUT_DIR}/Reussir/Features.def)
 
 include_directories(

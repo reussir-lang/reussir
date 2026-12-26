@@ -12,6 +12,7 @@ use melior::ir::attribute::{
     ArrayAttribute, Attribute, DenseI32ArrayAttribute, DenseI64ArrayAttribute,
     FlatSymbolRefAttribute, IntegerAttribute, StringAttribute, TypeAttribute,
 };
+use melior::ir::block::BlockArgument;
 use melior::ir::operation::{OperationBuilder, OperationLike, OperationRef};
 use melior::ir::r#type::IntegerType;
 use melior::ir::{Identifier, Location, Operation, Region, Type, Value, ValueLike};
@@ -26,6 +27,13 @@ use reussir_backend_sys as sys;
 pub fn set_location(operation: OperationRef<'_, '_>, location: Location<'_>) {
     unsafe {
         sys::reussirOperationSetLocation(operation.to_raw(), location.to_raw());
+    }
+}
+
+/// Set the location of `argument` after its block has been built.
+pub fn set_argument_location(argument: BlockArgument<'_, '_>, location: Location<'_>) {
+    unsafe {
+        sys::mlir_sys::mlirBlockArgumentSetLocation(argument.to_raw(), location.to_raw());
     }
 }
 

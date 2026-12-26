@@ -110,9 +110,12 @@ Literals carry no type suffix; the type comes from the context or an
   $])
 
 String literals are double-quoted and character literals are single-quoted,
-both following Rust's escape grammar (`\n`, `\xNN`, `\u{...}`, ...). Raw
-MLIR snippets for FFI bodies are written between `[{` and `}]`. Line
+both following Rust's escape grammar (`\n`, `\xNN`, `\u{...}`, ...). Line
 comments start with `//`; block comments are `/* ... */` and do not nest.
+
+A foreign block contains Rust or MLIR text between `[{` and `}]`. The block ends
+at the first `}]`, also in a string or a comment of the foreign language. To put
+`[{` or `}]` in the text, write `[{[{` or `}]}]`.
 
 == Grammar
 

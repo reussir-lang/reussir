@@ -30,6 +30,10 @@ tracing = { version = "0.1", features = ["log"], optional = true }
 # `extended` only adds extern declarations (mi_usable_size for the no-copy
 # language realloc); the linked C library is the same either way.
 libmimalloc-sys = { version = "0.1.44", optional = true, features = ["extended"] }
+# `build_cc` needs only a C++20 compiler, not CMake. `libc-api` supplies
+# `sn_free`, the free that takes only the pointer. The rev is the snmalloc
+# main branch of 2026-12-13.
+snmalloc-sys = { git = "https://github.com/microsoft/snmalloc.git", rev = "e9fba3347e7136d3a3abd4f9987e461ad8bd2ced", optional = true, default-features = false, features = ["build_cc", "libc-api", "usewait-on-address"] }
 # The `sync` dialect's futex slow paths (`mlir_sync_*_slow_path`): fully
 # lowered lock-guarded cell code calls them, so the runtime carries them for
 # every consumer. Keep the rev in lockstep with cmake/MlirSync.cmake's
@@ -65,6 +69,12 @@ pjrt = ["dep:blake3", "dep:compcache", "dep:dirs", "dep:thiserror", "dep:serde",
 mimalloc = ["dep:libmimalloc-sys"]
 mimalloc-v3 = ["mimalloc", "libmimalloc-sys/v3"]
 mimalloc-v2 = ["mimalloc"]
+# snmalloc as the language-heap allocator. Select it with
+# `--no-default-features --features snmalloc`; it also takes precedence when
+# the mimalloc feature is on. The tuned configuration comes from `CXXFLAGS`
+# in .cargo/config.toml, not from snmalloc-sys features. Only Linux builds
+# of this backend are tested.
+snmalloc = ["dep:snmalloc-sys"]
 
 [lib]
 crate-type = ["dylib", "lib", "staticlib"]

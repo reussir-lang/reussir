@@ -15,11 +15,13 @@
 
 #include "Reussir/Transformation/IncDecCancellation.h"
 #include "Reussir/Analysis/EquivalenceAnalysis.h"
+#include "Reussir/Analysis/RcLowerBoundAnalysis.h"
 #include "Reussir/Conversion/RcDecrementExpansion.h"
 #include "Reussir/IR/ReussirDialect.h"
 #include "Reussir/IR/ReussirOps.h"
 #include "Reussir/IR/ReussirTypes.h"
 
+#include <mlir/Dialect/Arith/IR/Arith.h>
 #include <mlir/Dialect/SCF/IR/SCF.h>
 #include <mlir/IR/Dominance.h>
 #include <mlir/IR/Value.h>
@@ -28,6 +30,7 @@
 #include <mlir/Interfaces/ControlFlowInterfaces.h>
 #include <mlir/Interfaces/SideEffectInterfaces.h>
 #include <mlir/Pass/Pass.h>
+#include <optional>
 
 namespace reussir {
 
@@ -85,6 +88,83 @@ void eraseOrReplaceDecOp(ReussirRcDecOp decOp) {
         builder, decOp.getLoc(), decOp.getResultTypes(), nullptr);
     decOp.replaceAllUsesWith(replacement->getResults());
     decOp.erase();
+  }
+}
+
+// Whether the scan from `inc` can go past `release`, the `rc.fetch_sub` of
+// an expanded decrement. After the release, a different thread can free the
+// box and each member that only the box kept alive. The retain can thus go
+// past the release only when the count of its object stays positive without
+// it: the bound counts this retain, so it must be two or more. The scan from
+// the retain of an integer always stops at the release.
+bool retainCanPassRelease(ReussirRcIncOp inc, ReussirRcFetchSubOp release,
+                          std::optional<RcLowerBoundAnalysis> &bounds,
+                          mlir::AliasAnalysis &aliasAnalysis) {
+  if (!bounds)
+    bounds.emplace(inc->getParentOfType<mlir::func::FuncOp>());
+  if (bounds->boundAfter(release, inc.getRcPtr(), aliasAnalysis) < 2)
+    return false;
+  bounds->retainMovedAfter(release, inc.getRcPtr());
+  return true;
+}
+
+// Moves `op` to the end of the else region of `branch`.
+void moveToElseRegion(mlir::Operation *op, mlir::scf::IfOp branch) {
+  if (branch.getElseRegion().empty()) {
+    mlir::OpBuilder builder(branch);
+    builder.createBlock(&branch.getElseRegion());
+    mlir::scf::YieldOp::create(builder, branch.getLoc());
+  }
+  op->moveBefore(branch.elseYield());
+}
+
+// Whether `branch` tests the result of an `rc.fetch_sub` that the compiler
+// made: it is the expanded decrement of an atomic box.
+bool isAtomicExpandedDecrement(mlir::scf::IfOp branch) {
+  if (!branch->hasAttr(kExpandedDecrementAttr))
+    return false;
+  mlir::Value condition = branch.getCondition();
+  if (auto expect = condition.getDefiningOp<ReussirExpectOp>())
+    condition = expect.getCondition();
+  auto compare = condition.getDefiningOp<mlir::arith::CmpIOp>();
+  auto release =
+      compare ? compare.getLhs().getDefiningOp<ReussirRcFetchSubOp>() : nullptr;
+  return release && !release.getUnsafe();
+}
+
+// A retain that follows the expanded decrement of an atomic box cancels the
+// release of the same object in the then region: the retain moves into the
+// else region. On the else path the retain only runs earlier. On the then
+// path the function takes the reference of the box. The scan stops at an op
+// that reads a count, because the retain would change the count it reads.
+void cancelRetainsAfterAtomicRelease(
+    mlir::func::FuncOp func, mlir::AliasAnalysis &aliasAnalysis,
+    mlir::PostDominanceInfo &postDominanceInfo) {
+  llvm::SmallVector<mlir::scf::IfOp> branches;
+  func->walk([&](mlir::scf::IfOp branch) {
+    if (isAtomicExpandedDecrement(branch))
+      branches.push_back(branch);
+  });
+  if (branches.empty())
+    return;
+  mlir::DominanceInfo dominanceInfo(func);
+  for (mlir::scf::IfOp branch : branches) {
+    mlir::Operation *next = branch->getNextNode();
+    while (next && (leavesCountsAlone(next) || isUnsafeRcRetain(next)) &&
+           !llvm::isa<ReussirRcFetchOp, ReussirRcIsUniqueOp>(next)) {
+      auto inc = llvm::dyn_cast<ReussirRcIncOp>(next);
+      next = next->getNextNode();
+      if (!inc || !inc.isSingleAcquire() ||
+          !dominanceInfo.properlyDominates(inc.getRcPtr(), branch))
+        continue;
+      ReussirRcDecOp dec = findPostDominantAliasedRcDec(
+          inc.getRcPtr(), aliasAnalysis, postDominanceInfo,
+          branch.getThenRegion());
+      if (!dec)
+        continue;
+      moveToElseRegion(inc, branch);
+      eraseOrReplaceDecOp(dec);
+    }
   }
 }
 
@@ -151,7 +231,7 @@ bool armReleasesOnAllPaths(mlir::Region &region, mlir::TypedValue<RcType> rcPtr,
   if (!region.hasOneBlock())
     return false;
   for (mlir::Operation &op : region.front()) {
-    if (isUnsafeRcOperation(&op))
+    if (isUnsafeRcRelease(&op))
       return false;
     if (auto dec = llvm::dyn_cast<ReussirRcDecOp>(op)) {
       if (aliasAnalysis.alias(dec.getRcPtr(), rcPtr) ==
@@ -253,7 +333,7 @@ void cancelCountedWordRetains(mlir::func::FuncOp func,
     mlir::Value word = getRCGMPRetainedValue(retain);
     for (mlir::Operation *next = retain->getNextNode(); next;
          next = next->getNextNode()) {
-      if (isUnsafeRcOperation(next))
+      if (isUnsafeRcRelease(next))
         break;
       if (auto ifOp = llvm::dyn_cast<mlir::scf::IfOp>(next)) {
         if (!ifOp->hasAttr(kExpandedDecrementAttr))
@@ -261,12 +341,7 @@ void cancelCountedWordRetains(mlir::func::FuncOp func,
         mlir::Operation *release = findPostDominantAliasedRelease(
             word, aliasAnalysis, postDominanceInfo, ifOp.getThenRegion());
         if (release) {
-          if (ifOp.getElseRegion().empty()) {
-            mlir::OpBuilder builder(ifOp);
-            builder.createBlock(&ifOp.getElseRegion());
-            mlir::scf::YieldOp::create(builder, ifOp.getLoc());
-          }
-          retain->moveBefore(ifOp.elseYield());
+          moveToElseRegion(retain, ifOp);
           release->erase();
         }
         break;
@@ -279,7 +354,8 @@ void cancelCountedWordRetains(mlir::func::FuncOp func,
         }
         break;
       }
-      if (!leavesCountsAlone(next) && !llvm::isa<ReussirRefSpilledOp>(next))
+      if (!leavesCountsAlone(next) && !isUnsafeRcRetain(next) &&
+          !llvm::isa<ReussirRefSpilledOp>(next))
         break;
     }
   }
@@ -291,6 +367,7 @@ llvm::LogicalResult runIncDecCancellation(mlir::func::FuncOp func) {
   mlir::AliasAnalysis aliasAnalysis(func);
   registerAliasAnalysisImplementations(aliasAnalysis);
   mlir::PostDominanceInfo postDominanceInfo(func);
+  std::optional<RcLowerBoundAnalysis> bounds;
   llvm::SmallVector<ReussirRcIncOp> incOps;
   func->walk([&](ReussirRcIncOp op) { incOps.push_back(op); });
   for (auto op : incOps) {
@@ -299,7 +376,12 @@ llvm::LogicalResult runIncDecCancellation(mlir::func::FuncOp func) {
     // iterate all succeeding operations in the same block
     mlir::Operation *next = op->getNextNode();
     while (next) {
-      if (isUnsafeRcOperation(next))
+      // A manual retain releases nothing: the scan goes past it. A manual
+      // release stops the scan as each release does.
+      if (isUnsafeRcRelease(next))
+        break;
+      if (auto release = llvm::dyn_cast<ReussirRcFetchSubOp>(next);
+          release && !retainCanPassRelease(op, release, bounds, aliasAnalysis))
         break;
       if (auto ifOp = llvm::dyn_cast<mlir::scf::IfOp>(next)) {
         // This is a similar situation as other aborting cases.
@@ -311,12 +393,7 @@ llvm::LogicalResult runIncDecCancellation(mlir::func::FuncOp func) {
             op.getRcPtr(), aliasAnalysis, postDominanceInfo,
             ifOp.getThenRegion());
         if (decOp) {
-          if (ifOp.getElseRegion().empty()) {
-            mlir::OpBuilder builder(ifOp);
-            builder.createBlock(&ifOp.getElseRegion());
-            mlir::scf::YieldOp::create(builder, ifOp.getLoc());
-          }
-          op->moveBefore(ifOp.elseYield());
+          moveToElseRegion(op, ifOp);
           eraseOrReplaceDecOp(decOp);
           break;
         }
@@ -416,6 +493,7 @@ llvm::LogicalResult runIncDecCancellation(mlir::func::FuncOp func) {
       next = next->getNextNode();
     }
   }
+  cancelRetainsAfterAtomicRelease(func, aliasAnalysis, postDominanceInfo);
   cancelCountedWordRetains(func, aliasAnalysis, postDominanceInfo);
   return mlir::success();
 }

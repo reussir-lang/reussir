@@ -49,7 +49,7 @@ impl Reading {
     // keeps `self` across the call, so the automaton and its tables are
     // read here without counting references.
     fn next_match(self: Self, at: u64) -> Found {
-        let (last, end) = scan::scan(self.automaton, self.bytes, self.input.len(), at);
+        let (last, end) = scan::scan(self.automaton, self.bytes, self.length, at);
         if last == 0 || end == at {
             Found::Nothing
         } else {
@@ -64,6 +64,6 @@ impl Automaton {
     /// The matches of the rules in `input`, one after another, from the byte
     /// `from` on.
     pub fn matches(self: Self, input: TextView, from: u64) -> Matches {
-        Matches { reading: Reading { automaton: self, bytes: input.unsafe_data_ptr(), input }, at: from }
+        Matches { reading: Reading { automaton: self, bytes: input.unsafe_data_ptr(), length: input.len(), input }, at: from }
     }
 }

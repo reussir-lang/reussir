@@ -9,7 +9,7 @@
 use melior::Context;
 use melior::ir::attribute::{AttributeLike, StringAttribute};
 use melior::ir::r#type::TypeLike;
-use melior::ir::{Attribute, Type};
+use melior::ir::{Attribute, Location, Type};
 
 use reussir_backend_sys as sys;
 
@@ -87,11 +87,13 @@ pub fn record_type<'c>(
 }
 
 /// A `#reussir.dbg_subprogram` for a function named `raw_name` with parameter
-/// debug types `type_params`.
+/// debug types `type_params`. `declaration` is the position of its declaration,
+/// or an unknown location.
 pub fn subprogram<'c>(
     context: &'c Context,
     raw_name: StringAttribute<'c>,
     type_params: &[Attribute<'c>],
+    declaration: Location<'c>,
 ) -> Attribute<'c> {
     let raw = raw_attrs(type_params);
     unsafe {
@@ -100,6 +102,7 @@ pub fn subprogram<'c>(
             raw_name.to_raw(),
             raw.len() as isize,
             raw.as_ptr(),
+            declaration.to_raw(),
         ))
     }
 }
@@ -175,8 +178,20 @@ mod tests {
         let arg = func_arg(&context, int, name("a"), 1);
         assert!(arg.to_string().contains("dbg_func_arg"), "{arg}");
 
-        let sp = subprogram(&context, name("add"), &[int, int]);
+        let sp = subprogram(
+            &context,
+            name("add"),
+            &[int, int],
+            Location::unknown(&context),
+        );
         assert!(sp.to_string().contains("dbg_subprogram"), "{sp}");
+        assert!(!sp.to_string().contains("declaration"), "{sp}");
+        let declaration = Location::file_line_col_range(&context, "add.rr", 3, 1, 3, 9);
+        let sp = subprogram(&context, name("add"), &[int, int], declaration);
+        assert!(
+            sp.to_string().contains(r#"declaration : loc("add.rr":3:1"#),
+            "{sp}"
+        );
 
         let shared = boxed_type(&context, record, false);
         assert!(shared.to_string().contains("regional : false"), "{shared}");

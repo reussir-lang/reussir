@@ -62,7 +62,9 @@
 ///    and one `rc.dec` where the box's dec stood (the box's drop used to
 ///    release the ref the apply consumed). Captures bound *inside* the
 ///    structure were consumed once per execution before and still are — they
-///    just take their seat in the substitution pack.
+///    just take their seat in the substitution pack. A capture bound outside
+///    that is not rc-typed must need no release: an `rc.inc` cannot retain a
+///    `[value]` record or a tuple that owns a box, so such a redex stays.
 ///
 ///  * SINK and DROP: a fresh chain consumed in the arms of a branching
 ///    operation moves into the one arm that does more than release it; a
@@ -510,6 +512,10 @@ mlir::LogicalResult structuralBetaReduction(ReussirClosureEvalOp eval,
     return mlir::failure();
   }
   if (incs.size() != 1 || !dec || dec.getNumResults() != 0)
+    return mlir::failure();
+  // The retain for each execution is an `rc.inc`, and the release is an
+  // `rc.dec`. A capture that owns counted members in another way has neither.
+  if (!capturesReleasable(outerCaps))
     return mlir::failure();
 
   if (!sameCoverageScope(create, eval))

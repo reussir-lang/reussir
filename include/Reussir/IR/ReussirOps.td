@@ -492,8 +492,9 @@ def ReussirRcIncOp : ReussirRcOp<"inc", []> {
   let description = [{
     `reussir.rc.inc` adds `delta` to the reference count of an RC pointer.
     `unsafe` marks a manual retain. Ownership optimizations must not remove
-    it, move a count change of the object across it, or specialize its object
-    as borrowed.
+    it, pair it with a release, or specialize its object as borrowed. It
+    releases nothing, so `reussir-inc-dec-cancellation` moves a different
+    retain past it.
     The optional index operand defaults to one. Delta must be non-negative
     and the resulting count must fit the reference-count representation.
     ```mlir

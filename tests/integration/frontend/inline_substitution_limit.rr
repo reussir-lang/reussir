@@ -1,0 +1,37 @@
+// Each function here calls the one before it two times, so the body of `f20`
+// with all calls replaced has more than a million additions. The substitution
+// has a limit for one function, and the other calls stay calls.
+
+// RUN: %rrc %s --emit mlir --no-source-locations -o %t.mlir
+// RUN: %FileCheck %s < %t.mlir
+// CHECK-LABEL: func.func @{{.*}}entry(
+// CHECK: call @{{.*}}f{{[0-9]+}}(
+// RUN: %rrc %s -O none --emit executable --relocation-mode pic %rrc_linker -o %t.exe
+// RUN: %t.exe
+
+#[inline(substitution)] fn f0(x: u64) -> u64 { x + 1 }
+#[inline(substitution)] fn f1(x: u64) -> u64 { f0(f0(x)) }
+#[inline(substitution)] fn f2(x: u64) -> u64 { f1(f1(x)) }
+#[inline(substitution)] fn f3(x: u64) -> u64 { f2(f2(x)) }
+#[inline(substitution)] fn f4(x: u64) -> u64 { f3(f3(x)) }
+#[inline(substitution)] fn f5(x: u64) -> u64 { f4(f4(x)) }
+#[inline(substitution)] fn f6(x: u64) -> u64 { f5(f5(x)) }
+#[inline(substitution)] fn f7(x: u64) -> u64 { f6(f6(x)) }
+#[inline(substitution)] fn f8(x: u64) -> u64 { f7(f7(x)) }
+#[inline(substitution)] fn f9(x: u64) -> u64 { f8(f8(x)) }
+#[inline(substitution)] fn f10(x: u64) -> u64 { f9(f9(x)) }
+#[inline(substitution)] fn f11(x: u64) -> u64 { f10(f10(x)) }
+#[inline(substitution)] fn f12(x: u64) -> u64 { f11(f11(x)) }
+#[inline(substitution)] fn f13(x: u64) -> u64 { f12(f12(x)) }
+#[inline(substitution)] fn f14(x: u64) -> u64 { f13(f13(x)) }
+#[inline(substitution)] fn f15(x: u64) -> u64 { f14(f14(x)) }
+#[inline(substitution)] fn f16(x: u64) -> u64 { f15(f15(x)) }
+#[inline(substitution)] fn f17(x: u64) -> u64 { f16(f16(x)) }
+#[inline(substitution)] fn f18(x: u64) -> u64 { f17(f17(x)) }
+#[inline(substitution)] fn f19(x: u64) -> u64 { f18(f18(x)) }
+#[inline(substitution)] fn f20(x: u64) -> u64 { f19(f19(x)) }
+
+#[main]
+pub fn entry() {
+    if f20(5) != 1048581 { core::intrinsic::panic::panic() }
+}
