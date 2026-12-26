@@ -32,13 +32,13 @@ namespace {
 class WorklistGlue {
   mlir::ModuleOp module;
   mlir::PatternRewriter &builder;
-  mlir::SymbolTableCollection *symbols;
+  DropGlueSymbols &symbols;
   mlir::Location loc;
   bool tailRecursiveDrops;
 
 public:
   WorklistGlue(mlir::ModuleOp module, mlir::PatternRewriter &builder,
-               mlir::SymbolTableCollection *symbols, mlir::Location loc,
+               DropGlueSymbols &symbols, mlir::Location loc,
                bool tailRecursiveDrops = true)
       : module(module), builder(builder), symbols(symbols), loc(loc),
         tailRecursiveDrops(tailRecursiveDrops) {
@@ -58,6 +58,11 @@ public:
     if (indexed)
       args.push_back(builder.getIndexType());
     auto functionType = builder.getFunctionType(args, {});
+    // The name hashes the printed signature, which is long for nested types.
+    auto [it, inserted] =
+        symbols.worklistGlue.try_emplace({module, functionType, key});
+    if (!inserted)
+      return it->second;
     std::string signature;
     llvm::raw_string_ostream stream(signature);
     printTypeWithRecordBodiesOnce(functionType, stream);
@@ -65,10 +70,9 @@ public:
         "REUSSIR_DROP_{}_{}", std::string_view(stringifyWorklistRole(role)),
         std::string_view(stringifyWorklistDirection(direction)));
     auto name = mangledBlake3Symbol(nameSpace, signature);
-    mlir::SymbolTableCollection ownSymbols;
-    auto &table = (symbols ? *symbols : ownSymbols).getSymbolTable(module);
+    auto &table = symbols.tables.getSymbolTable(module);
     if (auto existing = table.lookup<mlir::func::FuncOp>(name))
-      return existing;
+      return it->second = existing;
     mlir::OpBuilder::InsertionGuard guard(builder);
     builder.setInsertionPointToStart(module.getBody());
     auto function =
@@ -80,6 +84,8 @@ public:
                       builder.getAttr<mlir::LLVM::LinkageAttr>(
                           mlir::LLVM::linkage::Linkage::LinkonceODR));
     table.insert(function);
+    // The body can request more glue, which invalidates `it`.
+    it->second = function;
     inheritSanitizerPassthrough(module, function);
     function.setArgAttr(0, "llvm.noalias", builder.getUnitAttr());
     function.setArgAttr(0, "llvm.nonnull", builder.getUnitAttr());
@@ -196,13 +202,12 @@ public:
   // |---|---|
   // | Trivially copyable | Always |
   // | Nonrecursive record | No observable cleanup |
-  // | Recursive record | No observable cleanup; tailRecursiveDrops && !hasWorklistCleanup() |
-  // | Rigid RC | Always |
-  // | Other RC | Payload qualifies; a TailLoop record also needs canApplyTailDrop |
-  // | Nullable | Wrapped pointer type qualifies |
-  // | Array | No target; a zero extent or qualifying element type |
-  // | Cell | No mutex, flatlock, or rwlock; element type qualifies |
-  // | Other | Never |
+  // | Recursive record | No observable cleanup; tailRecursiveDrops &&
+  // !hasWorklistCleanup() | | Rigid RC | Always | | Other RC | Payload
+  // qualifies; a TailLoop record also needs canApplyTailDrop | | Nullable |
+  // Wrapped pointer type qualifies | | Array | No target; a zero extent or
+  // qualifying element type | | Cell | No mutex, flatlock, or rwlock; element
+  // type qualifies | | Other | Never |
   bool canFinishInline(mlir::Type type) const {
     if (isTriviallyCopyable(type))
       return true;
@@ -673,8 +678,8 @@ public:
 } // namespace
 
 void emitWorklistDrop(mlir::Value ref, mlir::Location loc,
-                      mlir::PatternRewriter &rewriter,
-                      mlir::SymbolTableCollection *symbols, bool run) {
+                      mlir::PatternRewriter &rewriter, DropGlueSymbols &symbols,
+                      bool run) {
   WorklistGlue(rewriter.getInsertionBlock()
                    ->getParentOp()
                    ->getParentOfType<mlir::ModuleOp>(),
@@ -683,7 +688,7 @@ void emitWorklistDrop(mlir::Value ref, mlir::Location loc,
 }
 void emitWorklistRelease(mlir::Value rc, mlir::Location loc,
                          mlir::PatternRewriter &rewriter,
-                         mlir::SymbolTableCollection *symbols, bool run,
+                         DropGlueSymbols &symbols, bool run,
                          bool tailRecursiveDrops) {
   WorklistGlue(rewriter.getInsertionBlock()
                    ->getParentOp()
@@ -694,10 +699,9 @@ void emitWorklistRelease(mlir::Value rc, mlir::Location loc,
 
 // Keep cleanup entry points callable from outside a drain while allowing their
 // worker bodies to enqueue work in an existing scope.
-mlir::LogicalResult
-prepareWorklistDropBridges(mlir::ModuleOp module,
-                           mlir::PatternRewriter &rewriter,
-                           mlir::SymbolTableCollection &symbols) {
+mlir::LogicalResult prepareWorklistDropBridges(mlir::ModuleOp module,
+                                               mlir::PatternRewriter &rewriter,
+                                               DropGlueSymbols &symbols) {
   llvm::SmallVector<mlir::func::FuncOp> functions;
   for (auto function : module.getOps<mlir::func::FuncOp>())
     if (!function.isExternal() && (function->hasAttr(REUSSIR_CLOSURE_DROP) ||
@@ -737,7 +741,7 @@ prepareWorklistDropBridges(mlir::ModuleOp module,
     worker->removeAttr(REUSSIR_CLOSURE_DROP);
     worker->removeAttr(REUSSIR_FOREIGN_DROP);
     worker->setAttr(kWorklistGlueAttr, rewriter.getUnitAttr());
-    symbols.getSymbolTable(module).insert(worker);
+    symbols.tables.getSymbolTable(module).insert(worker);
     function->removeAttr(REUSSIR_CLOSURE_DROP);
     function->removeAttr(REUSSIR_FOREIGN_DROP);
 
@@ -812,7 +816,7 @@ prepareWorklistDropBridges(mlir::ModuleOp module,
     worker.walk([&](ReussirTokenFreeOp op) { free = op; });
     auto token = free.getToken().getDefiningOp<ReussirRcReinterpretOp>();
     rewriter.setInsertionPoint(free);
-    WorklistGlue(module, rewriter, &symbols, free.getLoc())
+    WorklistGlue(module, rewriter, symbols, free.getLoc())
         .free(token.getRcPtr());
     auto target = module->getAttrOfType<mlir::StringAttr>(
         mlir::LLVM::LLVMDialect::getTargetTripleAttrName());
@@ -823,13 +827,13 @@ prepareWorklistDropBridges(mlir::ModuleOp module,
       rewriter.setInsertionPoint(drop);
       if (drop == drops.front() &&
           (!target || !llvm::Triple(target.getValue()).isWasm())) {
-        auto walk = WorklistGlue(module, rewriter, &symbols, drop.getLoc())
+        auto walk = WorklistGlue(module, rewriter, symbols, drop.getLoc())
                         .walk(drop.getRef().getType());
         auto call = mlir::func::CallOp::create(rewriter, drop.getLoc(), walk,
                                                mlir::ValueRange{drop.getRef()});
         call->setAttr(kMustTailCallAttr, rewriter.getUnitAttr());
       } else {
-        emitWorklistDrop(drop.getRef(), drop.getLoc(), rewriter, &symbols);
+        emitWorklistDrop(drop.getRef(), drop.getLoc(), rewriter, symbols);
       }
       rewriter.eraseOp(drop);
     }
@@ -841,8 +845,7 @@ prepareWorklistDropBridges(mlir::ModuleOp module,
 
 void emitWorklistArrayDrop(mlir::Value ref, mlir::Location loc,
                            mlir::PatternRewriter &rewriter,
-                           mlir::SymbolTableCollection *symbols,
-                           bool tailRecursiveDrops) {
+                           DropGlueSymbols &symbols, bool tailRecursiveDrops) {
   WorklistGlue(rewriter.getInsertionBlock()
                    ->getParentOp()
                    ->getParentOfType<mlir::ModuleOp>(),
@@ -852,7 +855,7 @@ void emitWorklistArrayDrop(mlir::Value ref, mlir::Location loc,
 
 void emitWorklistDecrement(mlir::Value rc, mlir::Location loc,
                            mlir::PatternRewriter &rewriter,
-                           mlir::SymbolTableCollection *symbols, bool run,
+                           DropGlueSymbols &symbols, bool run,
                            bool tailRecursiveDrops) {
   auto type = llvm::cast<RcType>(rc.getType());
   auto module = rewriter.getInsertionBlock()
@@ -863,7 +866,7 @@ void emitWorklistDecrement(mlir::Value rc, mlir::Location loc,
   if (auto record = llvm::dyn_cast<RecordType>(type.getElementType());
       record && tailRecursiveDrops && !record.hasObservableCleanup() &&
       (!target || !llvm::Triple(target.getValue()).isWasm()) &&
-      emitTailDropRelease(rc, loc, module, rewriter, symbols))
+      emitTailDropRelease(rc, loc, module, rewriter, &symbols.tables))
     return;
   mlir::OpBuilder::InsertionGuard guard(rewriter);
   if (module->hasAttr(kSpecialPtrTagAttr) && type.mayCarrySpecialPointerTag()) {
