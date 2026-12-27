@@ -3,9 +3,11 @@
 // scrutinee's own occurrence. The harness executes dispatch over shared
 // values, over frozen regional `[field]` links (including a nested match on
 // the unwrapped payload's own link), and the null-guarded refcounting of a
-// nullable that is bound and dropped without being matched.
+// nullable that is bound and dropped without being matched. A name for the
+// whole nullable keeps the nullable type next to a `NonNull` case.
 
 // RUN: %rrc %s --emit mir -o - | %FileCheck %s --check-prefix=MIR
+// RUN: %rrc %s --emit mlir -O none -o - | %FileCheck %s --check-prefix=MLIR
 // RUN: %rrc %s -o %t.o --relocation-mode pic
 // RUN: %cc %t.o %S/nullable_match.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
 // RUN: %t.exe
@@ -76,6 +78,80 @@ pub fn end_of_list(v: u64) -> u64 {
     }
 }
 
+fn value_or<T>(n: Nullable<RcBox<T>>, default: T) -> T {
+    match n { Nullable::NonNull(b) => b.value, Nullable::Null => default }
+}
+
+// `x` takes the ownership of `n`: the arm returns `n` itself, with no retain and
+// no release of it.
+fn or_default<T>(n: Nullable<T>, default: Nullable<T>) -> Nullable<T> {
+    match n { Nullable::Null => default, x => x }
+}
+// MLIR-LABEL: func.func {{.*}}or_default{{.*}}(%arg0: {{.*}}, %arg1:
+// MLIR: reussir.nullable.dispatch(%arg0
+// MLIR: nonnull -> {
+// MLIR-NOT: reussir.rc.inc
+// MLIR-NOT: reussir.nullable.coerce(%arg0
+// MLIR: reussir.scf.yield %arg0 :
+
+pub fn whole(v: i32) -> i32 {
+    value_or(or_default(wrap(v), empty()), -1) * 100
+        + value_or(or_default(empty(), wrap(v + 1)), -1)
+}
+
+// The match does not own `n`, so `x` is a second reference.
+pub fn whole_alias(v: i32) -> i32 {
+    let n = wrap(v);
+    let first = match n { Nullable::Null => 0, x => value_or(x, -1) };
+    first + value_or(n, -1)
+}
+
+enum Shape { Dot, Pair(i32, Shape) }
+
+fn wrap_shape(depth: i32) -> Nullable<Shape> {
+    match depth {
+        -1 => Nullable::Null,
+        0 => Nullable::NonNull(Shape::Dot),
+        n => Nullable::NonNull(Shape::Pair(n, Shape::Dot))
+    }
+}
+
+fn first_of(s: Nullable<Shape>) -> i32 {
+    match s { Nullable::NonNull(Shape::Pair(n, _)) => n, _ => 0 }
+}
+
+// The arm of `x` is below a switch on the payload, which has the same path.
+pub fn whole_after_payload(depth: i32) -> i32 {
+    match wrap_shape(depth) {
+        Nullable::NonNull(Shape::Dot) => 100,
+        Nullable::Null => 200,
+        x => first_of(x)
+    }
+}
+
+// One arm names the nullable and the next one its payload.
+pub fn whole_in_guard(v: i32) -> i32 {
+    match wrap(v) {
+        Nullable::Null => 0,
+        x if value_or(x, 0) > 10 => value_or(x, 0),
+        Nullable::NonNull(b) => b.value + 1000
+    }
+}
+
+// The nullable is a member of the scrutinee, and a closure captures its name.
+pub fn whole_member(v: i32) -> i32 {
+    let f = match (wrap(v), empty()) {
+        (Nullable::Null, _) => |i: i32| i,
+        (x, y) => |i: i32| i + value_or(x, 0) + value_or(y, 7)
+    };
+    f(1)
+}
+
+extern "C" trampoline "whole_ffi" = whole;
+extern "C" trampoline "whole_alias_ffi" = whole_alias;
+extern "C" trampoline "whole_after_payload_ffi" = whole_after_payload;
+extern "C" trampoline "whole_in_guard_ffi" = whole_in_guard;
+extern "C" trampoline "whole_member_ffi" = whole_member;
 extern "C" trampoline "read_wrapped_ffi" = read_wrapped;
 extern "C" trampoline "read_empty_ffi" = read_empty;
 extern "C" trampoline "drop_unmatched_ffi" = drop_unmatched;

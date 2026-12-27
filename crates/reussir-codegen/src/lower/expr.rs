@@ -119,6 +119,14 @@ enum Anchor<'c, 'b, 'tcx> {
     /// The match root: the loaded scrutinee value (an `rc` pointer for a boxed
     /// enum, the inline aggregate for a `[value]` one).
     Root { val: Value<'c, 'b>, ty: Ty<'tcx> },
+    /// The non-null arm of a nullable switch: the unwrapped pointer, which has
+    /// the path of the nullable itself. `whole` is the nullable and its type,
+    /// for a binding that names it.
+    NonNull {
+        val: Value<'c, 'b>,
+        ty: Ty<'tcx>,
+        whole: (Value<'c, 'b>, Ty<'tcx>),
+    },
     /// A dispatch arm's narrowed reference to a variant's case payload. The case
     /// payload compound has no MIR [`Ty`], so its fields are projected through
     /// the variant's own field-type list rather than the record layout.
@@ -153,6 +161,21 @@ impl<'c, 'b, 'tcx> Env<'c, 'b, 'tcx> {
             moved_roots: Vec::new(),
             deferred: Vec::new(),
         }
+    }
+
+    /// The nullable, with its type, that a switch of the match at `root_idx`
+    /// unwrapped at `path`.
+    fn unwrapped_nullable(
+        &self,
+        root_idx: usize,
+        path: &[u32],
+    ) -> Option<(Value<'c, 'b>, Ty<'tcx>)> {
+        self.anchors[root_idx..]
+            .iter()
+            .find_map(|(at, anchor)| match anchor {
+                Anchor::NonNull { whole, .. } if at[..] == *path => Some(*whole),
+                _ => None,
+            })
     }
 
     /// Run `f` in a nested block scope: it borrows the environment reborrowed at
@@ -2264,8 +2287,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         };
 
         // Non-null region: the block argument is the unwrapped pointer,
-        // pushed as a fresh anchor at `path` so bindings (and any deeper
-        // projections) in the sub-tree resolve to it.
+        // pushed as a fresh anchor at `path` so nested patterns in the sub-tree
+        // resolve to it. The anchor keeps the nullable for a binding of it.
         let inner_mlir = self.tys.mlir_ty(inner)?;
         let non_null_block = Block::new(&[(inner_mlir, loc)]);
         let arg: Value<'c, '_> = non_null_block
@@ -2276,9 +2299,10 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         env.subscope(|scope| {
             scope.anchors.push((
                 anchor_path,
-                Anchor::Root {
+                Anchor::NonNull {
                     val: arg,
                     ty: inner,
+                    whole: (scrut_val, scrut_ty),
                 },
             ));
             self.at_arm(non_null, || {
@@ -2753,7 +2777,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             .map(|&(_, var, path)| (var, path))
             .collect();
         all.extend_from_slice(bindings);
-        self.bind_pattern(block, env, root_idx, &all, Some(body))?;
+        let ty_of = |var| mir::var_ty(body, var);
+        self.bind_pattern(block, env, root_idx, &all, Some(body), ty_of)?;
         self.settle_int_arms(block, env, root_idx);
         self.expr(block, env, body)
     }
@@ -2779,7 +2804,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         let (read, deferred): (Vec<_>, Vec<_>) = bindings.iter().partition(|&&(var, path)| {
             mir::uses_var(guard, var) || self.int_arm_value(env, root_idx, path).is_none()
         });
-        self.bind_pattern(block, env, root_idx, &read, None)?;
+        let ty_of = |var| mir::var_ty(guard, var).or_else(|| mir::tree_var_ty(success, var));
+        self.bind_pattern(block, env, root_idx, &read, None, ty_of)?;
         let cond = self
             .expr(block, env, guard)?
             .ok_or_else(|| LoweringError("match guard is unit".into()))?;
@@ -2806,7 +2832,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
 
     /// Bind each `(var, path)` pattern binding into `env` by resolving the
     /// scrutinee value at `path` (its type recorded so reference-count ops keyed
-    /// to the binding pick the right instruction).
+    /// to the binding pick the right instruction). `ty_of` gives the type of a
+    /// binding that the arm uses.
     fn bind_pattern<'b>(
         &self,
         block: &'b Block<'c>,
@@ -2814,6 +2841,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         root_idx: usize,
         bindings: &[(VarId, &'tcx [u32])],
         leaf_body: Option<&Expr<'tcx>>,
+        ty_of: impl Fn(VarId) -> Option<Ty<'tcx>>,
     ) -> Result<()> {
         // The arm each used binding of a value a `Nat`/`Int` match produced
         // comes from: a leaf's bindings sharing an arm take it in turn, all but
@@ -2841,8 +2869,14 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             // An empty path goes through `resolve` like everything else: a
             // dispatch may have re-anchored the root's own path (a nullable
             // switch on the scrutinee binds its unwrapped payload there), and
-            // the latest anchor must win over the raw root.
-            let (val, ty) = self.resolve_loaded(block, env, root_idx, path)?;
+            // the latest anchor must win over the raw root. A payload is never
+            // a nullable, so a binding of a nullable type names the whole value.
+            let names_nullable =
+                || ty_of(var).is_some_and(|ty| matches!(ty.kind(), TyKind::Nullable(_)));
+            let (val, ty) = match env.unwrapped_nullable(root_idx, path) {
+                Some(whole) if names_nullable() => whole,
+                _ => self.resolve_loaded(block, env, root_idx, path)?,
+            };
             self.bind_var_ty(var, ty);
             env.vars.insert(var, val);
         }
@@ -2956,7 +2990,7 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
             best.ok_or_else(|| LoweringError("no anchor covers the scrutinee path".into()))?;
         let suffix = &path[prefix_len..];
         match env.anchors[index].1 {
-            Anchor::Root { val, ty } => {
+            Anchor::Root { val, ty } | Anchor::NonNull { val, ty, .. } => {
                 let mut cursor = Cursor::Value { val, ty };
                 for &idx in suffix {
                     cursor = self.project_one(block, cursor, idx)?;

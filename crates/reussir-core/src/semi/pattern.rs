@@ -1317,9 +1317,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 // A `Null` pattern cannot match this case.
                 Pat::Ctor { .. } => continue,
                 Pat::Wild => (Pat::Wild, None),
-                // Binding the whole nullable: within the non-null case the
-                // nullable and its unwrapped element are the same pointer, so
-                // the binder's occurrence stays `occ` like everything else.
+                // Binding the whole nullable: its occurrence is `occ`, as for
+                // the unwrapped element. The type of the binder tells the
+                // lowering which of the two it names.
                 Pat::Bind(var) => (Pat::Wild, Some((*var, occ.clone()))),
             };
             let mut pats = row.pats[..j].to_vec();

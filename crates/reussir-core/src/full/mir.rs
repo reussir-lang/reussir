@@ -566,30 +566,40 @@ pub fn for_each_expr<'e, 'tcx>(expr: &'e Expr<'tcx>, f: &mut impl FnMut(&'e Expr
     }
 }
 
+/// The type of `var` if the node `expr` names it, in a use or a closure capture.
+fn named_var_ty<'tcx>(expr: &Expr<'tcx>, var: VarId) -> Option<Ty<'tcx>> {
+    match expr.kind {
+        ExprKind::Var(v) => (v == var).then_some(expr.ty),
+        ExprKind::Closure(c) | ExprKind::Async(c) => c
+            .captures
+            .iter()
+            .find_map(|&(v, ty)| (v == var).then_some(ty)),
+        _ => None,
+    }
+}
+
+/// The type of `var` where it occurs in `expr`, a closure capture included.
+pub fn var_ty<'tcx>(expr: &Expr<'tcx>, var: VarId) -> Option<Ty<'tcx>> {
+    let mut ty = None;
+    for_each_expr(expr, &mut |e| ty = ty.or_else(|| named_var_ty(e, var)));
+    ty
+}
+
+/// The type of `var` where it occurs in an arm body or guard of `tree`.
+pub fn tree_var_ty<'tcx>(tree: &DecisionTree<'tcx>, var: VarId) -> Option<Ty<'tcx>> {
+    let mut ty = None;
+    for_each_tree_expr(tree, &mut |e| ty = ty.or_else(|| named_var_ty(e, var)));
+    ty
+}
+
 /// Whether `var` occurs in `expr`, a closure capture included.
 pub fn uses_var(expr: &Expr<'_>, var: VarId) -> bool {
-    let mut found = false;
-    for_each_expr(expr, &mut |e| match e.kind {
-        ExprKind::Var(v) => found |= v == var,
-        ExprKind::Closure(c) | ExprKind::Async(c) => {
-            found |= c.captures.iter().any(|&(v, _)| v == var);
-        }
-        _ => {}
-    });
-    found
+    var_ty(expr, var).is_some()
 }
 
 /// Whether `var` occurs in an arm body or guard of `tree`.
 pub fn tree_uses_var(tree: &DecisionTree<'_>, var: VarId) -> bool {
-    let mut found = false;
-    for_each_tree_expr(tree, &mut |e| match e.kind {
-        ExprKind::Var(v) => found |= v == var,
-        ExprKind::Closure(c) | ExprKind::Async(c) => {
-            found |= c.captures.iter().any(|&(v, _)| v == var);
-        }
-        _ => {}
-    });
-    found
+    tree_var_ty(tree, var).is_some()
 }
 
 fn for_each_tree_expr<'e, 'tcx>(tree: &DecisionTree<'tcx>, f: &mut impl FnMut(&'e Expr<'tcx>))
