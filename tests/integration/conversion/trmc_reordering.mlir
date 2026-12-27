@@ -9,6 +9,8 @@
 !rc_list = !reussir.rc<!list>
 !box = !reussir.rc<i64>
 !cell = !reussir.rc<!reussir.cell<i64>>
+!slot = !reussir.rc<!reussir.cell<!box>>
+!pair = !reussir.rc<!reussir.record<compound "Pair" {!reussir.cell<!box>, !reussir.cell<!box>}>>
 !handle = !reussir.rc<!reussir.ffi_object<"Handle", @handle_drop>>
 !holder = !reussir.rc<!reussir.record<compound "Holder" {i64, !handle}>>
 
@@ -219,6 +221,40 @@ module {
       %local = reussir.rc.create value(%n : i64) : !box
       %rest = func.call @lent_parameter(%next, %box) : (i64, !box) -> !rc_list
       reussir.rc.dec(%local : !box)
+      %cons = reussir.record.compound(%n, %rest : i64, !rc_list) : !list_cons
+      %variant = reussir.record.variant[0] (%cons : !list_cons) : !list
+      %list = reussir.rc.create value(%variant : !list) : !rc_list
+      scf.yield %list : !rc_list
+    }
+    return %result : !rc_list
+  }
+
+  // The caller keeps the pair and its cells, but not a box read from a cell:
+  // the callee can replace it. The release of that box stays after the call.
+  // CHECK-LABEL: func.func private @lent_from_cell(
+  // CHECK-NOT: .trmc
+  // CHECK: call @lent_from_cell(
+  // CHECK-NEXT: reussir.rc.dec
+  func.func private @lent_from_cell(%n: i64, %pair: !pair {reussir.borrowed = #reussir.borrowed}, %box: !box {reussir.borrowed = #reussir.borrowed}) -> !rc_list {
+    %zero = arith.constant 0 : i64
+    %done = arith.cmpi eq, %n, %zero : i64
+    %result = scf.if %done -> (!rc_list) {
+      %nil = reussir.record.compound : !list_nil
+      %variant = reussir.record.variant[1] (%nil : !list_nil) : !list
+      %list = reussir.rc.create value(%variant : !list) : !rc_list
+      scf.yield %list : !rc_list
+    } else {
+      %one = arith.constant 1 : i64
+      %next = arith.subi %n, %one : i64
+      %pair_ref = reussir.rc.borrow(%pair : !pair) : !reussir.ref<!reussir.record<compound "Pair" {!reussir.cell<!box>, !reussir.cell<!box>}> shared>
+      %member = reussir.ref.project(%pair_ref : !reussir.ref<!reussir.record<compound "Pair" {!reussir.cell<!box>, !reussir.cell<!box>}> shared>) [0] : !reussir.ref<!slot shared>
+      %cell = reussir.ref.load(%member : !reussir.ref<!slot shared>) : !slot
+      %cell_ref = reussir.rc.borrow(%cell : !slot) : !reussir.ref<!reussir.cell<!box>>
+      %value = reussir.ref.project(%cell_ref : !reussir.ref<!reussir.cell<!box>>) [0] : !reussir.ref<!box>
+      %held = reussir.ref.load(%value : !reussir.ref<!box>) : !box
+      reussir.rc.inc(%held : !box)
+      %rest = func.call @lent_from_cell(%next, %pair, %held) : (i64, !pair, !box) -> !rc_list
+      reussir.rc.dec(%held : !box)
       %cons = reussir.record.compound(%n, %rest : i64, !rc_list) : !list_cons
       %variant = reussir.record.variant[0] (%cons : !list_cons) : !list
       %list = reussir.rc.create value(%variant : !list) : !rc_list

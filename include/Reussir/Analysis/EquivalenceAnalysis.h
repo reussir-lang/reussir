@@ -50,13 +50,12 @@ namespace reussir {
 ///    nullable are equivalent.
 /// 6. Record coercion: refs coerced (or dispatched) from equivalent variant
 ///    refs are equivalent.
-/// 7. Loads: RC/nullable values loaded from equivalent refs are equivalent.
-///    The storage inside a record box is immutable. A cell or a regional
-///    field is not, so its two loads must have no write between them. The
-///    rule additionally recognizes reads of the same field of the same
-///    by-value record through *distinct* spill slots (equal contents in
-///    different storage: value equivalence where address aliasing would be
-///    plain wrong).
+/// 7. Loads: values loaded from equivalent refs are equivalent when the
+///    storage is immutable (`isImmutableRecordStorage`). Two loads of a cell
+///    or a regional field are never related. The rule additionally recognizes
+///    reads of the same field of the same by-value record through *distinct*
+///    spill slots (equal contents in different storage: value equivalence
+///    where address aliasing would be plain wrong).
 ///
 /// Results are cached in a union-find keyed on the SSA value, so queries
 /// against a fixed function body are cheap. The cache does not observe IR
@@ -81,20 +80,19 @@ private:
                         mlir::TypedValue<RefType> rhs);
   bool decideEquivalent(mlir::TypedValue<RcType> lhs,
                         mlir::TypedValue<RcType> rhs);
-  bool decideEquivalent(mlir::TypedValue<NullableType> lhs,
-                        mlir::TypedValue<NullableType> rhs);
   bool decideLoadedEquivalent(mlir::Value lhs, mlir::Value rhs);
   mlir::TypedValue<RefType> getProducerAsRef(mlir::TypedValue<RefType> value);
   mlir::TypedValue<NullableType> getProducerAsNullable(mlir::Value value);
   bool loadedFromSameStorage(mlir::Value lhs, mlir::Value rhs);
 };
 
-/// Whether `ref` addresses storage inside a record box or a spilled value,
-/// reached through projections, coercions and dispatch arms. Such storage is
-/// never written while it is reachable, so loads from it can be shared.
+/// Whether `ref` addresses storage inside a box or a spilled value, reached
+/// through projections, coercions and dispatch arms, that is never written
+/// while it is reachable. A load from it gives the same value each time, also
+/// across a call. This is not so for a cell, an array or a regional field.
 bool isImmutableRecordStorage(mlir::Value ref);
 
-/// The record box whose immutable storage `ref` addresses, or null. A value
+/// The box whose immutable storage `ref` addresses, or null. A value
 /// loaded from that storage is a member of the box.
 mlir::Value getImmutableStorageBox(mlir::Value ref);
 

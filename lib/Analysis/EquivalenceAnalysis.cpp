@@ -18,13 +18,10 @@
 #include "Reussir/IR/ReussirTypes.h"
 
 #include <cstddef>
-#include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/TypeSwitch.h>
 #include <llvm/Support/Casting.h>
 #include <mlir/Analysis/AliasAnalysis.h>
 #include <mlir/IR/Value.h>
-#include <mlir/Interfaces/ControlFlowInterfaces.h>
-#include <mlir/Interfaces/SideEffectInterfaces.h>
 #include <optional>
 #include <utility>
 
@@ -58,11 +55,6 @@ bool EquivalenceAnalysis::areEquivalent(Value lhs, Value rhs) {
             return decideEquivalent(typedLhs,
                                     llvm::cast<TypedValue<RcType>>(rhs));
           })
-          .Case<TypedValue<NullableType>>(
-              [&](TypedValue<NullableType> typedLhs) {
-                return decideEquivalent(
-                    typedLhs, llvm::cast<TypedValue<NullableType>>(rhs));
-              })
           .Default([&](Value) { return decideLoadedEquivalent(lhs, rhs); });
 
   if (equivalent)
@@ -242,79 +234,25 @@ static std::optional<std::pair<Value, uint64_t>> valueRecordField(Value value) {
                         projectOp.getIndex().getZExtValue());
 }
 
-// Whether `op` can write a cell or a regional field. A write that names a box
-// other than a cell changes only its reference count.
-static bool mayWriteSlot(Operation *op) {
-  auto effects = getEffectsRecursively(op);
-  if (!effects)
-    return true;
-  return llvm::any_of(*effects, [](const MemoryEffects::EffectInstance &it) {
-    if (!llvm::isa<MemoryEffects::Write>(it.getEffect()))
-      return false;
-    auto rc = it.getValue() ? llvm::dyn_cast<RcType>(it.getValue().getType())
-                            : RcType();
-    return !rc || llvm::isa<CellType>(rc.getElementType());
-  });
-}
-
-// Whether each path from `earlier` to `later` is free of writes to a slot.
-// `later` can be in a branch of an operation that follows `earlier`.
-static bool noWriteBetween(Operation *earlier, Operation *later) {
-  Operation *op = later;
-  while (true) {
-    if (Operation *prev = op->getPrevNode()) {
-      if (prev == earlier)
-        return true;
-      if (mayWriteSlot(prev))
-        return false;
-      op = prev;
-      continue;
-    }
-    auto branch =
-        llvm::dyn_cast_if_present<RegionBranchOpInterface>(op->getParentOp());
-    if (!branch || branch.hasLoop() || !op->getBlock()->isEntryBlock())
-      return false;
-    op = branch;
-  }
-}
-
-// Whether two loads from one address read the same value.
-static bool readsSameValue(ReussirRefLoadOp lhs, ReussirRefLoadOp rhs) {
-  return (isImmutableRecordStorage(lhs.getRef()) &&
-          isImmutableRecordStorage(rhs.getRef())) ||
-         noWriteBetween(lhs, rhs) || noWriteBetween(rhs, lhs);
-}
-
 bool EquivalenceAnalysis::decideEquivalent(TypedValue<RcType> lhs,
                                            TypedValue<RcType> rhs) {
-  // Case 1: both loaded from the same storage (equivalent refs, or distinct
-  // spill slots of the same value), which is not written between the reads.
-  auto lhsOp = llvm::dyn_cast_if_present<ReussirRefLoadOp>(lhs.getDefiningOp());
-  auto rhsOp = llvm::dyn_cast_if_present<ReussirRefLoadOp>(rhs.getDefiningOp());
-  if (lhsOp && rhsOp)
-    return (loadedFromSameStorage(lhsOp.getRef(), rhsOp.getRef()) ||
-            areEquivalent(lhsOp.getRef(), rhsOp.getRef())) &&
-           readsSameValue(lhsOp, rhsOp);
-  // Case 2: produced by a nullable coercion or dispatch.
+  // Case 1: produced by a nullable coercion or dispatch.
   auto lhsNullable = getProducerAsNullable(lhs);
   auto rhsNullable = getProducerAsNullable(rhs);
   if (lhsNullable && rhsNullable)
     return areEquivalent(lhsNullable, rhsNullable);
-  // Case 3: the same field of the same by-value record, read directly by
-  // extract on one side and through the record's spill on the other.
-  auto lhsField = valueRecordField(lhs);
-  auto rhsField = valueRecordField(rhs);
-  return lhsField && rhsField && lhsField->first == rhsField->first &&
-         lhsField->second == rhsField->second;
+  // Case 2: loads from the same immutable storage.
+  return decideLoadedEquivalent(lhs, rhs);
 }
 
-// The `ref.spilled` or the `rc.borrow` of a record box whose immutable
-// storage `ref` addresses, if any.
+// The `ref.spilled` or the `rc.borrow` that `ref` comes from, if each reference
+// on the way addresses immutable storage. A cell, an array and a regional field
+// can change in place.
 static Operation *findImmutableStorageRoot(Value ref) {
   while (ref) {
-    // Regional fields are the only storage `reussir.ref.store` writes.
     if (auto refType = llvm::dyn_cast<RefType>(ref.getType());
-        refType && refType.getCapability() == Capability::field)
+        refType && (refType.getCapability() == Capability::field ||
+                    llvm::isa<CellType, ArrayType>(refType.getElementType())))
       return nullptr;
     Operation *def = ref.getDefiningOp();
     if (auto project = llvm::dyn_cast_if_present<ReussirRefProjectOp>(def)) {
@@ -333,11 +271,7 @@ static Operation *findImmutableStorageRoot(Value ref) {
       ref = dispatch.getVariant();
       continue;
     }
-    if (llvm::isa_and_present<ReussirRefSpilledOp>(def))
-      return def;
-    if (auto borrow = llvm::dyn_cast_if_present<ReussirRcBorrowOp>(def);
-        borrow &&
-        llvm::isa<RecordType>(borrow.getRcPtr().getType().getElementType()))
+    if (llvm::isa_and_present<ReussirRefSpilledOp, ReussirRcBorrowOp>(def))
       return def;
     return nullptr;
   }
@@ -354,14 +288,11 @@ Value getImmutableStorageBox(Value ref) {
   return borrow ? Value(borrow.getRcPtr()) : Value();
 }
 
-// Values of any other type agree when both are loaded from equivalent
-// storage inside a record box or a spilled value: such storage is never
-// written while it is reachable, by the same argument as for RC pointers.
-// They also agree, as RC pointers do (case 3 above), when they are the same
-// field of the same by-value record, read by extract on one side and through
-// the record's spill on the other. That pairs a counted word's retain (e.g.
-// an integer member, retained on the extract) with the release that the
-// record's drop issues on the spill's load.
+// Two values agree when both are loaded from equivalent immutable storage.
+// They also agree when they are the same field of the same by-value record,
+// read by extract on one side and through the record's spill on the other.
+// That pairs a counted word's retain (e.g. an integer member, retained on the
+// extract) with the release that the record's drop issues on the spill's load.
 bool EquivalenceAnalysis::decideLoadedEquivalent(Value lhs, Value rhs) {
   auto lhsField = valueRecordField(lhs);
   auto rhsField = valueRecordField(rhs);
@@ -377,17 +308,6 @@ bool EquivalenceAnalysis::decideLoadedEquivalent(Value lhs, Value rhs) {
     return false;
   return loadedFromSameStorage(lhsOp.getRef(), rhsOp.getRef()) ||
          areEquivalent(lhsOp.getRef(), rhsOp.getRef());
-}
-
-bool EquivalenceAnalysis::decideEquivalent(TypedValue<NullableType> lhs,
-                                           TypedValue<NullableType> rhs) {
-  // Like RC pointers, but only the loaded-from-equivalent-refs rule applies.
-  auto lhsOp = llvm::dyn_cast_if_present<ReussirRefLoadOp>(lhs.getDefiningOp());
-  auto rhsOp = llvm::dyn_cast_if_present<ReussirRefLoadOp>(rhs.getDefiningOp());
-  if (lhsOp && rhsOp)
-    return areEquivalent(lhsOp.getRef(), rhsOp.getRef()) &&
-           readsSameValue(lhsOp, rhsOp);
-  return false;
 }
 
 namespace {
