@@ -1,0 +1,24 @@
+// REQUIRES: rrepl
+// RUN: %rrepl -i %s -lerror 2>&1 | %FileCheck %s
+
+// User names that start with `__` do not collide with the names that the
+// REPL makes, and the dumps show them.
+
+fn __repl_expr_0(_x: i64) -> i64 { _x * 2 }
+// CHECK: Definition added.
+
+__repl_expr_0(21)
+// CHECK: 42 : i64
+
+let __y = __repl_expr_0(1);
+__y + 1
+// CHECK: 3 : i64
+
+:dump context
+// CHECK: fn {{.*}}__repl_expr_0
+// CHECK-NOT: repl.expr
+
+:dump compiled
+// CHECK: === Compiled Functions ===
+// CHECK-NOT: repl.
+// CHECK: __repl_expr_0

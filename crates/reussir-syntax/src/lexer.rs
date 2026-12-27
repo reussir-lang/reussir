@@ -2,11 +2,13 @@
 //!
 //! Lexical conventions:
 //!
-//! * identifiers follow Unicode XID rules (`XID_Start` then `XID_Continue*`),
+//! * identifiers follow Unicode XID rules (`XID_Start` then `XID_Continue*`,
+//!   or `_` then `XID_Continue+`),
 //! * `//` line comments and (non-nesting) `/* ... */` block comments,
 //! * integers are digit runs — decimal, or `0x`/`0o`/`0b` radix literals —
 //!   with `_` separators (`1_000`, `0xFF_FF`); floats are decimal digit runs
-//!   with a fraction and/or exponent (`1.5`, `1e3`, `2.5e-7`, `1_0.5`),
+//!   with a fraction and/or exponent (`1.5`, `1e3`, `2.5e-7`, `1_0.5`); an
+//!   identifier character cannot follow a number (`1u64`, `1as`),
 //! * strings are double-quoted and characters are single-quoted, following
 //!   Rust's escape grammar (`\n`, `\xNN`, `\u{...}`, ...); the lexer scans
 //!   the token extent and both validation (here) and decoding (in the AST
@@ -22,6 +24,7 @@
 
 use logos::Logos;
 use std::ops::Range;
+use unicode_ident::{is_xid_continue, is_xid_start};
 
 use crate::kind::SyntaxKind;
 
@@ -42,6 +45,7 @@ pub enum LexErrorKind {
     InvalidString,
     UnterminatedChar,
     InvalidChar,
+    InvalidNumber,
     UnterminatedBlockComment,
     UnterminatedForeignBlock,
     /// A `[{` in a foreign block without an escape, at this offset in the token.
@@ -49,6 +53,8 @@ pub enum LexErrorKind {
 }
 
 #[derive(Logos, Debug, Clone, Copy, PartialEq, Eq)]
+// Clippy reads the shared callback of the number patterns as a repeated attribute.
+#[allow(clippy::duplicated_attributes)]
 #[logos(error = LexErrorKind)]
 pub enum RawToken {
     #[regex(r"[ \t\r\n\u{0B}\u{0C}]+")]
@@ -58,7 +64,7 @@ pub enum RawToken {
     #[token("/*", lex_block_comment)]
     BlockComment,
 
-    #[regex(r"\p{XID_Start}\p{XID_Continue}*", classify_ident)]
+    #[regex(r"[A-Za-z_]|[^\x00-\x7F]", lex_ident)]
     Ident(IdentClass),
 
     // Decimal, hex, octal, and binary integers, with `_` digit separators
@@ -66,16 +72,16 @@ pub enum RawToken {
     // digit-less prefix like `0x`/`0x_` is a lex error — logos does not
     // backtrack to the shorter `0` match — reported as "invalid numeric
     // literal" (see `tokenize`'s error classification).
-    #[regex(r"[0-9][0-9_]*")]
-    #[regex(r"0[xX]_*[0-9a-fA-F][0-9a-fA-F_]*")]
-    #[regex(r"0[oO]_*[0-7][0-7_]*")]
-    #[regex(r"0[bB]_*[01][01_]*")]
+    #[regex(r"[0-9][0-9_]*", end_number)]
+    #[regex(r"0[xX]_*[0-9a-fA-F][0-9a-fA-F_]*", end_number)]
+    #[regex(r"0[oO]_*[0-7][0-7_]*", end_number)]
+    #[regex(r"0[bB]_*[01][01_]*", end_number)]
     Int,
     // A float needs a fractional part, an exponent, or both; a bare digit
     // run is an integer. Fraction and exponent digits also take `_`
     // separators (never leading).
-    #[regex(r"[0-9][0-9_]*\.[0-9][0-9_]*([eE][+-]?[0-9][0-9_]*)?")]
-    #[regex(r"[0-9][0-9_]*[eE][+-]?[0-9][0-9_]*")]
+    #[regex(r"[0-9][0-9_]*\.[0-9][0-9_]*([eE][+-]?[0-9][0-9_]*)?", end_number)]
+    #[regex(r"[0-9][0-9_]*[eE][+-]?[0-9][0-9_]*", end_number)]
     Float,
 
     #[token("\"", lex_string)]
@@ -153,17 +159,17 @@ pub enum RawToken {
     Caret,
     #[token("#")]
     Pound,
-    #[token("_")]
-    Underscore,
     #[token("?")]
     Question,
 }
 
 /// Pre-classified identifier-or-keyword. Hard keywords get their own class;
-/// everything else (including contextual keywords) stays `Plain`.
+/// everything else (including contextual keywords) stays `Plain`. The text `_`
+/// alone is not an identifier, but punctuation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdentClass {
     Plain,
+    Underscore,
     Fn,
     Struct,
     Enum,
@@ -183,8 +189,36 @@ pub enum IdentClass {
     Import,
 }
 
-fn classify_ident(lex: &mut logos::Lexer<RawToken>) -> IdentClass {
-    match lex.slice() {
+/// Extend the token over the `XID_Continue` characters after it, and return
+/// whether there are any.
+fn bump_xid_continue(lex: &mut logos::Lexer<RawToken>) -> bool {
+    let rest = lex.remainder();
+    let len = rest.find(|c| !is_xid_continue(c)).unwrap_or(rest.len());
+    lex.bump(len);
+    len != 0
+}
+
+/// Check the end of a numeric literal. An identifier character after it makes
+/// the full word one invalid literal.
+fn end_number(lex: &mut logos::Lexer<RawToken>) -> Result<(), LexErrorKind> {
+    if bump_xid_continue(lex) {
+        return Err(LexErrorKind::InvalidNumber);
+    }
+    Ok(())
+}
+
+/// Scan an identifier, a keyword, or `_` after the first character.
+fn lex_ident(lex: &mut logos::Lexer<RawToken>) -> Result<IdentClass, LexErrorKind> {
+    if !lex.slice().starts_with(|c| c == '_' || is_xid_start(c)) {
+        return Err(LexErrorKind::Unrecognized);
+    }
+    bump_xid_continue(lex);
+    Ok(classify_ident(lex.slice()))
+}
+
+fn classify_ident(text: &str) -> IdentClass {
+    match text {
+        "_" => IdentClass::Underscore,
         "fn" => IdentClass::Fn,
         "struct" => IdentClass::Struct,
         "enum" => IdentClass::Enum,
@@ -325,6 +359,7 @@ impl RawToken {
             RawToken::BlockComment => SyntaxKind::BlockComment,
             RawToken::Ident(class) => match class {
                 IdentClass::Plain => SyntaxKind::Ident,
+                IdentClass::Underscore => SyntaxKind::Underscore,
                 IdentClass::Fn => SyntaxKind::FnKw,
                 IdentClass::Struct => SyntaxKind::StructKw,
                 IdentClass::Enum => SyntaxKind::EnumKw,
@@ -382,7 +417,6 @@ impl RawToken {
             RawToken::Amp => SyntaxKind::Amp,
             RawToken::Caret => SyntaxKind::Caret,
             RawToken::Pound => SyntaxKind::Pound,
-            RawToken::Underscore => SyntaxKind::Underscore,
             RawToken::Question => SyntaxKind::Question,
         }
     }
@@ -409,7 +443,14 @@ pub fn tokenize(source: &str) -> (Vec<Token>, Vec<LexError>) {
     let mut tokens = Vec::new();
     let mut errors = Vec::new();
     let mut lexer = RawToken::lexer(source);
-    while let Some(result) = lexer.next() {
+    while let Some(mut result) = lexer.next() {
+        // A number that is not complete matches no pattern (`0x`, `1e`).
+        if result == Err(LexErrorKind::Unrecognized)
+            && lexer.slice().starts_with(|c: char| c.is_ascii_digit())
+        {
+            bump_xid_continue(&mut lexer);
+            result = Err(LexErrorKind::InvalidNumber);
+        }
         let Range { start, end } = lexer.span();
         let range = (start as u32, end as u32);
         match result {
@@ -424,6 +465,7 @@ pub fn tokenize(source: &str) -> (Vec<Token>, Vec<LexError>) {
                     LexErrorKind::InvalidString => "invalid string literal",
                     LexErrorKind::UnterminatedChar => "unterminated character literal",
                     LexErrorKind::InvalidChar => "invalid character literal",
+                    LexErrorKind::InvalidNumber => "invalid numeric literal",
                     LexErrorKind::UnterminatedBlockComment => "unterminated block comment",
                     LexErrorKind::UnterminatedForeignBlock => "unterminated foreign block",
                     LexErrorKind::UnescapedForeignBlockStart(at) => {
@@ -431,14 +473,7 @@ pub fn tokenize(source: &str) -> (Vec<Token>, Vec<LexError>) {
                         span = (at, at + 2);
                         "`[{` in a foreign block must be written as `[{[{`"
                     }
-                    LexErrorKind::Unrecognized => {
-                        if lexer.slice().starts_with(|c: char| c.is_ascii_digit()) {
-                            // e.g. a radix prefix with no digits (`0x`, `0b_`).
-                            "invalid numeric literal"
-                        } else {
-                            "unrecognized character"
-                        }
-                    }
+                    LexErrorKind::Unrecognized => "unrecognized character",
                 };
                 errors.push(LexError { span, message });
                 tokens.push(Token {
@@ -515,8 +550,13 @@ mod tests {
     #[test]
     fn unicode_identifiers() {
         assert_eq!(kinds("变量 αβγ"), vec![K::Ident, K::Ident]);
-        // `_` does not start an identifier (XID_Start excludes it).
-        assert_eq!(kinds("_x"), vec![K::Underscore, K::Ident]);
+        // `_` starts an identifier, but it is not an identifier alone.
+        assert_eq!(kinds("_x __ _1 _é"), vec![K::Ident; 4]);
+        assert_eq!(kinds("_ _"), vec![K::Underscore; 2]);
+        // A combining mark can continue an identifier, but not start it.
+        assert_eq!(kinds("e\u{301}"), vec![K::Ident]);
+        let (_, errors) = tokenize("\u{301}");
+        assert_eq!(errors[0].message, "unrecognized character");
     }
 
     #[test]
@@ -534,23 +574,19 @@ mod tests {
         assert_eq!(kinds("0Xff_ff 0O7_7 0B1_0"), vec![K::IntLit; 3]);
         assert_eq!(kinds("1_000_000 1_"), vec![K::IntLit, K::IntLit]);
         assert_eq!(kinds("1_000.5 1_0e1_0"), vec![K::FloatLit, K::FloatLit]);
-        // A separator cannot lead a literal.
-        assert_eq!(kinds("_1"), vec![K::Underscore, K::IntLit]);
-        // A radix prefix with no digits is a lex error (logos does not
-        // backtrack to the shorter `0` match), reported as such.
-        for src in ["0x", "0x_", "0b2"] {
+        // The full word is one invalid literal, if a radix prefix has no
+        // digits, or if an identifier character follows the literal.
+        for src in [
+            "0x", "0x_", "0b2", "0b12", "0xfg", "1e", "1u64", "1as", "1.5f", "1e3_x", "1é",
+        ] {
             let (tokens, errors) = tokenize(src);
             assert_eq!(errors.len(), 1, "`{src}`: {errors:?}");
             assert_eq!(errors[0].message, "invalid numeric literal", "`{src}`");
+            assert_eq!(tokens.len(), 1, "`{src}`: {tokens:?}");
             assert_eq!(tokens[0].kind, K::ErrorToken, "`{src}`");
         }
-        // A digit outside the radix ends the literal (`0b12` is `0b1`, `2`).
-        assert_eq!(kinds("0b12"), vec![K::IntLit, K::IntLit]);
         // `1._5` is not a float: a fraction cannot start with a separator.
-        assert_eq!(
-            kinds("1._5"),
-            vec![K::IntLit, K::Dot, K::Underscore, K::IntLit]
-        );
+        assert_eq!(kinds("1._5"), vec![K::IntLit, K::Dot, K::Ident]);
     }
 
     #[test]

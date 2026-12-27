@@ -1,0 +1,32 @@
+// A name can start with `_`. The textual HIR and MIR and the symbol names
+// keep it.
+
+// RUN: %rrc %s --emit hir -o %t.hir
+// RUN: %FileCheck %s --check-prefix=HIR < %t.hir
+// RUN: %rrc %t.hir --emit mir -o %t.mir
+// RUN: %rrc %s --emit mir -o - | diff %t.mir -
+// RUN: %rrc %t.mir --emit llvm-ir -Onone -o %t.ll
+// RUN: %FileCheck %s --check-prefix=LLVM < %t.ll
+
+pub struct _1 { _x: i64, __: i64 }
+
+enum [value] _Choice { _A(i64), _B }
+
+// HIR-LABEL: _first
+// HIR-SAME: _T
+// LLVM-DAG: define {{.*}}__first
+pub fn _first<_T>(_x: _T, _y: _T) -> _T { _x }
+
+fn _pick(_c: _Choice) -> i64 {
+    match _c {
+        _Choice::_A(_n) => _n,
+        _ => 0,
+    }
+}
+
+// LLVM-DAG: define {{.*}}__sum
+pub fn _sum(_r: _1) -> i64 {
+    let _z = _first<i64>(_r._x, _r.__);
+    let _add = |_a: i64| _a + _z;
+    _add(_pick(_Choice::_A(1)))
+}

@@ -227,6 +227,8 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
     }
 
     fn eval_source(&mut self, source: &str) -> Outcome {
+        let file = self.add_input(source);
+        let source = self.sources.source(file);
         // Comment-only (or otherwise trivia-only) input is a no-op, not an
         // empty expression sequence — script files are full of `// CHECK`
         // lines.
@@ -234,7 +236,6 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
         if tokens.iter().all(|t| t.kind.is_trivia()) {
             return Outcome::Empty;
         }
-        let file = self.add_input(source);
         let parsed = parse_repl(source, self.interner.clone());
         if !parsed.parse.ok() {
             return Outcome::ParseErrors {
@@ -534,7 +535,7 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
     /// (`:type`). Elaborator state is always rolled back.
     pub(crate) fn type_of(&mut self, source: &str) -> Outcome {
         let file = self.add_input(source);
-        let parsed = parse_repl(source, self.interner.clone());
+        let parsed = parse_repl(self.sources.source(file), self.interner.clone());
         if !parsed.parse.ok() {
             return Outcome::ParseErrors {
                 file,
