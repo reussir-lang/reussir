@@ -19,6 +19,6 @@ pub fn host_generic(x: DevArray<u64>) -> DevArray<u64, dep::Config> { dep::gener
 // RRI: launch "optimization=1,donation=none,constants="
 // RRI: fn #dep::concrete
 // RRI: #dep::private_helper
-// CHECK: module @_reussir_launch_
+// CHECK: module @reussir.launch.
 // CHECK: ifrt.Call
 // CHECK: reussir.backend_optimization_level = 1 : i32

@@ -17,7 +17,7 @@ use reussir_core::surface::Visibility;
 use rustc_hash::FxHashSet;
 
 pub(super) fn name(expr: &mir::Expr<'_>) -> String {
-    format!("_reussir_launch_{}", expr.id.0)
+    format!("reussir.launch.{}", expr.id.0)
 }
 
 pub(super) fn contains_launch(expr: &mir::Expr<'_>) -> bool {

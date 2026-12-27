@@ -802,7 +802,7 @@ fn inline_transform_module(scripts: &[TransformScript]) -> String {
     for (index, script) in scripts.iter().enumerate() {
         let _ = writeln!(
             module,
-            r#"transform.named_sequence @__reussir_inline_{index}(
+            r#"transform.named_sequence @reussir.inline.{index}(
 %target: !transform.any_op {{transform.readonly}}) {}"#,
             script.body
         );
@@ -818,7 +818,7 @@ attributes{{reussir.transform_anchor}} in %module
     for index in 0..scripts.len() {
         let _ = writeln!(
             module,
-            r#"transform.include @__reussir_inline_{index} failures(propagate) (%target)
+            r#"transform.include @reussir.inline.{index} failures(propagate) (%target)
 : (!transform.any_op) -> ()"#
         );
     }
@@ -1179,14 +1179,14 @@ transform [{
             "reussir.inline_transform",
             "reussir.transform_anchor",
             "no_inline",
-            "@__reussir_inline_0",
-            "@__reussir_inline_1",
-            "@__reussir_inline_transform",
+            "@reussir.inline.0",
+            "@reussir.inline.1",
+            "@reussir.inline_transform",
         ] {
             assert!(printed.contains(expected), "missing {expected}:\n{printed}");
         }
-        let first = printed.find("include @__reussir_inline_0").unwrap();
-        let second = printed.find("include @__reussir_inline_1").unwrap();
+        let first = printed.find("include @reussir.inline.0").unwrap();
+        let second = printed.find("include @reussir.inline.1").unwrap();
         assert!(first < second, "scripts must dispatch in source order");
     }
 

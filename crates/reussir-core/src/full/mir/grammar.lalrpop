@@ -143,7 +143,10 @@ VariantFields: (CtorForm<Vec<String>>, Vec<raw::Ty>) = {
 NamedPayload: (String, raw::Ty) = <name:"quoted"> ":" <ty:Ty> => (name.into(), ty);
 
 /// A symbol body (after `@`).
-Sym: String = <s:"ident"> => s.into();
+Sym: String = {
+    <s:"ident"> => s.into(),
+    <q:"quoted"> => unescape_debug_str(q).into_owned(),
+};
 
 Name: &'input str = {
     <name:BareName> => name,
