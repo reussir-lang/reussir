@@ -12,4 +12,12 @@ struct Also { x: }
 
 fn fine() -> i32 { 3 }
 
-// CHECK: error: 2 syntax error(s)
+// CHECK: attributes are not allowed on an `import` declaration
+// CHECK: `pub` is not allowed on an `import` declaration; re-exporting is not supported
+#[ffi(import)]
+pub import core::intrinsic::math;
+
+// CHECK: `pub` is not allowed on an `impl` block; mark individual members `pub` instead
+pub impl Also { }
+
+// CHECK: error: 5 syntax error(s)

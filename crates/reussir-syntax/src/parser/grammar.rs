@@ -4,14 +4,20 @@
 //!
 //! ```text
 //! source-file ::= stmt*
-//! stmt        ::= 'pub'? (fn-stmt | struct-stmt | enum-stmt | mod-stmt
-//!                           | extern-stmt | transform-stmt | import-stmt)
+//! stmt        ::= attribute* 'pub'? (fn-stmt | struct-stmt | enum-stmt | trait-stmt)
+//!               | 'pub'? mod-stmt
+//!               | import-stmt | impl-stmt | extern-stmt | transform-stmt
+//! attribute   ::= '#' '[' name ('(' attribute-arg,* ')')? ']'
+//! attribute-arg ::= name ('=' STRING)? | STRING
+//! generics    ::= '<' generic-param,* '>'
+//! generic-param ::= name (':' trait-ref ('+' trait-ref)*)?
+//! trait-ref   ::= path ('<' type,+ '>')?
 //! transform-stmt ::= 'transform' RAW-MLIR-LITERAL ';'
 //! import-stmt ::= 'import' import-tree ';'
 //! import-tree ::= path ('as' name | '::' '{' import-tree,* '}')?
 //! fn-stmt     ::= 'regional'? 'fn' name generics? '(' params ')' ('->' '[flex]'? type)?
 //!                     (block | ';' | RAW-MLIR-LITERAL ';')
-//! trait-stmt  ::= 'trait' name generics? (':' path ('+' path)*)? '{' (trait-method | trait-const)* '}'
+//! trait-stmt  ::= 'trait' name generics? (':' trait-ref ('+' trait-ref)*)? '{' (trait-method | trait-const)* '}'
 //! trait-method ::= attribute* 'regional'? 'fn' name generics? '(' params ')' ('->' '[flex]'? type)? ';'
 //! trait-const ::= 'const' name ':' type ('=' expr)? ';'
 //! impl-stmt   ::= 'impl' generics? (type-atom 'for')? type-atom '{' (impl-method | impl-const)* '}'
@@ -85,10 +91,13 @@ impl Parser<'_> {
     /// Optional outer attributes, optional `pub`, then one of the item forms.
     fn stmt(&mut self) {
         let m = self.start();
+        let attributes = self.at(Pound).then(|| self.current_span());
         self.attrs_opt();
-        if self.at(PubKw) {
+        let visibility = self.at(PubKw).then(|| self.current_span());
+        if visibility.is_some() {
             self.bump();
         }
+        self.check_stmt_prefix(attributes, visibility);
         match self.current() {
             RegionalKw | FnKw => self.fn_stmt(m),
             StructKw => self.struct_stmt(m),
@@ -110,25 +119,49 @@ impl Parser<'_> {
         }
     }
 
+    /// Only functions, records, and traits can have attributes. Only these
+    /// items and `mod` declarations can have `pub`.
+    fn check_stmt_prefix(
+        &mut self,
+        attributes: Option<(u32, u32)>,
+        visibility: Option<(u32, u32)>,
+    ) {
+        let (form, pub_note) = match self.current() {
+            ModKw => ("a `mod` declaration", ""),
+            ImportKw => ("an `import` declaration", "; re-exporting is not supported"),
+            ExternKw => ("an `extern` item", ""),
+            Ident if self.at_transform_stmt() => ("a `transform` item", ""),
+            Ident if self.at_impl_stmt() => {
+                ("an `impl` block", "; mark individual members `pub` instead")
+            }
+            _ => return,
+        };
+        if let Some(span) = attributes {
+            self.error_at(span, format!("attributes are not allowed on {form}"));
+        }
+        if let Some(span) = visibility
+            && !self.at(ModKw)
+        {
+            self.error_at(span, format!("`pub` is not allowed on {form}{pub_note}"));
+        }
+    }
+
     fn at_transform_stmt(&self) -> bool {
         self.at_ctx_kw("transform") && self.nth(1) == RawMlirLiteral
     }
 
     /// `impl` is contextual (the language has no reserved words): it heads an
     /// impl block only when followed by a generic-parameter list or a type
-    /// name — `impl + 1` stays an expression over a variable named `impl`,
-    /// and `impl as i64` a cast of one.
+    /// name.
     fn at_impl_stmt(&self) -> bool {
-        self.at_ctx_kw("impl")
-            && (self.nth(1) == LAngle || (self.nth(1).is_ident_like() && self.nth(1) != AsKw))
+        self.at_ctx_kw("impl") && (self.nth(1) == LAngle || self.nth(1).is_ident_like())
     }
 
     /// `trait` is likewise contextual: it heads a declaration only when its
-    /// name follows — `trait + 1` stays an expression over a variable named
-    /// `trait`, `trait as i64` a cast of one. No generic-list case: the
-    /// trait's name precedes its generics (unlike `impl<T>`).
+    /// name follows. No generic-list case: the trait's name precedes its
+    /// generics (unlike `impl<T>`).
     fn at_trait_stmt(&self) -> bool {
-        self.at_ctx_kw("trait") && self.nth(1).is_ident_like() && self.nth(1) != AsKw
+        self.at_ctx_kw("trait") && self.nth(1).is_ident_like()
     }
 
     /// `trait Name generics? (':' path ('+' path)*)? '{' (trait-method | trait-const | trait-type)* '}'`.
@@ -436,7 +469,7 @@ impl Parser<'_> {
         m.complete(self, ParamList);
     }
 
-    /// `<T, U: Bound + Other>`.
+    /// `<T, U: Bound + Other<T>>`.
     fn generic_param_list(&mut self) {
         let m = self.start();
         self.expect(LAngle);
@@ -445,10 +478,10 @@ impl Parser<'_> {
             self.expect_ident("a generic parameter name");
             if self.at(Colon) {
                 self.bump();
-                self.path();
+                self.path_type();
                 while self.at(Plus) {
                     self.bump();
-                    self.path();
+                    self.path_type();
                 }
             }
             param.complete(self, GenericParam);
@@ -676,9 +709,7 @@ impl Parser<'_> {
             if self.at(LParen) {
                 self.bump();
                 while !self.at(RParen) && !self.at_eof() {
-                    if self.at(Comma) {
-                        self.bump();
-                    } else if self.at_ident_like() {
+                    if self.at_ident_like() {
                         // A bare argument, or a `key = "value"` pair.
                         self.bump();
                         if self.at(Eq) {
@@ -692,6 +723,10 @@ impl Parser<'_> {
                         self.error("expected an attribute argument");
                         break;
                     }
+                    if !self.at(Comma) {
+                        break;
+                    }
+                    self.bump();
                 }
                 self.expect(RParen);
             }
@@ -720,23 +755,22 @@ impl Parser<'_> {
 
     /// Optional `[field]` on record fields.
     fn field_flag_opt(&mut self) {
-        if self.at(LBracket) && self.nth_text(1) == "field" {
-            let m = self.start();
-            self.bump();
-            self.bump();
-            self.expect(RBracket);
-            m.complete(self, FieldFlag);
-        }
+        self.flag_opt("field", FieldFlag);
     }
 
     /// Optional `[flex]` on parameters, return types, and let bindings.
     pub(crate) fn flex_flag_opt(&mut self) {
-        if self.at(LBracket) && self.nth_text(1) == "flex" {
+        self.flag_opt("flex", FlexFlag);
+    }
+
+    /// Optional `[name]` before a type. `[name; 3]` is an array type.
+    fn flag_opt(&mut self, name: &str, kind: SyntaxKind) {
+        if self.at(LBracket) && self.nth_text(1) == name && self.nth(2) == RBracket {
             let m = self.start();
             self.bump();
             self.bump();
-            self.expect(RBracket);
-            m.complete(self, FlexFlag);
+            self.bump();
+            m.complete(self, kind);
         }
     }
 
@@ -820,8 +854,9 @@ impl Parser<'_> {
 
     /// A named-type reference — a qualified path with optional type
     /// arguments, completed as a `PathType` node. Shared by type atoms,
-    /// the `impl` heads, and supertrait references (which accept the same
-    /// shape; whether arguments are *admitted* there is semantics).
+    /// the `impl` heads, generic bounds, and supertrait references (which
+    /// accept the same shape; whether arguments are *admitted* there is
+    /// semantics).
     fn path_type(&mut self) -> CompletedMarker {
         let m = self.start();
         self.path();

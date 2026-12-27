@@ -949,6 +949,69 @@ mod tests {
         // `const` too, including as a trait method name.
         json_of("fn const(const: i64) -> i64 { const }");
         json_of("trait T { fn const(self: Self) -> i64; }");
+        // At the start of an item, `as` is a name, not a cast.
+        json_of("struct as { } trait as { } impl as { } impl as for as { }");
+    }
+
+    #[test]
+    fn names_can_start_with_an_underscore() {
+        json_of("fn _f<_T>(_x: _T) -> _T { let _y = _x; match _y { _z => (|_1| _1)(_z) } }");
+    }
+
+    #[test]
+    fn only_some_items_can_have_attributes_and_pub() {
+        json_of(
+            "#[a] #[b()] #[c(d, e = \"f\", \"g\",)] pub fn f() {}\n\
+             #[a] pub struct S; #[a] pub trait T { #[a] fn f(); } pub mod m;",
+        );
+        for (item, form) in [
+            ("mod m;", "a `mod` declaration"),
+            ("import a::b;", "an `import` declaration"),
+            ("extern \"rust\" [{ }];", "an `extern` item"),
+            ("extern \"C\" trampoline \"f\" = f;", "an `extern` item"),
+            ("transform [{ }];", "a `transform` item"),
+            ("impl S { }", "an `impl` block"),
+        ] {
+            let errors = super::parse(&format!("#[a] pub {item}")).errors;
+            let is_mod = item.starts_with("mod");
+            assert_eq!(errors.len(), if is_mod { 1 } else { 2 }, "{errors:#?}");
+            assert_eq!(
+                errors[0].message,
+                format!("attributes are not allowed on {form}")
+            );
+            assert!(
+                is_mod
+                    || errors[1]
+                        .message
+                        .starts_with(&format!("`pub` is not allowed on {form}"))
+            );
+        }
+        for attribute in ["#[a(,)]", "#[a(b c)]", "#[a(b,,c)]"] {
+            assert!(!super::parse(&format!("{attribute} fn f() {{}}")).ok());
+        }
+    }
+
+    #[test]
+    fn bounds_are_trait_references() {
+        let json = json_of("fn f<T: A + b::C<i64, D<T>>>(x: T) {}");
+        let bounds = &unwrap_span(&json[0])["contents"]["funcGenerics"][0][1];
+        assert_eq!(unwrap_span(&bounds[0])["contents"][0]["pathBasename"], "A");
+        assert_eq!(unwrap_span(&bounds[1])["contents"][0]["pathBasename"], "C");
+        assert_eq!(
+            unwrap_span(&bounds[1])["contents"][1]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn flag_names_stay_type_names() {
+        json_of(
+            "struct S { x: [field; 2], y: [field] [field; 2] }\n\
+             fn f(x: [flex; 2], y: [flex] [flex; 2]) -> [flex; 2] { x }",
+        );
     }
 
     #[test]
@@ -1113,7 +1176,6 @@ mod tests {
         let block = unwrap_span(&json[0]);
         assert_eq!(block["tag"], "ImplStmt");
         let contents = &block["contents"];
-        assert_eq!(contents["implVisibility"], "Private");
         assert_eq!(contents["implGenerics"][0][0], "T");
         let members = contents["implMembers"].as_array().expect("members");
         assert_eq!(members.len(), 2);

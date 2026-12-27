@@ -302,7 +302,7 @@ fn call_path_of(node: &ResolvedNode) -> Path {
 }
 
 /// `(name, bounds)` declarations from a `GenericParamList` child.
-fn generics_of(node: &ResolvedNode) -> SmallVec<[(TokenKey, Vec<Path>); 2]> {
+fn generics_of(node: &ResolvedNode) -> SmallVec<[(TokenKey, Vec<TraitRef>); 2]> {
     let Some(list) = child_node(node, GenericParamList) else {
         return SmallVec::new();
     };
@@ -313,8 +313,8 @@ fn generics_of(node: &ResolvedNode) -> SmallVec<[(TokenKey, Vec<Path>); 2]> {
                 .find(|t| t.kind().is_ident_like())
                 .expect("generic parameter name");
             let bounds = nodes(param)
-                .filter(|n| n.kind() == PathKind)
-                .map(path_of)
+                .filter(|n| n.kind() == PathType)
+                .map(trait_ref_of)
                 .collect();
             (key(name), bounds)
         })
@@ -1081,7 +1081,7 @@ pub struct Function {
     pub visibility: Visibility,
     pub name: TokenKey,
     /// Each generic is `(name, bounds)`.
-    pub generics: SmallVec<[(TokenKey, Vec<Path>); 2]>,
+    pub generics: SmallVec<[(TokenKey, Vec<TraitRef>); 2]>,
     pub params: SmallVec<[(TokenKey, Type, bool); 4]>,
     pub return_type: Option<(Type, bool)>,
     pub is_regional: bool,
@@ -1112,7 +1112,7 @@ pub struct VariantDecl {
 #[derive(Clone, Debug)]
 pub struct Record {
     pub name: TokenKey,
-    pub ty_params: SmallVec<[(TokenKey, Vec<Path>); 2]>,
+    pub ty_params: SmallVec<[(TokenKey, Vec<TraitRef>); 2]>,
     pub fields: RecordFields,
     pub kind: RecordKind,
     pub visibility: Visibility,
@@ -1168,9 +1168,8 @@ pub enum StmtKind {
     ExternTrampoline(ExternTrampoline),
     ExternSource(ExternSource),
     Transform(TransformScript),
-    /// `import` declaration: `(visibility, bindings)`. Imports are always
-    /// private; the visibility lets the elaborator reject `pub import`.
-    Import(Visibility, Vec<ImportDecl>),
+    /// `import` declaration. Imports are always private.
+    Import(Vec<ImportDecl>),
     Impl(ImplBlock),
     Trait(TraitDecl),
 }
@@ -1183,7 +1182,7 @@ pub struct TraitDecl {
     pub visibility: Visibility,
     pub name: TokenKey,
     /// Each declared generic is `(name, bounds)`.
-    pub generics: SmallVec<[(TokenKey, Vec<Path>); 2]>,
+    pub generics: SmallVec<[(TokenKey, Vec<TraitRef>); 2]>,
     /// Supertrait references from the `: A + B<C>` list.
     pub supertraits: Vec<TraitRef>,
     pub members: Vec<Spanned<Function>>,
@@ -1218,12 +1217,12 @@ pub struct AssocType {
 }
 
 /// A trait reference in the surface syntax: a qualified path plus its type
-/// arguments (`Eq`, `pkg::Convert<K>`) — the shape shared by supertrait
-/// lists and `impl` trait heads. Arguments always parse and project;
-/// whether a position *admits* them is the elaborator's call (supertrait
-/// references reject a non-empty list this cut — trait references are not
-/// parameterized yet, though the layers below already carry argument lists
-/// end to end).
+/// arguments (`Eq`, `pkg::Convert<K>`) — the shape shared by generic bounds,
+/// supertrait lists, and `impl` trait heads. Arguments always parse and
+/// project; whether a position *admits* them is the elaborator's call (bounds
+/// and supertrait references reject a non-empty list this cut — trait
+/// references are not parameterized yet, though the layers below already carry
+/// argument lists end to end).
 #[derive(Clone, Debug)]
 pub struct TraitRef {
     pub path: Path,
@@ -1235,11 +1234,8 @@ pub struct TraitRef {
 /// associated consts.
 #[derive(Clone, Debug)]
 pub struct ImplBlock {
-    /// Parses for uniformity with the other items; `pub impl` is rejected at
-    /// elaboration (members carry their own visibility).
-    pub visibility: Visibility,
     /// Each block-level generic is `(name, bounds)`.
-    pub generics: SmallVec<[(TokenKey, Vec<Path>); 2]>,
+    pub generics: SmallVec<[(TokenKey, Vec<TraitRef>); 2]>,
     /// `Some((path, args))` for a trait implementation
     /// `impl Trait<args> for Type`; `None` for an inherent block.
     pub trait_ref: Option<TraitRef>,
@@ -1282,7 +1278,7 @@ impl Stmt {
             ExternTrampolineStmt => StmtKind::ExternTrampoline(extern_of(node)),
             ExternSourceStmt => StmtKind::ExternSource(extern_source_of(node)),
             TransformStmt => StmtKind::Transform(transform_of(node)),
-            ImportStmt => StmtKind::Import(visibility_of(node), imports_of(node)),
+            ImportStmt => StmtKind::Import(imports_of(node)),
             ImplStmt => StmtKind::Impl(impl_of(node)),
             TraitStmt => StmtKind::Trait(trait_of(node)),
             k => unreachable!("unexpected statement node {k:?}"),
@@ -1476,7 +1472,6 @@ fn impl_of(node: &ResolvedNode) -> ImplBlock {
         .map(|f| spanned(f, function_of(f)))
         .collect();
     ImplBlock {
-        visibility: visibility_of(node),
         generics: generics_of(node),
         trait_ref,
         target,
@@ -1804,7 +1799,7 @@ mod tests {
     }
 
     #[test]
-    fn impl_block_projects_visibility_target_generics_members() {
+    fn impl_block_projects_target_generics_members() {
         let parse = parse(
             "impl<T: Num + Sync> Box<T> {\n\
                  pub fn get(self: Self) -> T { 1 }\n\
@@ -1816,7 +1811,6 @@ mod tests {
         let StmtKind::Impl(ib) = prog[0].kind() else {
             panic!("expected an impl block");
         };
-        assert_eq!(ib.visibility, Visibility::Private);
         assert_eq!(resolver.resolve(ib.target.basename), "Box");
         assert!(ib.target.segments.is_empty());
         assert_eq!(ib.target_args.len(), 1);
@@ -2053,7 +2047,7 @@ mod tests {
         assert_eq!(prog.len(), 3);
         let cases = [("math", "math"), ("arr", "array"), ("rt", "sqrt")];
         for (stmt, (name, basename)) in prog.iter().zip(cases) {
-            let StmtKind::Import(visibility, decls) = stmt.kind() else {
+            let StmtKind::Import(decls) = stmt.kind() else {
                 panic!("expected an import");
             };
             let [decl] = decls.as_slice() else {
@@ -2061,7 +2055,6 @@ mod tests {
             };
             assert_eq!(parse.resolver().resolve(decl.name.value), name);
             assert_eq!(parse.resolver().resolve(decl.path.basename), basename);
-            assert_eq!(visibility, Visibility::Private);
         }
     }
 
@@ -2070,7 +2063,7 @@ mod tests {
         let source = "import a::{b, c::{d as e, self}, self as f};";
         let parse = parse(source);
         let prog = program(&parse.root);
-        let StmtKind::Import(_, decls) = prog[0].kind() else {
+        let StmtKind::Import(decls) = prog[0].kind() else {
             panic!("expected an import");
         };
         let resolve = |key| parse.resolver().resolve(key);

@@ -3949,20 +3949,24 @@ mod tests {
     }
 
     #[test]
-    fn parameterized_supertrait_references_are_rejected() {
+    fn parameterized_trait_references_are_rejected() {
         // The surface shape carries the arguments; admitting them is the
         // deferred half, so the reference is refused, not silently bared.
         elaborate_source(
             "pub trait A { fn a(self: Self) -> i64; }\n\
-             pub trait B : A<i64> { fn b(self: Self) -> i64; }",
+             pub trait B : A<i64> { fn b(self: Self) -> i64; }\n\
+             fn f<T: A<i64>>(x: T) -> i64 { 0 }",
             |elab| {
-                assert!(
-                    elab.reports.iter().any(|r| r
-                        .message
-                        .contains("parameterized supertrait references are not supported yet")),
-                    "{:#?}",
-                    elab.reports
-                );
+                for expected in [
+                    "parameterized supertrait references are not supported yet",
+                    "parameterized trait bounds are not supported yet",
+                ] {
+                    assert!(
+                        elab.reports.iter().any(|r| r.message.contains(expected)),
+                        "{:#?}",
+                        elab.reports
+                    );
+                }
             },
         );
     }
@@ -4317,25 +4321,6 @@ pub struct Rect { pub w: i64 }",
                 );
             },
         );
-    }
-
-    #[test]
-    fn pub_impl_block_rejected() {
-        with_tcx(|tcx| {
-            let source = "struct P { x: i64 }\npub impl P { fn get(p: P) -> i64 { p.x } }";
-            let interner = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
-            let parse = reussir_syntax::parse_with_interner(source, interner.clone());
-            assert!(parse.ok(), "parse errors: {:#?}", parse.errors);
-            let prog = surface::program(&parse.root);
-            let elab = elaborate(tcx, &prog, &interner);
-            assert!(
-                elab.reports.iter().any(|r| r
-                    .message
-                    .contains("`pub` is not allowed on an `impl` block")),
-                "{:#?}",
-                elab.reports
-            );
-        });
     }
 
     #[test]
@@ -5176,7 +5161,6 @@ pub struct Rect { pub w: i64 }",
     #[test]
     fn rejects_invalid_imports() {
         for (src, expected) in [
-            ("pub import core::intrinsic::math;", "cannot be `pub`"),
             (
                 "import core::intrinsic::math;\nimport core::intrinsic::array as math;",
                 "already bound",

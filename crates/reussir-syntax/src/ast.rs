@@ -212,8 +212,8 @@ impl Emitter<'_> {
                         .find(|t| is_ident_like(t.kind()))
                         .expect("generic parameter name");
                     let bounds: Vec<Value> = nodes(param)
-                        .filter(|n| n.kind() == Path)
-                        .map(|p| self.path(p))
+                        .filter(|n| n.kind() == PathType)
+                        .map(|p| self.type_(p))
                         .collect();
                     json!([name.text(), bounds])
                 })
@@ -402,7 +402,6 @@ impl Emitter<'_> {
         tagged(
             "ImplStmt",
             json!({
-                "implVisibility": self.visibility(node),
                 "implGenerics": self.generic_params(node),
                 "implTrait": trait_ref.map_or(Value::Null, |t| self.type_(t)),
                 "implTarget": self.type_(target),
