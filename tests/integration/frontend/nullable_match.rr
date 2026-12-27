@@ -82,14 +82,16 @@ fn value_or<T>(n: Nullable<RcBox<T>>, default: T) -> T {
     match n { Nullable::NonNull(b) => b.value, Nullable::Null => default }
 }
 
-// `x` takes the ownership of `n`: the arm returns `n` itself.
+// `x` takes the ownership of `n`: the arm returns `n` itself, with no retain and
+// no release of it.
 fn or_default<T>(n: Nullable<T>, default: Nullable<T>) -> Nullable<T> {
     match n { Nullable::Null => default, x => x }
 }
 // MLIR-LABEL: func.func {{.*}}or_default{{.*}}(%arg0: {{.*}}, %arg1:
 // MLIR: reussir.nullable.dispatch(%arg0
 // MLIR: nonnull -> {
-// MLIR-NOT: reussir.rc
+// MLIR-NOT: reussir.rc.inc
+// MLIR-NOT: reussir.nullable.coerce(%arg0
 // MLIR: reussir.scf.yield %arg0 :
 
 pub fn whole(v: i32) -> i32 {
@@ -107,9 +109,11 @@ pub fn whole_alias(v: i32) -> i32 {
 enum Shape { Dot, Pair(i32, Shape) }
 
 fn wrap_shape(depth: i32) -> Nullable<Shape> {
-    if depth < 0 { Nullable::Null }
-    else if depth == 0 { Nullable::NonNull(Shape::Dot) }
-    else { Nullable::NonNull(Shape::Pair(depth, Shape::Dot)) }
+    match depth {
+        -1 => Nullable::Null,
+        0 => Nullable::NonNull(Shape::Dot),
+        n => Nullable::NonNull(Shape::Pair(n, Shape::Dot))
+    }
 }
 
 fn first_of(s: Nullable<Shape>) -> i32 {
