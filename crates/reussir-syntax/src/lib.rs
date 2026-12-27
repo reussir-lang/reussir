@@ -368,16 +368,16 @@ mod tests {
             ("100", "100"),
             ("00.50", "0.50"),
             ("007.5", "7.5"),
-            ("00e1", "0e1"),
+            ("00e1", "0e+1"),
         ] {
             let text = json_of(&format!("fn f() {{ {literal} }}")).to_string();
             assert!(
-                text.contains(&format!(r#""contents":{number}}}"#)),
+                text.contains(&format!(r#""contents":{number},"tag""#)),
                 "{text}"
             );
         }
         let text = json_of("fn f(x: i64) { match x { -007 => 1, -00 => 2, _ => 3 } }").to_string();
-        assert!(text.contains(r#""contents":-7}"#), "{text}");
+        assert!(text.contains(r#""contents":-7,"tag""#), "{text}");
     }
 
     #[test]
