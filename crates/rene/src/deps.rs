@@ -365,6 +365,17 @@ pub(crate) fn resolve_rrc() -> PathBuf {
     std::env::var_os("REUSSIR_RRC").map_or_else(|| PathBuf::from("rrc"), PathBuf::from)
 }
 
+/// The identity of the `rrc` that a build runs: its path, size and
+/// modification time. `None` if there is no `rrc`. Cargo identifies `rustc` in
+/// the same way. All files in a Nix store have the same modification time, so
+/// the path is necessary.
+pub fn compiler_id() -> Option<String> {
+    let path = which::which(resolve_rrc()).ok()?.canonicalize().ok()?;
+    let meta = std::fs::metadata(&path).ok()?;
+    let (path, size, mtime) = (path.display(), meta.len(), mtime_ns(&meta));
+    Some(format!("{path}:{size}:{mtime}"))
+}
+
 /// Pull `(path, module)` out of `rrc --scan-deps`' JSON, in the order it
 /// reported them (discovery order).
 fn parse_scan(stdout: &str) -> Result<Vec<(String, Vec<String>)>, Error> {

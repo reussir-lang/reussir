@@ -1726,6 +1726,27 @@ fn build_runs_the_dependency_pipeline() {
     let repaired = fakes.package_compiles();
     assert_eq!(repaired.len(), 9, "{repaired:#?}");
     assert!(repaired[8].contains("--package-name app"), "{repaired:#?}");
+
+    // Another `rrc` compiles the dependency and the root again, one time. The
+    // sources and the artifacts of the dependency are the same as before.
+    let mut script = std::fs::read(&fakes.rrc).unwrap();
+    script.extend_from_slice(b"# another build\n");
+    std::fs::write(&fakes.rrc, script).unwrap();
+    for _ in 0..2 {
+        let out = fakes.rene(&["build"], &manifest, &root);
+        assert!(out.status.success(), "stderr: {}", stderr(&out));
+        let recompiled = fakes.package_compiles();
+        assert_eq!(recompiled.len(), 12, "{recompiled:#?}");
+        assert!(recompiled[9].contains("--emit rri"), "{recompiled:#?}");
+        assert!(
+            recompiled[10].contains("--emit staticlib"),
+            "{recompiled:#?}"
+        );
+        assert!(
+            recompiled[11].contains("--package-name app"),
+            "{recompiled:#?}"
+        );
+    }
 }
 
 /// `rene new` end to end: the flags land in the scaffold, the manifest the

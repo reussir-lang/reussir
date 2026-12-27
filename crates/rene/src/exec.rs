@@ -37,6 +37,8 @@ pub struct Options<'a> {
     pub profile_name: &'a str,
     pub profile: &'a Profile,
     pub target: &'a str,
+    /// The `rrc` that compiles the packages ([`deps::compiler_id`]).
+    pub compiler: Option<&'a str>,
     /// `rene build --linker`, overriding the profile's.
     pub linker: Option<&'a Path>,
     /// `rene build -j`: the process admission bound (held by the [`Pool`]).
@@ -158,6 +160,7 @@ async fn build_node(
         profile_name: opts.profile_name,
         profile: opts.profile,
         target: opts.target,
+        compiler: opts.compiler,
         linker: opts.linker,
         build_dir: opts.build_dir,
         token_reuse_remarks: opts.token_reuse_remarks,

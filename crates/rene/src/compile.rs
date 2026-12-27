@@ -45,6 +45,8 @@ pub struct Options {
     pub profile: Profile,
     /// The resolved machine target: CLI, profile default, then rustc host.
     pub target: String,
+    /// The `rrc` that compiles the products ([`deps::compiler_id`]).
+    pub compiler: Option<String>,
     /// `--bin` filters; empty together with [`Self::libs`] means every
     /// declared target.
     pub bins: Vec<String>,
@@ -577,7 +579,8 @@ pub(crate) fn profile_flags(
 /// Everything a product's freshness hangs on, digested: the evaluated
 /// manifest (targets and profiles included), the profile *name* (two names
 /// may resolve to equal knobs but build into different directories), every
-/// source file's content digest, the toolchain, and the CLI linker override.
+/// source file's content digest, the compiler, the Rust toolchain, and the
+/// CLI linker override.
 /// The source-graph paths are covered through the config hash + digests; the
 /// artifact's own existence is checked separately.
 pub(crate) fn fingerprint(
@@ -602,6 +605,7 @@ pub(crate) fn fingerprint(
         hasher.update(name.as_bytes());
         hasher.update(digest.as_bytes());
     }
+    hasher.update(opts.compiler.as_deref().unwrap_or_default().as_bytes());
     hasher.update(rt.rustc_version.as_bytes());
     hasher.update(rt.staticlib.display().to_string().as_bytes());
     if let Some(linker) = &opts.linker {
