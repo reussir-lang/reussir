@@ -53,8 +53,9 @@
 
 use std::collections::VecDeque;
 
+use indexmap::IndexSet;
 use lasso::Rodeo;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use reussir_syntax::kind::{Resolver, TokenKey};
 use reussir_syntax::source::FileId;
@@ -430,7 +431,7 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
         queue: VecDeque::new(),
         seen: FxHashSet::default(),
         origins: FxHashMap::default(),
-        records: FxHashSet::default(),
+        records: IndexSet::default(),
         record_defs: input.records,
         reported_arcs: FxHashSet::default(),
         sync_traits: [
@@ -1272,8 +1273,10 @@ struct Driver<'a, 'tcx> {
     /// and span — so an instantiation target with no recorded body or
     /// prototype reports at its call site.
     origins: FxHashMap<Instance<'tcx>, (FileId, Option<Span>)>,
-    /// Ground record instances whose layout is needed (keyed flex-independently).
-    records: FxHashSet<(DefId, &'tcx [Ty<'tcx>])>,
+    /// Ground record instances whose layout is needed (keyed flex-independently),
+    /// in the order of discovery. A type hashes by its address, so the order of
+    /// a hash set, and thus the order of the errors, is not constant.
+    records: IndexSet<(DefId, &'tcx [Ty<'tcx>]), FxBuildHasher>,
     /// Record definitions (for their default capability) — the deferred `Arc`
     /// inner check needs to tell a `[shared]` record from the rest.
     record_defs: &'a FxHashMap<DefId, Record<'tcx>>,
@@ -2628,7 +2631,9 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
     /// arguments — mirroring [`resolve_layout`] — and the records they mention are
     /// added, to a fixed point.
     fn close_records_over_fields(&mut self, records: &FxHashMap<DefId, Record<'tcx>>) {
-        let mut worklist: Vec<(DefId, &'tcx [Ty<'tcx>])> = self.records.iter().copied().collect();
+        // `pop` takes the last one, so the first record is last.
+        let mut worklist: Vec<(DefId, &'tcx [Ty<'tcx>])> =
+            self.records.iter().rev().copied().collect();
         while let Some((def, args)) = worklist.pop() {
             let Some(record) = records.get(&def) else {
                 continue;
