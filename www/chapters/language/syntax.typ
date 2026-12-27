@@ -25,6 +25,7 @@ lossless concrete syntax tree.
   $])
 
 The text `_` is not an identifier.
+Names that start with `__` and an ASCII uppercase letter, for example `__Args`, are reserved for the compiler.
 
 === Symbols and Punctuations
 #math.mono([$

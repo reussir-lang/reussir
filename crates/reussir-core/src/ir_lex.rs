@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 
 use logos::Logos;
+use reussir_syntax::lexer::is_identifier;
 
 use crate::literal::Integer;
 
@@ -303,11 +304,16 @@ pub enum Token<'a> {
     Float(&'a str),
     /// A bare identifier (symbol bodies after `@`, source names, paths). Matches
     /// Unicode XID like the surface lexer, so source identifiers round-trip.
-    #[regex(r"[\p{XID_Start}_]\p{XID_Continue}*", |l| l.slice())]
+    #[regex(r"[A-Za-z_[^\x00-\x7F]][0-9A-Za-z_[^\x00-\x7F]]*", ident)]
     Ident(&'a str),
     /// A double-quoted string body.
     #[regex(r#""([^"\\]|\\.)*""#, |l| quoted_body(l.slice()))]
     Quoted(Cow<'a, str>),
+}
+
+fn ident<'a>(lex: &mut logos::Lexer<'a, Token<'a>>) -> Option<&'a str> {
+    let text = lex.slice();
+    is_identifier(text).then_some(text)
 }
 
 fn quoted_body(raw: &str) -> Cow<'_, str> {

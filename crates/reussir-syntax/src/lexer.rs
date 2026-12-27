@@ -189,6 +189,16 @@ pub enum IdentClass {
     Import,
 }
 
+/// Whether `text` has the characters of an identifier. This includes `_`.
+pub fn is_identifier(text: &str) -> bool {
+    text.starts_with(|c| c == '_' || is_xid_start(c)) && text.chars().skip(1).all(is_xid_continue)
+}
+
+/// Whether `text` is a name that only the compiler can use: `__[A-Z].*`.
+fn is_reserved(text: &str) -> bool {
+    matches!(text.as_bytes(), [b'_', b'_', b'A'..=b'Z', ..])
+}
+
 /// Extend the token over the `XID_Continue` characters after it, and return
 /// whether there are any.
 fn bump_xid_continue(lex: &mut logos::Lexer<RawToken>) -> bool {
@@ -454,10 +464,19 @@ pub fn tokenize(source: &str) -> (Vec<Token>, Vec<LexError>) {
         let Range { start, end } = lexer.span();
         let range = (start as u32, end as u32);
         match result {
-            Ok(token) => tokens.push(Token {
-                kind: token.syntax_kind(),
-                range,
-            }),
+            Ok(token) => {
+                if is_reserved(lexer.slice()) {
+                    errors.push(LexError {
+                        span: range,
+                        message: "names that start with `__` and an uppercase letter are reserved \
+                                  for the compiler",
+                    });
+                }
+                tokens.push(Token {
+                    kind: token.syntax_kind(),
+                    range,
+                });
+            }
             Err(kind) => {
                 let mut span = range;
                 let message = match kind {
@@ -553,6 +572,13 @@ mod tests {
         // `_` starts an identifier, but it is not an identifier alone.
         assert_eq!(kinds("_x __ _1 _é"), vec![K::Ident; 4]);
         assert_eq!(kinds("_ _"), vec![K::Underscore; 2]);
+        // The compiler reserves `__[A-Z].*`.
+        assert_eq!(kinds("__a __1 _Ab __éA"), vec![K::Ident; 4]);
+        for src in ["__A", "__Ab"] {
+            let (tokens, errors) = tokenize(src);
+            assert_eq!(tokens[0].kind, K::Ident);
+            assert!(errors[0].message.contains("reserved for the compiler"));
+        }
         // A combining mark can continue an identifier, but not start it.
         assert_eq!(kinds("e\u{301}"), vec![K::Ident]);
         let (_, errors) = tokenize("\u{301}");

@@ -26,4 +26,7 @@ struct i32;
 // CHECK: `fp8` is reserved for 8-bit floating-point types and cannot be a generic parameter name
 fn generic<fp8>() {}
 
-// CHECK: error: 7 syntax error(s)
+// CHECK: names that start with `__` and an uppercase letter are reserved for the compiler
+fn __Reserved() {}
+
+// CHECK: error: 8 syntax error(s)

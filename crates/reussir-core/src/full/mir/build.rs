@@ -1584,6 +1584,8 @@ mod tests {
         // Source identifiers can be Unicode (XID); they print verbatim and the
         // lexer must accept them.
         roundtrip("pub fn f(\u{3b1}: i32) -> i32 { \u{3b1} }");
+        // A letter that is new in Unicode 17.
+        roundtrip("pub struct \u{323b0} { x: i32 } pub fn f(a: \u{323b0}) -> i32 { a.x }");
     }
 
     #[test]
