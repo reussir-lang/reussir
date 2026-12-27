@@ -399,9 +399,13 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
     }
 
     /// Whether no other object can define `func` or refer to it. All its calls
-    /// are then in this module, so a pass can change the body for them.
+    /// are then in this module, so a pass can change the body for them. A
+    /// later JIT module can refer to each definition, so none is local there.
     fn is_local(&self, func: &mir::Function<'tcx>) -> bool {
-        func.visibility == Visibility::Private && !func.mono_exported && !self.unit.is_split()
+        matches!(self.linkage, LinkagePolicy::Aot { .. })
+            && func.visibility == Visibility::Private
+            && !func.mono_exported
+            && !self.unit.is_split()
     }
 
     /// Record that the module refers to the function `symbol`.

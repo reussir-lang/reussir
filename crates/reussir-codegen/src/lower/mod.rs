@@ -197,7 +197,9 @@ pub enum LinkagePolicy {
     ///
     /// Only an `internal` definition is private in MLIR. The linker can keep a
     /// mergeable one for the calls of other objects, so no pass may change its
-    /// body for the calls in this module.
+    /// body for the calls in this module. The exception is an `#[inline]`
+    /// function that [`lower_unit`] adds for source coverage only: the module
+    /// has no call to it, and `symbol-dce` must be able to remove it.
     Aot { dedup_instances: bool },
 }
 
@@ -1601,37 +1603,47 @@ transform [{
             let non_deduplicated = lower(LinkagePolicy::Aot {
                 dedup_instances: false,
             });
-            for (entry, _, _) in CASES {
+            for (entry, target, _) in CASES {
                 let function = defined_function(&non_deduplicated, entry);
                 let head = function.lines().next().expect("function head");
                 assert!(!head.contains("llvm.linkage"), "{head}");
+                let adapter = defined_function(&non_deduplicated, target);
+                let head = adapter.lines().next().expect("adapter head");
+                assert!(head.contains("func.func private"), "{head}");
+                assert!(head.contains("#llvm.linkage<internal>"), "{head}");
             }
 
-            for (entry, _, _) in CASES {
-                let definitions = (0..3)
-                    .map(|index| {
-                        let module = lower_unit(
-                            &context,
-                            tcx,
-                            &parsed.program,
-                            None,
-                            None,
-                            CodegenUnit { index, count: 3 },
-                            LinkagePolicy::Aot {
-                                dedup_instances: true,
-                            },
-                            &[],
-                            false,
-                        )
-                        .expect("lower partitioned trait glue");
-                        module
-                            .as_operation()
-                            .to_string()
-                            .matches(&format!("func.func @{entry}"))
-                            .count()
-                    })
-                    .sum::<usize>();
-                assert_eq!(definitions, 1, "trait glue has exactly one home unit");
+            let units: Vec<String> = (0..3)
+                .map(|index| {
+                    let module = lower_unit(
+                        &context,
+                        tcx,
+                        &parsed.program,
+                        None,
+                        None,
+                        CodegenUnit { index, count: 3 },
+                        LinkagePolicy::Aot {
+                            dedup_instances: true,
+                        },
+                        &[],
+                        false,
+                    )
+                    .expect("lower partitioned trait glue");
+                    module.as_operation().to_string()
+                })
+                .collect();
+            for symbol in CASES.iter().flat_map(|(entry, target, _)| [entry, target]) {
+                // A declaration is private, so these are the definitions.
+                let public = format!("func.func @{symbol}(");
+                let heads: Vec<&str> = units
+                    .iter()
+                    .flat_map(|unit| unit.lines())
+                    .filter(|line| line.contains(&public))
+                    .collect();
+                let [head] = heads[..] else {
+                    panic!("{symbol} must have one home unit: {heads:?}");
+                };
+                assert!(head.contains("#llvm.linkage<weak_odr>"), "{head}");
             }
         });
     }
@@ -1841,7 +1853,7 @@ transform [{
             assert!(!elab.has_errors(), "elab errors: {:#?}", elab.reports);
             let (full, reports) = monomorphize(&elab.mono_input());
             assert!(reports.is_empty(), "mono reports: {reports:#?}");
-            // The linkage in a build with one unit, and with more units.
+            // The AOT linkage in a build with one unit, and with more units.
             let expected = [
                 ("_RIC4keptyE", Some("internal"), Some("weak_odr")),
                 ("_RIC7shippedyE", Some("linkonce_odr"), Some("weak_odr")),
@@ -1850,13 +1862,13 @@ transform [{
                 ("_RIC3apiyE", Some("weak_odr"), Some("weak_odr")),
                 ("_RC3run", None, None),
             ];
-            for count in [1, 3] {
+            let aot = LinkagePolicy::aot_for_triple(None);
+            for (policy, count) in [(aot, 1), (aot, 3), (LinkagePolicy::Jit, 1)] {
                 let mut definitions = 0;
                 for index in 0..count {
                     let unit = CodegenUnit { index, count };
-                    let linkage = LinkagePolicy::aot_for_triple(None);
                     let module =
-                        lower_unit(&context, tcx, &full, None, None, unit, linkage, &[], false)
+                        lower_unit(&context, tcx, &full, None, None, unit, policy, &[], false)
                             .expect("unit lowering succeeds");
                     assert!(module.as_operation().verify());
                     let text = module.as_operation().to_string();
@@ -1868,7 +1880,11 @@ transform [{
                             .iter()
                             .find(|(symbol, ..)| head.contains(&format!("@{symbol}(")))
                             .unwrap_or_else(|| panic!("unexpected definition: {head}"));
-                        let linkage = if count == 1 { one } else { split };
+                        let linkage = match policy {
+                            LinkagePolicy::Jit => &None,
+                            LinkagePolicy::Aot { .. } if count == 1 => one,
+                            LinkagePolicy::Aot { .. } => split,
+                        };
                         match linkage {
                             Some(name) => {
                                 assert!(head.contains(&format!("#llvm.linkage<{name}>")), "{head}");
