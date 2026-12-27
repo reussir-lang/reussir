@@ -360,6 +360,27 @@ mod tests {
     }
 
     #[test]
+    fn decimal_literals_with_leading_zeros_are_json_numbers() {
+        for (literal, number) in [
+            ("0", "0"),
+            ("0_0", "0"),
+            ("007", "7"),
+            ("100", "100"),
+            ("00.50", "0.50"),
+            ("007.5", "7.5"),
+            ("00e1", "0e1"),
+        ] {
+            let text = json_of(&format!("fn f() {{ {literal} }}")).to_string();
+            assert!(
+                text.contains(&format!(r#""contents":{number}}}"#)),
+                "{text}"
+            );
+        }
+        let text = json_of("fn f(x: i64) { match x { -007 => 1, -00 => 2, _ => 3 } }").to_string();
+        assert!(text.contains(r#""contents":-7}"#), "{text}");
+    }
+
+    #[test]
     fn shared_interner_keeps_token_keys_stable_across_parses() {
         use cstree::interning::Resolver;
 

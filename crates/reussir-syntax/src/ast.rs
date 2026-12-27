@@ -999,13 +999,7 @@ impl Emitter<'_> {
             IntLit => tagged("ConstInt", int_value(token.text())),
             // "ConstDouble" is the JSON wire tag for a float literal in the
             // surface-AST encoding; keep it stable for consumers of the JSON.
-            FloatLit => tagged(
-                "ConstDouble",
-                // Underscore separators are not valid JSON; strip them. The
-                // digits themselves are carried verbatim (arbitrary
-                // precision — serde_json's `arbitrary_precision` feature).
-                Value::Number(Number::from_string_unchecked(token.text().replace('_', ""))),
-            ),
+            FloatLit => tagged("ConstDouble", json_number(&token.text().replace('_', ""))),
             StringLit => tagged("ConstString", Value::String(unescape_string(token.text()))),
             CharLit => tagged(
                 "ConstChar",
@@ -1018,12 +1012,25 @@ impl Emitter<'_> {
     }
 }
 
+/// A decimal literal without separators as a JSON number. The digits stay
+/// exact (serde_json's `arbitrary_precision` feature), but a JSON number cannot
+/// have leading zeros.
+fn json_number(text: &str) -> Value {
+    let digits = text.trim_start_matches('0');
+    let number = if digits.starts_with(|c: char| c.is_ascii_digit()) {
+        digits.to_owned()
+    } else {
+        format!("0{digits}")
+    };
+    Value::Number(Number::from_string_unchecked(number))
+}
+
 /// An integer literal as a JSON value: plain decimals are numbers (arbitrary
 /// precision); radix forms keep their spelling as a string, losslessly.
 fn int_value(text: &str) -> Value {
     let plain = text.replace('_', "");
     if plain.bytes().all(|b| b.is_ascii_digit()) {
-        Value::Number(Number::from_string_unchecked(plain))
+        json_number(&plain)
     } else {
         Value::String(plain)
     }
