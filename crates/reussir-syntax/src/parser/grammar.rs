@@ -258,7 +258,7 @@ impl Parser<'_> {
         if self.at(LAngle) {
             self.generic_param_list();
         }
-        if PRIM_TYPES.contains(&self.current_text()) {
+        if self.at_prim_type() {
             let e = self.start();
             if self.nth_text(1) == "for" {
                 self.error("the trait of an `impl` must be a named trait");
@@ -847,13 +847,18 @@ impl Parser<'_> {
         self.type_atom().map(|m| (m, 1))
     }
 
-    /// A primitive type name (`i32`, `bool`, ...; matched by text) or a
-    /// path with optional type arguments. In `char::C`, `char` is a module.
+    /// Whether a primitive type (`i32`, `bool`, ...; matched by text) is next.
+    /// In `char::C`, `char` is a module.
+    fn at_prim_type(&self) -> bool {
+        PRIM_TYPES.contains(&self.current_text()) && self.nth(1) != PathSep
+    }
+
+    /// A primitive type name or a path with optional type arguments.
     fn type_atom(&mut self) -> Option<CompletedMarker> {
         if !self.at_ident_like() {
             return None;
         }
-        if PRIM_TYPES.contains(&self.current_text()) && self.nth(1) != PathSep {
+        if self.at_prim_type() {
             let m = self.start();
             self.bump();
             return Some(m.complete(self, PrimType));

@@ -712,6 +712,8 @@ mod tests {
             "{json}"
         );
         assert_eq!(json.matches("TypeChar").count(), 1, "{json}");
+        parse_ok("impl char::Show for char::C {} impl char::C {}");
+        assert!(!super::parse("impl char {}").ok());
     }
 
     #[test]

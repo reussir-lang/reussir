@@ -5,7 +5,7 @@
 // RUN: %rrc %s --emit llvm-ir -Onone -o %t.ll
 // RUN: %not %rrc %S/Inputs/inferred_type_arguments_errors.rr --emit hir -o - 2>&1 | %FileCheck %S/Inputs/inferred_type_arguments_errors.rr
 
-enum List<T> { Nil, Cons(T, List<T>) }
+pub enum List<T> { Nil, Cons(T, List<T>) }
 
 fn len<T>(xs: List<T>) -> i64 {
     match xs {
