@@ -3,8 +3,7 @@
 
 // RUN: %not %rrc %s --emit hir -o - 2>&1 | %FileCheck %s
 
-// CHECK-DAG: imports are file-scoped and cannot be `pub`
-pub import core::intrinsic::math;
+import core::intrinsic::math;
 
 // CHECK-DAG: `math` is already bound by an earlier import in this file
 import core::intrinsic::array as math;

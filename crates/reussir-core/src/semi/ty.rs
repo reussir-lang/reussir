@@ -183,7 +183,6 @@ pub enum FpTy {
     /// IEEE 754 binary float of the given width (16, 32, 64).
     Ieee(u16),
     BFloat16,
-    Float8,
 }
 
 /// The synchronization discipline of a [`TyKind::Cell`], mirroring the

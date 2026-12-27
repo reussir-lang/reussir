@@ -62,7 +62,7 @@ pub fn filled(a: i64, b: i64) -> DevArray<[i64; 4]> {
 // VIEWS-NEXT: reussir.array.to_ifrt
 // VIEWS-NEXT: reussir.array.to_ifrt
 // VIEWS-NEXT: ifrt.Call
-// CHECK: module @_reussir_launch_
+// CHECK: module @reussir.launch.
 // CHECK: tensor<ui64>
 // CHECK: ifrt.Call {{.*}}reussir.backend_optimization_level = 2 : i32
 // CHECK-SAME: reussir.disable_donation
@@ -70,5 +70,5 @@ pub fn filled(a: i64, b: i64) -> DevArray<[i64; 4]> {
 // CALL: ifrt.Call {{.*}}reussir.constant_inputs = array<i32: 2>
 // PREP: reussir.pjrt.jit_call
 // PREP: reussir.ifrt.bytecode
-// PREP-NOT: module @_reussir_launch_
+// PREP-NOT: module @reussir.launch.
 // CONSTANT: reussir.pjrt.jit_call {{.*}}reussir.constant_inputs = array<i32: 2>

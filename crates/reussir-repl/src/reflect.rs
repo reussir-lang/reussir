@@ -245,7 +245,6 @@ pub fn inline_size_align<'tcx>(
         TyKind::Fp(FpTy::Ieee(16) | FpTy::BFloat16) => scalar(2),
         TyKind::Fp(FpTy::Ieee(32)) => scalar(4),
         TyKind::Fp(FpTy::Ieee(64)) => scalar(8),
-        TyKind::Fp(FpTy::Float8) => scalar(1),
         TyKind::Unit => Ok(SizeAlign { size: 0, align: 1 }),
         TyKind::Nullable(_)
         | TyKind::Closure { .. }
@@ -319,7 +318,7 @@ pub unsafe fn tuple_member_addr<'tcx>(
 
 /// The payload address inside a **shared** rc box (`{ count: i32, T }`,
 /// payload at `align_to(4, align(T))`). Used by the value caller to
-/// reach the `__ReplBox` payload without walking the box as a record.
+/// reach the `repl.Box` payload without walking the box as a record.
 ///
 /// # Safety
 ///

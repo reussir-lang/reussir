@@ -981,7 +981,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 let _ = write!(out, "f{w}");
             }
             TyKind::Fp(FpTy::BFloat16) => out.push_str("bfloat16"),
-            TyKind::Fp(FpTy::Float8) => out.push_str("float8"),
             TyKind::Bool => out.push_str("bool"),
             TyKind::Str => out.push_str("str"),
             TyKind::Char => out.push_str("char"),
@@ -1723,10 +1722,16 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         )
     }
 
-    fn resolve_bounds(&mut self, bounds: &[surface::Path], span: Option<Span>) -> Vec<TraitId> {
+    fn resolve_bounds(&mut self, bounds: &[surface::TraitRef], span: Option<Span>) -> Vec<TraitId> {
         bounds
             .iter()
-            .filter_map(|b| self.resolve_bound(b, span))
+            .filter_map(|bound| {
+                if !bound.args.is_empty() {
+                    self.error(span, "parameterized trait bounds are not supported yet");
+                    return None;
+                }
+                self.resolve_bound(&bound.path, span)
+            })
             .collect()
     }
 
@@ -2062,7 +2067,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             FpTy::Ieee(32),
             FpTy::Ieee(64),
             FpTy::BFloat16,
-            FpTy::Float8,
         ]
         .into_iter()
         .map(|fp| self.tcx.mk_fp(fp))
@@ -2317,54 +2321,28 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                         functions.push((func, span, scope, anchor, is_import, is_main, lang));
                     }
                     surface::StmtKind::ExternTrampoline(t) => {
-                        self.validate_transform_anchor(&attrs, None);
-                        self.reject_ffi_attr(ffi, span);
                         trampolines.push((t, span, scope));
                     }
                     // `mod` declarations drive package *discovery* (the driver
                     // maps them to files before elaboration); here they carry
                     // no items.
-                    surface::StmtKind::Mod(..) => {
-                        self.validate_transform_anchor(&attrs, None);
-                        self.reject_ffi_attr(ffi, span);
-                    }
+                    surface::StmtKind::Mod(..) => {}
                     // Bindings register during this scan — before any
                     // resolution — so they apply file-wide regardless of
                     // declaration order.
-                    surface::StmtKind::Import(visibility, decls) => {
-                        self.validate_transform_anchor(&attrs, None);
-                        self.reject_ffi_attr(ffi, span);
-                        if visibility == surface::Visibility::Public {
-                            self.error(
-                                span,
-                                "imports are file-scoped and cannot be `pub`; re-exporting is not supported",
-                            );
-                        }
+                    surface::StmtKind::Import(decls) => {
                         for decl in &decls {
                             self.declare_import(decl, *file);
                         }
                     }
                     surface::StmtKind::Transform(script) => {
-                        self.validate_transform_anchor(&attrs, None);
-                        self.reject_ffi_attr(ffi, span);
                         self.transform_scripts.push(TransformScript {
                             body: script.body,
                             span: Some(script.body_span),
                             file: *file,
                         });
                     }
-                    surface::StmtKind::Impl(ib) => {
-                        self.validate_transform_anchor(&attrs, None);
-                        self.reject_ffi_attr(ffi, span);
-                        if ib.visibility == surface::Visibility::Public {
-                            self.error(
-                                span,
-                                "`pub` is not allowed on an `impl` block; \
-                                 mark individual members `pub` instead",
-                            );
-                        }
-                        impls.push((ib, span, scope));
-                    }
+                    surface::StmtKind::Impl(ib) => impls.push((ib, span, scope)),
                     surface::StmtKind::Trait(td) => {
                         self.validate_transform_anchor(&attrs, None);
                         self.reject_ffi_attr(ffi, span);
@@ -2375,8 +2353,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     // Foreign preludes register during this scan (like
                     // bindings) so they apply file-wide regardless of order.
                     surface::StmtKind::ExternSource(src) => {
-                        self.validate_transform_anchor(&attrs, None);
-                        self.reject_ffi_attr(ffi, span);
                         if src.abi != "rust" {
                             self.error(
                                 span,
@@ -3259,7 +3235,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             "f32" => self.tcx.mk_fp(FpTy::Ieee(32)),
             "f64" => self.tcx.mk_fp(FpTy::Ieee(64)),
             "bfloat16" => self.tcx.mk_fp(FpTy::BFloat16),
-            "float8" => self.tcx.mk_fp(FpTy::Float8),
             "bool" => self.tcx.mk_bool(),
             "char" => self.tcx.mk_char(),
             "str" => self.tcx.mk_str(),
@@ -5015,7 +4990,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// Allocate generics for a list of `(name, bounds)` declarations.
     pub(super) fn collect_generics(
         &mut self,
-        decls: &[(TokenKey, Vec<surface::Path>)],
+        decls: &[(TokenKey, Vec<surface::TraitRef>)],
         span: Option<Span>,
     ) -> Vec<(TokenKey, GenericId)> {
         decls

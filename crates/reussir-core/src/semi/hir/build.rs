@@ -869,7 +869,6 @@ impl<'tcx> Builder<'_, 'tcx> {
             raw::Ty::Unsigned(w) => self.tcx.mk_int(IntTy::Unsigned(*w)),
             raw::Ty::Ieee(w) => self.tcx.mk_fp(FpTy::Ieee(*w)),
             raw::Ty::BFloat16 => self.tcx.mk_fp(FpTy::BFloat16),
-            raw::Ty::Float8 => self.tcx.mk_fp(FpTy::Float8),
             raw::Ty::Bool => self.tcx.mk_bool(),
             raw::Ty::Str => self.tcx.mk_str(),
             raw::Ty::Char => self.tcx.mk_char(),

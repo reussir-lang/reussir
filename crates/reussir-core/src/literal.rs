@@ -319,7 +319,7 @@ impl FromStr for FloatLit {
 }
 
 /// The `(exponent bits, explicit mantissa bits)` of a semi float type, or
-/// `None` for formats without a settled encoding (`float8` today).
+/// `None` for other widths.
 pub fn ieee_params(fp: FpTy) -> Option<(u32, u32)> {
     match fp {
         FpTy::Ieee(16) => Some((5, 10)),
@@ -327,7 +327,7 @@ pub fn ieee_params(fp: FpTy) -> Option<(u32, u32)> {
         FpTy::Ieee(64) => Some((11, 52)),
         FpTy::Ieee(128) => Some((15, 112)),
         FpTy::BFloat16 => Some((8, 7)),
-        FpTy::Ieee(_) | FpTy::Float8 => None,
+        FpTy::Ieee(_) => None,
     }
 }
 

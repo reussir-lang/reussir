@@ -109,43 +109,43 @@ impl<'a> Printer<'a> {
         items.extend(program.trampolines.iter().map(|trampoline| {
             let direction = if trampoline.import { "import " } else { "" };
             text(format!(
-                "extern \"{}\" trampoline {direction}\"{}\" = @{}{};",
+                "extern \"{}\" trampoline {direction}\"{}\" = {}{};",
                 trampoline.abi,
                 r.sym(trampoline.export),
-                r.sym(trampoline.target),
+                r.symbol_ref(trampoline.target),
                 r.item_loc(trampoline.file, trampoline.span),
             ))
         }));
         items.extend(program.ffi_imports.iter().map(|import| {
             text(format!(
-                "ffi import @{} = @{} {:?}{};",
-                r.sym(import.symbol),
-                r.sym(import.boundary),
+                "ffi import {} = {} {:?}{};",
+                r.symbol_ref(import.symbol),
+                r.symbol_ref(import.boundary),
                 import.texture,
                 r.release_bindings(&import.release_bindings),
             ))
         }));
         items.extend(program.ffi_textures.iter().map(|texture| {
             text(format!(
-                "ffi texture @{} {:?}{};",
-                r.sym(texture.anchor),
+                "ffi texture {} {:?}{};",
+                r.symbol_ref(texture.anchor),
                 texture.texture,
                 r.release_bindings(&texture.release_bindings),
             ))
         }));
         items.extend(program.ffi_rc_glue.iter().map(|glue| {
             text(format!(
-                "ffi glue @{} @{} : ",
-                r.sym(glue.acquire),
-                r.sym(glue.release),
+                "ffi glue {} {} : ",
+                r.symbol_ref(glue.acquire),
+                r.symbol_ref(glue.release),
             )) + r.ty(glue.ty)
                 + text(";")
         }));
         items.extend(program.ffi_trait_glue.iter().map(|glue| {
             text(format!(
-                "ffi trait glue @{} = @{} : ",
-                r.sym(glue.entry),
-                r.sym(glue.target),
+                "ffi trait glue {} = {} : ",
+                r.symbol_ref(glue.entry),
+                r.symbol_ref(glue.target),
             )) + r.ty(glue.ty)
                 + text(" => ")
                 + r.ty(glue.ret)
@@ -184,7 +184,7 @@ impl Render<'_> {
         }
         let symbols = bindings
             .iter()
-            .map(|s| format!("@{}", self.sym(*s)))
+            .map(|s| self.symbol_ref(*s))
             .collect::<Vec<_>>()
             .join(", ");
         format!(" bindings({symbols})")
@@ -192,6 +192,11 @@ impl Render<'_> {
 
     fn sym(&self, s: mir::Symbol) -> &str {
         self.symbols.resolve(&s.0)
+    }
+
+    /// `@symbol`, or `@"symbol"` if the symbol is not identifier-shaped.
+    fn symbol_ref(&self, s: mir::Symbol) -> String {
+        format!("@{}", spell_name(self.sym(s)))
     }
 
     /// Render a record instance: its symbol, default capability, nominal type,
@@ -204,7 +209,7 @@ impl Render<'_> {
             DefaultCap::Shared => "shared",
             DefaultCap::Regional => "regional",
         };
-        let head = text(format!("record @{} : {cap} ", self.sym(rec.symbol)));
+        let head = text(format!("record {} : {cap} ", self.symbol_ref(rec.symbol)));
         let body = match rec.layout {
             mir::RecordLayout::Compound(form, members) => {
                 let (open, close) = form.delimiters();
@@ -242,8 +247,8 @@ impl Render<'_> {
                             })
                             .collect();
                         text(format!(
-                            "@{} {}{open}",
-                            self.sym(v.symbol),
+                            "{} {}{open}",
+                            self.symbol_ref(v.symbol),
                             spell_name(self.sym(v.name))
                         )) + comma_sep(fields)
                             + text(close)
@@ -270,9 +275,9 @@ impl Render<'_> {
                 text("ffi ")
                     + self.ty(rec.ty)
                     + text(format!(
-                        " {{ {:?}, @{} }}",
+                        " {{ {:?}, {} }}",
                         self.sym(rust_name),
-                        self.sym(drop_hook)
+                        self.symbol_ref(drop_hook)
                     ))
             }
         };
@@ -303,7 +308,7 @@ impl Render<'_> {
         if func.is_regional {
             head.push_str("regional ");
         }
-        let _ = write!(head, "fn @{}(", self.sym(func.symbol));
+        let _ = write!(head, "fn {}(", self.symbol_ref(func.symbol));
         let params: Vec<Doc<'static>> = func
             .params
             .iter()
@@ -370,7 +375,6 @@ impl Render<'_> {
             TyKind::BigInt(b) => text(b.name()),
             TyKind::Fp(FpTy::Ieee(w)) => text(format!("f{w}")),
             TyKind::Fp(FpTy::BFloat16) => text("bf16"),
-            TyKind::Fp(FpTy::Float8) => text("f8"),
             TyKind::Bool => text("bool"),
             TyKind::Str => text("str"),
             TyKind::Char => text("char"),
@@ -611,7 +615,7 @@ impl Render<'_> {
                     + text(")")
             }
             Launch { callee, args } => {
-                let mut d = text(format!("launch(@{}", self.sym(callee)));
+                let mut d = text(format!("launch({}", self.symbol_ref(callee)));
                 for arg in args {
                     d = d + text(", ") + self.value(arg);
                 }
@@ -623,17 +627,17 @@ impl Render<'_> {
                 regional,
             } => {
                 let pre = if regional { "regional " } else { "" };
-                text(format!("{pre}@{}(", self.sym(callee))) + self.arg_list(args) + text(")")
+                text(format!("{pre}{}(", self.symbol_ref(callee))) + self.arg_list(args) + text(")")
             }
             Ctor { record, args } => {
-                text(format!("@{}{{", self.sym(record))) + self.arg_list(args) + text("}")
+                text(format!("{}{{", self.symbol_ref(record))) + self.arg_list(args) + text("}")
             }
             Variant {
                 record,
                 variant,
                 args,
             } => {
-                text(format!("@{}::#{variant}(", self.sym(record)))
+                text(format!("{}::#{variant}(", self.symbol_ref(record)))
                     + self.arg_list(args)
                     + text(")")
             }

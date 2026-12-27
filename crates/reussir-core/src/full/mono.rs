@@ -1165,7 +1165,6 @@ fn fp_ty_name(ty: FpTy) -> String {
     match ty {
         FpTy::Ieee(w) => format!("f{w}"),
         FpTy::BFloat16 => "bfloat16".to_string(),
-        FpTy::Float8 => "float8".to_string(),
     }
 }
 
@@ -1910,7 +1909,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             return None;
         };
         let record = self.record_symbol(def, args);
-        let name = format!("__reussir_ord_cmp_{}", scalar_ty_name(scalar));
+        let name = format!("reussir.ord_cmp.{}", scalar_ty_name(scalar));
         let callee = mir::Symbol(self.symbols.get_or_intern(&name));
 
         let bool_ty = self.tcx.mk_bool();
@@ -4318,10 +4317,10 @@ mod tests {
         let text = mir_text(&source);
         let inst = mir_item(&text, "_RIC2twxE");
         assert!(
-            inst.contains("__reussir_ord_cmp_i64"),
+            inst.contains("reussir.ord_cmp.i64"),
             "the instance must call the synthesized helper:\n{inst}"
         );
-        let helper = mir_item(&text, "__reussir_ord_cmp_i64");
+        let helper = mir_item(&text, "\"reussir.ord_cmp.i64\"");
         for needle in [
             " < ",
             " == ",
@@ -4356,7 +4355,7 @@ mod tests {
         );
         let t = mir_item(&text, "_RC1t");
         assert!(
-            t.contains(" < ") && t.contains("Ordering") && !text.contains("__reussir_ord_cmp"),
+            t.contains(" < ") && t.contains("Ordering") && !text.contains("reussir.ord_cmp"),
             "expected an inline three-way, no synthesized helper:\n{t}"
         );
     }

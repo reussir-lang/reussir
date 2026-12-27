@@ -168,7 +168,10 @@ impl<'s> Parser<'s> {
 
     /// Record an error at the current token.
     pub(crate) fn error(&mut self, message: impl Into<String>) {
-        let span = self.current_span();
+        self.error_at(self.current_span(), message);
+    }
+
+    pub(crate) fn error_at(&mut self, span: (u32, u32), message: impl Into<String>) {
         self.errors.push(ParseError {
             span,
             message: message.into(),

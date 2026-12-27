@@ -39,14 +39,23 @@ impl FileId {
     }
 }
 
+/// The source text for the contents of a file. A byte order mark at the start
+/// and the carriage return in each CRLF line ending are not part of it.
+pub fn source_text(contents: &str) -> String {
+    contents
+        .strip_prefix('\u{FEFF}')
+        .unwrap_or(contents)
+        .replace("\r\n", "\n")
+}
+
 struct SourceFile {
     /// Display name: the path as typed for an on-disk file, or a synthetic
     /// name like `<stdin>` / `<repl>` for a virtual one.
     name: String,
     /// The on-disk path, when the file is real (feeds DWARF file attributes).
     path: Option<PathBuf>,
-    /// The file contents, or a delayed on-disk read for source tables
-    /// reconstructed from textual IR dumps.
+    /// The [`source_text`] of the file, or a delayed on-disk read for source
+    /// tables reconstructed from textual IR dumps.
     state: SourceState,
     /// `byte_to_char[b]` = number of chars strictly before byte `b`; built on
     /// first use (only diagnostics need it — `ariadne` indexes by char).
@@ -69,7 +78,7 @@ impl SourceFile {
                     .as_deref()
                     .expect("lazy source files always carry an on-disk path");
                 source.get_or_init(|| match std::fs::read_to_string(path) {
-                    Ok(text) => Ok(Source::from(text)),
+                    Ok(contents) => Ok(Source::from(source_text(&contents))),
                     Err(error) => {
                         tracing::warn!(
                             source = %self.name,
@@ -100,21 +109,21 @@ impl SourceCache {
 
     /// A cache holding a single virtual file — for rendering diagnostics
     /// against an ad-hoc snippet (tests, REPL parse errors).
-    pub fn single(name: impl Into<String>, source: impl Into<String>) -> Self {
+    pub fn single(name: impl Into<String>, contents: impl AsRef<str>) -> Self {
         let mut cache = Self::new();
-        cache.add_virtual(name, source);
+        cache.add_virtual(name, contents);
         cache
     }
 
     /// Register an on-disk file's contents. The display name is the path as
     /// given (not canonicalized), matching how the user referred to it.
-    pub fn add_file(&mut self, path: impl Into<PathBuf>, source: impl Into<String>) -> FileId {
+    pub fn add_file(&mut self, path: impl Into<PathBuf>, contents: impl AsRef<str>) -> FileId {
         let path = path.into();
         let name = path.display().to_string();
         self.push(SourceFile {
             name,
             path: Some(path),
-            state: SourceState::Loaded(Source::from(source.into())),
+            state: SourceState::Loaded(Source::from(source_text(contents.as_ref()))),
             byte_to_char: OnceLock::new(),
         })
     }
@@ -136,11 +145,11 @@ impl SourceCache {
 
     /// Register in-memory content with a synthetic display name (`<stdin>`,
     /// `<repl>`, …).
-    pub fn add_virtual(&mut self, name: impl Into<String>, source: impl Into<String>) -> FileId {
+    pub fn add_virtual(&mut self, name: impl Into<String>, contents: impl AsRef<str>) -> FileId {
         self.push(SourceFile {
             name: name.into(),
             path: None,
-            state: SourceState::Loaded(Source::from(source.into())),
+            state: SourceState::Loaded(Source::from(source_text(contents.as_ref()))),
             byte_to_char: OnceLock::new(),
         })
     }
@@ -328,6 +337,13 @@ mod tests {
         assert_eq!(cache.name(b), "<repl>");
         assert_eq!(cache.source(b), "1 + 1\n");
         assert_eq!(cache.ids().collect::<Vec<_>>(), vec![a, b]);
+    }
+
+    #[test]
+    fn source_text_has_no_byte_order_mark_and_no_crlf() {
+        let mut cache = SourceCache::new();
+        let file = cache.add_file("a.rr", "\u{FEFF}one\r\n\u{FEFF}two\rx\r\r\n");
+        assert_eq!(cache.source(file), "one\n\u{FEFF}two\rx\r\n");
     }
 
     #[test]

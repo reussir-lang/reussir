@@ -12,4 +12,21 @@ struct Also { x: }
 
 fn fine() -> i32 { 3 }
 
-// CHECK: error: 2 syntax error(s)
+// CHECK: attributes are not allowed on an `import` declaration
+// CHECK: `pub` is not allowed on an `import` declaration; re-exporting is not supported
+#[ffi(import)]
+pub import core::intrinsic::math;
+
+// CHECK: `pub` is not allowed on an `impl` block; mark individual members `pub` instead
+pub impl Also { }
+
+// CHECK: `i32` is the name of a primitive type and cannot be a struct name
+struct i32;
+
+// CHECK: `fp8` is reserved for 8-bit floating-point types and cannot be a generic parameter name
+fn generic<fp8>() {}
+
+// CHECK: names that start with `__` and an uppercase letter are reserved for the compiler
+fn __Reserved() {}
+
+// CHECK: error: 8 syntax error(s)

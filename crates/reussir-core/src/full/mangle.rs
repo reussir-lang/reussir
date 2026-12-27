@@ -335,7 +335,6 @@ fn fp_code(fp: FpTy) -> &'static str {
         FpTy::Ieee(128) => "C4f128",
         FpTy::Ieee(w) => panic!("v0 mangle: unsupported IEEE float width {w}"),
         FpTy::BFloat16 => "C4bf16",
-        FpTy::Float8 => "C2f8",
     }
 }
 

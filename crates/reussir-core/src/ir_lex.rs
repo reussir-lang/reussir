@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 
 use logos::Logos;
+use reussir_syntax::lexer::is_identifier;
 
 use crate::literal::Integer;
 
@@ -188,15 +189,13 @@ pub enum Token<'a> {
     Char,
     #[token("bf16")]
     BF16,
-    #[token("f8")]
-    F8,
     /// `i<width>` — a signed integer type.
     #[regex(r"i[0-9]+", |l| l.slice()[1..].parse().ok(), priority = 3)]
     IntS(u16),
     /// `u<width>` — an unsigned integer type.
     #[regex(r"u[0-9]+", |l| l.slice()[1..].parse().ok(), priority = 3)]
     IntU(u16),
-    /// `f<width>` — an IEEE float type (16/32/64); `f8` is the `F8` keyword.
+    /// `f<width>` — an IEEE float type (16/32/64).
     #[regex(r"f(16|32|64)", |l| l.slice()[1..].parse().ok(), priority = 3)]
     Fp(u16),
 
@@ -305,11 +304,16 @@ pub enum Token<'a> {
     Float(&'a str),
     /// A bare identifier (symbol bodies after `@`, source names, paths). Matches
     /// Unicode XID like the surface lexer, so source identifiers round-trip.
-    #[regex(r"[\p{XID_Start}_]\p{XID_Continue}*", |l| l.slice())]
+    #[regex(r"[A-Za-z_[^\x00-\x7F]][0-9A-Za-z_[^\x00-\x7F]]*", ident)]
     Ident(&'a str),
     /// A double-quoted string body.
     #[regex(r#""([^"\\]|\\.)*""#, |l| quoted_body(l.slice()))]
     Quoted(Cow<'a, str>),
+}
+
+fn ident<'a>(lex: &mut logos::Lexer<'a, Token<'a>>) -> Option<&'a str> {
+    let text = lex.slice();
+    is_identifier(text).then_some(text)
 }
 
 fn quoted_body(raw: &str) -> Cow<'_, str> {

@@ -14,10 +14,10 @@ pf(2)
 // CHECK: pf(40) : i64
 
 // The compiled dump shows the user's mangled symbols, not the
-// per-expression `__repl_expr_N` wrappers or their dec companions.
+// per-expression `repl.expr_N` wrappers or their dec companions.
 :dump compiled
 // CHECK: === Compiled Functions ===
-// CHECK-NOT: __repl_
+// CHECK-NOT: repl.
 // CHECK: pf
 
 // `:set opt` re-levels later inputs; bad levels and commands are clean

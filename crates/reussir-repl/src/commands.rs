@@ -48,19 +48,19 @@ pub fn dispatch(session: &mut ReplSession<'_, '_>, command: &str) -> Outcome {
         Some("dump") => match words.next() {
             Some("context") => {
                 let elab = &session.elab;
-                // Evaluated expressions leave their `__repl_expr_N` wrappers
+                // Evaluated expressions leave their `repl.expr_N` wrappers
                 // behind as (unreferenceable) dead HIR; they are driver
                 // plumbing, not user context.
                 let funcs: Vec<_> = elab
                     .elaborated
                     .iter()
-                    .filter(|f| !elab.sym(f.name).starts_with("__"))
+                    .filter(|f| !elab.sym(f.name).starts_with("repl."))
                     .cloned()
                     .collect();
                 let records = elab
                     .records
                     .iter()
-                    .filter(|(_, r)| !elab.sym(r.name).starts_with("__"))
+                    .filter(|(_, r)| !elab.sym(r.name).starts_with("repl."))
                     .map(|(k, v)| (*k, v.clone()))
                     .collect();
                 let strings = elab.strings.entries();
@@ -75,16 +75,14 @@ pub fn dispatch(session: &mut ReplSession<'_, '_>, command: &str) -> Outcome {
             Some("compiled") => {
                 // The per-expression wrappers and dec companions are driver
                 // plumbing; a session's dump would otherwise drown the user's
-                // functions in them. Match the synthetic *prefix* (raw
-                // exports and their `_RC<len>`-mangled forms), not a
-                // substring — a user identifier may legally contain
-                // `__repl_` mid-name.
+                // functions in them. Match raw exports and their
+                // `_RC<len>`-mangled forms.
                 fn synthetic(sym: &str) -> bool {
                     let tail = sym
                         .strip_prefix("_RC")
                         .map(|rest| rest.trim_start_matches(|c: char| c.is_ascii_digit()))
                         .unwrap_or(sym);
-                    tail.trim_start_matches('_').starts_with("repl_") && tail.starts_with("__")
+                    tail.starts_with("repl.")
                 }
                 let mut symbols: Vec<&str> = session
                     .emitted

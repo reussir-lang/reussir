@@ -269,7 +269,6 @@ pub enum Ty {
     Unsigned(u16),
     Ieee(u16),
     BFloat16,
-    Float8,
     Bool,
     Str,
     Char,

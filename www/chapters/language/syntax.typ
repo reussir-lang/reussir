@@ -7,8 +7,7 @@
 
 = Syntax
 
-The syntax is not stable yet and is subject to change. For example, type
-bounds are not included, and the trait system is still under design.
+The syntax is not stable yet and is subject to change.
 
 == Syntax Family
 
@@ -22,8 +21,12 @@ lossless concrete syntax tree.
 
 === Identifiers
 #math.mono([$
-    "IDENT" & eq.def "{XID_Start}" ~ "{XID_Continue}"
+    "IDENT" & eq.def "{XID_Start}{XID_Continue}*" | "_{XID_Continue}+"
   $])
+
+The text `_` is not an identifier.
+Names that start with `__` and an ASCII uppercase letter, for example `__Args`, are reserved for the compiler.
+
 === Symbols and Punctuations
 #math.mono([$
        "PATHSEP" & eq.def "::" \
@@ -85,9 +88,10 @@ Only the words that introduce syntactic forms are keyword tokens:
 Contextual words are lexed as plain identifiers and matched by text in the
 parser, so they stay usable as ordinary names:
 
-- primitive type names: `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`,
-  `u64`, `f16`, `f32`, `f64`, `bfloat16`, `float8`, `bool`, `str`, `char`,
-  and `unit`;
+- primitive type names: `i8`, `i16`, `i32`, `i64`, `i128`, `u8`, `u16`,
+  `u32`, `u64`, `u128`, `f16`, `f32`, `f64`, `bfloat16`, `bool`, `str`,
+  `char`, and `unit` (a record, a trait, or a generic parameter cannot have
+  one of these names);
 - reference capability names: `shared`, `value`, `flex`, `rigid`, `field`,
   and `regional`;
 - other markers such as `trampoline`.
@@ -97,7 +101,7 @@ parser, so they stay usable as ordinary names:
 Integer literals are unsigned digit runs — negation is a prefix operator —
 in decimal, hexadecimal, octal, or binary, with `_` digit separators.
 Literals carry no type suffix; the type comes from the context or an
-`as` cast. Float literals need a fractional part, an exponent, or both.
+`as` cast. An identifier character immediately after a literal is an error. Float literals need a fractional part, an exponent, or both.
 
 #math.mono([$
         "INTEGER" & eq.def "DECIMAL" | "BINARY" | "HEXADECIMAL" | "OCTAL"    \

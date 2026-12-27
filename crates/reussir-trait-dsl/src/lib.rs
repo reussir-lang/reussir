@@ -14,7 +14,7 @@
 //!     /// Marker (auto) trait: reachable from any thread, concurrently.
 //!     #[sealed] #[structural] trait Sync;
 //!     impl Integral for i8 | u8 | i16 | u16 | i32 | u32 | i64 | u64;
-//!     impl FloatingPoint for f16 | f32 | f64 | bf16 | f8;
+//!     impl FloatingPoint for f16 | f32 | f64 | bf16;
 //! }
 //! ```
 //!

@@ -523,14 +523,14 @@ fn release_handles_after(body: &str, params: &[WrapperParam]) -> String {
     if handles.is_empty() {
         return body.to_owned();
     }
-    let mut out = format!("{{\n    let __reussir_value = {body};\n");
+    let mut out = format!("{{\n    let __ReussirValue = {body};\n");
     for handle in handles {
         let _ = writeln!(
             out,
-            "    unsafe {{ __reussir_rcgmp::rcgmp_mpz_release({handle}, 0) }};"
+            "    unsafe {{ __ReussirRcgmp::rcgmp_mpz_release({handle}, 0) }};"
         );
     }
-    out.push_str("    __reussir_value\n}");
+    out.push_str("    __ReussirValue\n}");
     out
 }
 
@@ -558,7 +558,7 @@ pub fn import_texture(
     // the same runtime entry.
     if params.iter().any(|p| p.rcgmp_handle) {
         out.push_str(
-            "mod __reussir_rcgmp {\n    unsafe extern \"C\" {\n        \
+            "mod __ReussirRcgmp {\n    unsafe extern \"C\" {\n        \
              pub fn rcgmp_mpz_release(value: *mut ::std::ffi::c_void, atomic: u32);\n    \
              }\n}\n",
         );
@@ -593,12 +593,12 @@ pub fn import_texture(
     let mut sig = Vec::new();
     if !ret_direct {
         sig.push(format!(
-            "__reussir_ret: *mut {}",
+            "__ReussirRet: *mut {}",
             ret.expect("an indirect return has a type")
         ));
     }
     if !params.is_empty() {
-        sig.push("__reussir_args: *mut __ReussirArgs".to_owned());
+        sig.push("__ReussirArgsPtr: *mut __ReussirArgs".to_owned());
     }
     let ret_ann = match (ret_direct, ret) {
         (true, Some(r)) => format!(" -> {r}"),
@@ -613,7 +613,7 @@ pub fn import_texture(
         let binders: Vec<&str> = params.iter().map(|p| p.ident.as_str()).collect();
         let _ = writeln!(
             out,
-            "    let __ReussirArgs({}) = unsafe {{ __reussir_args.read() }};",
+            "    let __ReussirArgs({}) = unsafe {{ __ReussirArgsPtr.read() }};",
             binders.join(", ")
         );
     }
@@ -622,8 +622,8 @@ pub fn import_texture(
     } else {
         let _ = write!(
             out,
-            "    let __reussir_result: {} = {body};\n    \
-             unsafe {{ __reussir_ret.write(__reussir_result) }};\n}}\n",
+            "    let __ReussirResult: {} = {body};\n    \
+             unsafe {{ __ReussirRet.write(__ReussirResult) }};\n}}\n",
             ret.expect("an indirect return has a type")
         );
     }

@@ -12,7 +12,7 @@
 //! `try_repl_expr` → `monomorphize` the accumulated program →
 //! [`externalize`](externalize::externalize) already-JIT'd symbols to
 //! declarations → lower → verify → lowering pipeline → tracked JIT add →
-//! (for expressions) look up the `__repl_expr_N` trampoline, call it by its
+//! (for expressions) look up the `repl.expr_N` trampoline, call it by its
 //! C ABI class, and render the result. Any failure rolls the elaborator
 //! back before anything reaches the JIT, so the session never holds state
 //! the JIT doesn't (and vice versa).

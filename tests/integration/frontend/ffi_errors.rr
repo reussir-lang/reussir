@@ -26,7 +26,7 @@ pub fn bodyless() -> i64;
 
 // CHECK-DAG: `#[ffi(...)]` may only be attached to a struct or a function
 #[ffi(import)]
-import core::intrinsic::math;
+trait Attached { }
 
 // CHECK-DAG: unsupported foreign source ABI `c`
 extern "c" [{ int x; }];

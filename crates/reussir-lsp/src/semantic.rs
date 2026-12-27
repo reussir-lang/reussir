@@ -4,6 +4,7 @@ use async_lsp::lsp_types::{SemanticToken, SemanticTokenModifier, SemanticTokenTy
 use reussir_syntax::kind::{ResolvedNode, ResolvedToken, SyntaxKind};
 use reussir_syntax::literal::{foreign_raw_offset, unescape_foreign};
 use reussir_syntax::parse;
+use reussir_syntax::source::source_text;
 
 use crate::embedded::{self, EmbeddedLanguage};
 
@@ -106,7 +107,10 @@ struct AbsoluteSemanticToken {
     modifiers: u32,
 }
 
-pub(crate) fn semantic_tokens(source: &str) -> Vec<SemanticToken> {
+pub(crate) fn semantic_tokens(document: &str) -> Vec<SemanticToken> {
+    // The tokens have line and column positions, which are the same in the
+    // document and in its source text.
+    let source = &source_text(document);
     let parsed = parse(source);
     let mut raw = Vec::new();
     for token in parsed

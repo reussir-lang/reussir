@@ -102,7 +102,6 @@ impl Add for f16 { }
 impl Add for f32 { }
 impl Add for f64 { }
 impl Add for bfloat16 { }
-impl Add for float8 { }
 impl Add for Nat { }
 impl Add for Int { }
 impl Add for Arc<Nat> { }
@@ -122,7 +121,6 @@ impl Sub for f16 { }
 impl Sub for f32 { }
 impl Sub for f64 { }
 impl Sub for bfloat16 { }
-impl Sub for float8 { }
 impl Sub for Nat { }
 impl Sub for Int { }
 impl Sub for Arc<Nat> { }
@@ -142,7 +140,6 @@ impl Mul for f16 { }
 impl Mul for f32 { }
 impl Mul for f64 { }
 impl Mul for bfloat16 { }
-impl Mul for float8 { }
 impl Mul for Nat { }
 impl Mul for Int { }
 impl Mul for Arc<Nat> { }
@@ -162,7 +159,6 @@ impl Div for f16 { }
 impl Div for f32 { }
 impl Div for f64 { }
 impl Div for bfloat16 { }
-impl Div for float8 { }
 impl Div for Nat { }
 impl Div for Int { }
 impl Div for Arc<Nat> { }
@@ -182,7 +178,6 @@ impl Rem for f16 { }
 impl Rem for f32 { }
 impl Rem for f64 { }
 impl Rem for bfloat16 { }
-impl Rem for float8 { }
 impl Rem for Nat { }
 impl Rem for Int { }
 impl Rem for Arc<Nat> { }
@@ -204,7 +199,6 @@ impl Neg for f16 { }
 impl Neg for f32 { }
 impl Neg for f64 { }
 impl Neg for bfloat16 { }
-impl Neg for float8 { }
 impl Neg for Int { }
 impl Neg for Arc<Int> { }
 

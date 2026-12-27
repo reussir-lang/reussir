@@ -24,7 +24,7 @@ const DROP_ORDER_ATTR: &str = "reussir.drop_order";
 /// Temporary module marker set by codegen when source contains inline transforms.
 pub const INLINE_TRANSFORM_ATTR: &str = "reussir.inline_transform";
 /// Embedded transform entry point invoked at the kernel anchor.
-pub const INLINE_TRANSFORM_ENTRY_POINT: &str = "__reussir_inline_transform";
+pub const INLINE_TRANSFORM_ENTRY_POINT: &str = "reussir.inline_transform";
 
 /// Optimization level for the lowering pipeline, matching the backend's
 /// `ReussirOptOption` C enum.
@@ -998,17 +998,17 @@ mod tests {
                 %0 = arith.constant 42 : i32
                 func.return %0 : i32
               }
-              transform.named_sequence @__reussir_inline_0(
+              transform.named_sequence @reussir.inline.0(
                   %target: !transform.any_op {transform.readonly}) {
                 transform.annotate %target "reussir.inline_ran" : !transform.any_op
                 transform.yield
               }
-              transform.named_sequence @__reussir_inline_transform(
+              transform.named_sequence @reussir.inline_transform(
                   %module: !transform.any_op {transform.readonly}) {
                 %target = transform.structured.match ops{["func.func"]}
                     attributes{reussir.transform_anchor} in %module
                     : (!transform.any_op) -> !transform.any_op
-                transform.include @__reussir_inline_0 failures(propagate) (%target)
+                transform.include @reussir.inline.0 failures(propagate) (%target)
                     : (!transform.any_op) -> ()
                 transform.yield
               }

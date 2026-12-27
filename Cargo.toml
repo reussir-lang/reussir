@@ -95,6 +95,8 @@ lasso = "0.7"
 litrs = "1"
 logos = "0.15"
 memchr = "2"
+# The character classes of identifiers. Version 1.0.27 has Unicode 18 tables.
+unicode-ident = "1.0.27"
 # fzf-quality fuzzy matcher (atuin's fork of helix's nucleo) used to rank
 # name-resolution suggestions; pairs with a frecency model built during tyck.
 atuin-nucleo-matcher = "0.3"
