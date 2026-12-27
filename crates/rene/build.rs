@@ -130,7 +130,7 @@ fn main() {
         .expect("failed to archive reussir-stablehlo source");
     let archive = tar.into_inner().expect("failed to finish the tar archive");
 
-    bundle_vendored_runtime(&archive, &workspace_lock);
+    bundle_vendored_runtime(&archive, &workspace_lock, allocator_env(workspace_dir));
 
     bundle_rcgmp_runtime();
     bundle_library(workspace_dir, "core");
@@ -327,12 +327,35 @@ fn standalone_manifest(crate_toml: &Path, workspace_toml: &Path, is_root: bool) 
     doc.to_string()
 }
 
+/// The `[env]` table of the bundled runtime: the defines that the workspace
+/// sets for the allocators in `.cargo/config.toml`. The other options are only
+/// for the compiler cache of the workspace, and `cl.exe` rejects `-Wno-...`.
+fn allocator_env(workspace_dir: &Path) -> toml_edit::Table {
+    let config: DocumentMut = fs::read_to_string(workspace_dir.join(".cargo/config.toml"))
+        .expect("failed to read the workspace Cargo configuration")
+        .parse()
+        .expect("workspace Cargo configuration is not valid TOML");
+    ["CFLAGS", "CXXFLAGS"]
+        .into_iter()
+        .map(|name| {
+            let flags = config["env"][name]
+                .as_str()
+                .unwrap_or_else(|| panic!("the workspace must set {name}"));
+            let defines: Vec<&str> = flags
+                .split_whitespace()
+                .filter(|flag| flag.starts_with("-D") && !flag.starts_with("-D__"))
+                .collect();
+            (name, toml_edit::value(defines.join(" ")))
+        })
+        .collect()
+}
+
 /// Generate a self-contained Cargo source distribution at packaging time.
 /// `cargo vendor` resolves every target and optional dependency, not only the
 /// build host's selected features. Unlike the old workspace metadata query,
 /// it fetches exactly the standalone runtime closure and retains those sources
 /// in the artifact; runtime baking never contacts a registry or Git server.
-fn bundle_vendored_runtime(sources: &[u8], workspace_lock: &Path) {
+fn bundle_vendored_runtime(sources: &[u8], workspace_lock: &Path, defines: toml_edit::Table) {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let staging = out.join("runtime-src");
     if staging.exists() {
@@ -395,6 +418,7 @@ fn bundle_vendored_runtime(sources: &[u8], workspace_lock: &Path) {
     // Relative to .cargo's parent, so extraction works at any path/on Wine.
     config["source"]["vendored-sources"]["directory"] = toml_edit::value("vendor");
     config["net"]["offline"] = toml_edit::value(true);
+    config["env"] = Item::Table(defines);
     fs::create_dir_all(runtime.join(".cargo")).unwrap();
     fs::write(runtime.join(".cargo/config.toml"), config.to_string()).unwrap();
     let checked = cargo()

@@ -635,6 +635,23 @@ mod tests {
         );
     }
 
+    /// The compiler assumes the size classes that these defines select.
+    #[test]
+    fn bundled_runtime_sets_only_the_allocator_defines() {
+        let tmp = tempfile::tempdir().unwrap();
+        unpack(tmp.path()).unwrap();
+        let config = std::fs::read_to_string(tmp.path().join(RT_DIR).join(".cargo/config.toml"));
+        let config: toml_edit::DocumentMut = config.unwrap().parse().unwrap();
+        assert_eq!(
+            config["env"]["CFLAGS"].as_str(),
+            Some("-DMI_MAX_ALIGN_SIZE=8")
+        );
+        assert_eq!(
+            config["env"]["CXXFLAGS"].as_str(),
+            Some("-DNDEBUG -DSNMALLOC_MIN_ALLOC_STEP_SIZE=8 -DSNMALLOC_USE_PTHREAD_DESTRUCTORS")
+        );
+    }
+
     // Cargo must run on the test's platform, including Wine, rather than using
     // the Linux host executable embedded by a cross-build. Use a fresh home and
     // target directory so no downloaded sources or compiled artifacts can hide
