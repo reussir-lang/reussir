@@ -188,15 +188,13 @@ pub enum Token<'a> {
     Char,
     #[token("bf16")]
     BF16,
-    #[token("f8")]
-    F8,
     /// `i<width>` — a signed integer type.
     #[regex(r"i[0-9]+", |l| l.slice()[1..].parse().ok(), priority = 3)]
     IntS(u16),
     /// `u<width>` — an unsigned integer type.
     #[regex(r"u[0-9]+", |l| l.slice()[1..].parse().ok(), priority = 3)]
     IntU(u16),
-    /// `f<width>` — an IEEE float type (16/32/64); `f8` is the `F8` keyword.
+    /// `f<width>` — an IEEE float type (16/32/64).
     #[regex(r"f(16|32|64)", |l| l.slice()[1..].parse().ok(), priority = 3)]
     Fp(u16),
 

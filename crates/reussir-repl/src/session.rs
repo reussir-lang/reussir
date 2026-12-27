@@ -736,7 +736,6 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
             TyKind::BigInt(b) => b.name().to_string(),
             TyKind::Fp(reussir_core::semi::ty::FpTy::Ieee(w)) => format!("f{w}"),
             TyKind::Fp(reussir_core::semi::ty::FpTy::BFloat16) => "bf16".to_string(),
-            TyKind::Fp(reussir_core::semi::ty::FpTy::Float8) => "f8".to_string(),
             TyKind::Bool => "bool".to_string(),
             TyKind::Str => "str".to_string(),
             TyKind::Char => "char".to_string(),

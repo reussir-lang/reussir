@@ -65,7 +65,6 @@ impl PartialEq for f16 { }
 impl PartialEq for f32 { }
 impl PartialEq for f64 { }
 impl PartialEq for bfloat16 { }
-impl PartialEq for float8 { }
 impl PartialEq for bool { }
 impl PartialEq for char { }
 impl PartialEq for str { }
@@ -98,7 +97,6 @@ impl PartialOrd for f16 { }
 impl PartialOrd for f32 { }
 impl PartialOrd for f64 { }
 impl PartialOrd for bfloat16 { }
-impl PartialOrd for float8 { }
 impl PartialOrd for bool { }
 impl PartialOrd for char { }
 impl PartialOrd for str { }

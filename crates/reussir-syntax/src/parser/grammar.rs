@@ -48,7 +48,7 @@ use crate::kind::SyntaxKind::{self, *};
 /// one of the mirrors.
 pub const PRIM_TYPES: &[&str] = &[
     "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "f16", "f32", "f64",
-    "bfloat16", "float8", "bool", "str", "char", "unit",
+    "bfloat16", "bool", "str", "char", "unit",
 ];
 
 /// The contextual capability names, under the same contract as
@@ -168,7 +168,7 @@ impl Parser<'_> {
     /// Supertraits are bare `+`-separated paths; methods are signatures only.
     fn trait_stmt(&mut self, m: Marker) {
         self.bump(); // the `trait` ident
-        self.expect_ident("a trait name");
+        self.expect_type_name("a trait name");
         if self.at(LAngle) {
             self.generic_param_list();
         }
@@ -469,13 +469,29 @@ impl Parser<'_> {
         m.complete(self, ParamList);
     }
 
+    /// The name in the definition of a record, a trait, or a generic parameter,
+    /// which cannot be the name of a primitive type or `fp8`.
+    fn expect_type_name(&mut self, what: &str) {
+        let name = self.current_text();
+        if PRIM_TYPES.contains(&name) {
+            self.error(format!(
+                "`{name}` is the name of a primitive type and cannot be {what}"
+            ));
+        } else if name == "fp8" {
+            self.error(format!(
+                "`fp8` is reserved for 8-bit floating-point types and cannot be {what}"
+            ));
+        }
+        self.expect_ident(what);
+    }
+
     /// `<T, U: Bound + Other<T>>`.
     fn generic_param_list(&mut self) {
         let m = self.start();
         self.expect(LAngle);
         while !self.at(RAngle) && !self.at_eof() {
             let param = self.start();
-            self.expect_ident("a generic parameter name");
+            self.expect_type_name("a generic parameter name");
             if self.at(Colon) {
                 self.bump();
                 self.path_type();
@@ -498,7 +514,7 @@ impl Parser<'_> {
     fn struct_stmt(&mut self, m: Marker) {
         self.expect(StructKw);
         self.capability_opt();
-        self.expect_ident("a struct name");
+        self.expect_type_name("a struct name");
         if self.at(LAngle) {
             self.generic_param_list();
         }
@@ -577,7 +593,7 @@ impl Parser<'_> {
     fn enum_stmt(&mut self, m: Marker) {
         self.expect(EnumKw);
         self.capability_opt();
-        self.expect_ident("an enum name");
+        self.expect_type_name("an enum name");
         if self.at(LAngle) {
             self.generic_param_list();
         }

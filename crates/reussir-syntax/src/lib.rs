@@ -336,6 +336,22 @@ mod tests {
         }
     }
 
+    /// The names of primitive types are ordinary names in other positions.
+    #[test]
+    fn type_definitions_cannot_have_the_name_of_a_primitive_type() {
+        for name in PRIM_TYPES.iter().chain(&["fp8"]) {
+            json_of(&format!("fn {name}({name}: i64) -> i64 {{ {name} }}"));
+            for item in [
+                format!("struct {name};"),
+                format!("enum {name} {{ A }}"),
+                format!("trait {name} {{ }}"),
+                format!("fn f<{name}>() {{ }}"),
+            ] {
+                assert_eq!(super::parse(&item).errors.len(), 1, "{item}");
+            }
+        }
+    }
+
     #[test]
     fn every_capability_reaches_the_ast_emitter() {
         for cap in CAPABILITIES {

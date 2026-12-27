@@ -159,7 +159,6 @@ pub enum IntegralType {
 pub enum FpType {
     Ieee(u16),
     BFloat16,
-    Float8,
 }
 
 /// A literal constant. String literals are *decoded* (escapes resolved), so they
@@ -432,7 +431,6 @@ fn prim_type(text: &str) -> TypeKind {
         "f32" => fp(FpType::Ieee(32)),
         "f64" => fp(FpType::Ieee(64)),
         "bfloat16" => fp(FpType::BFloat16),
-        "float8" => fp(FpType::Float8),
         "bool" => TypeKind::TypeBool,
         "str" => TypeKind::TypeStr,
         "char" => TypeKind::TypeChar,

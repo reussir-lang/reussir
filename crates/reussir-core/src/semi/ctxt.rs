@@ -981,7 +981,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 let _ = write!(out, "f{w}");
             }
             TyKind::Fp(FpTy::BFloat16) => out.push_str("bfloat16"),
-            TyKind::Fp(FpTy::Float8) => out.push_str("float8"),
             TyKind::Bool => out.push_str("bool"),
             TyKind::Str => out.push_str("str"),
             TyKind::Char => out.push_str("char"),
@@ -2068,7 +2067,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             FpTy::Ieee(32),
             FpTy::Ieee(64),
             FpTy::BFloat16,
-            FpTy::Float8,
         ]
         .into_iter()
         .map(|fp| self.tcx.mk_fp(fp))
@@ -3237,7 +3235,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             "f32" => self.tcx.mk_fp(FpTy::Ieee(32)),
             "f64" => self.tcx.mk_fp(FpTy::Ieee(64)),
             "bfloat16" => self.tcx.mk_fp(FpTy::BFloat16),
-            "float8" => self.tcx.mk_fp(FpTy::Float8),
             "bool" => self.tcx.mk_bool(),
             "char" => self.tcx.mk_char(),
             "str" => self.tcx.mk_str(),

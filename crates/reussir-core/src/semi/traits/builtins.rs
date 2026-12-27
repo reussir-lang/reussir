@@ -10,7 +10,7 @@
 //! ```text
 //! Num            PtrLike      Sync      AddrSpace (impl: Generic)
 //! ├── Integral   (impl: i8..=u64)
-//! └── FloatingPoint (impl: f16..f8)
+//! └── FloatingPoint (impl: f16..bf16)
 //! ```
 //!
 //! Each operator has a class whose method it is sugar for: `Num` is a
@@ -110,23 +110,23 @@ builtin_traits! {
     trait AddrSpace;
 
     impl Num for i8 | u8 | i16 | u16 | i32 | u32 | i64 | u64 | i128 | u128
-        | f16 | f32 | f64 | bf16 | f8;
+        | f16 | f32 | f64 | bf16;
     impl Integral for i8 | u8 | i16 | u16 | i32 | u32 | i64 | u64 | i128 | u128;
-    impl FloatingPoint for f16 | f32 | f64 | bf16 | f8;
+    impl FloatingPoint for f16 | f32 | f64 | bf16;
     impl AddrSpace for Generic;
 
     impl Add for i8 | u8 | i16 | u16 | i32 | u32 | i64 | u64 | i128 | u128
-        | f16 | f32 | f64 | bf16 | f8;
+        | f16 | f32 | f64 | bf16;
     impl Sub for i8 | u8 | i16 | u16 | i32 | u32 | i64 | u64 | i128 | u128
-        | f16 | f32 | f64 | bf16 | f8;
+        | f16 | f32 | f64 | bf16;
     impl Mul for i8 | u8 | i16 | u16 | i32 | u32 | i64 | u64 | i128 | u128
-        | f16 | f32 | f64 | bf16 | f8;
+        | f16 | f32 | f64 | bf16;
     impl Div for i8 | u8 | i16 | u16 | i32 | u32 | i64 | u64 | i128 | u128
-        | f16 | f32 | f64 | bf16 | f8;
+        | f16 | f32 | f64 | bf16;
     impl Rem for i8 | u8 | i16 | u16 | i32 | u32 | i64 | u64 | i128 | u128
-        | f16 | f32 | f64 | bf16 | f8;
+        | f16 | f32 | f64 | bf16;
     impl Neg for i8 | u8 | i16 | u16 | i32 | u32 | i64 | u64 | i128 | u128
-        | f16 | f32 | f64 | bf16 | f8;
+        | f16 | f32 | f64 | bf16;
     impl BitAnd for i8 | u8 | i16 | u16 | i32 | u32 | i64 | u64 | i128 | u128;
     impl BitOr for i8 | u8 | i16 | u16 | i32 | u32 | i64 | u64 | i128 | u128;
     impl BitXor for i8 | u8 | i16 | u16 | i32 | u32 | i64 | u64 | i128 | u128;
@@ -193,9 +193,9 @@ mod tests {
             assert_eq!(db.traits_len(), 17);
             assert_eq!(
                 db.impls_len(),
-                182,
-                "15 numeric + 10 integral + 5 floating impls + 1 address space, \
-                 6 arithmetic traits over the 15 numbers, 3 bitwise and `Shift` \
+                174,
+                "14 numeric + 10 integral + 4 floating impls + 1 address space, \
+                 6 arithmetic traits over the 14 numbers, 3 bitwise and `Shift` \
                  over the 10 integers, `bool : Not`, and 20 for vectors"
             );
             for i in 0..17u32 {

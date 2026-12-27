@@ -900,7 +900,6 @@ fn scalar_ty<'c>(context: &'c Context, ty: Ty<'_>) -> Result<Type<'c>> {
         TyKind::Fp(FpTy::Ieee(64)) => Ok(Type::float64(context)),
         TyKind::Fp(FpTy::Ieee(_)) => err("unsupported IEEE float width"),
         TyKind::Fp(FpTy::BFloat16) => Ok(Type::bfloat16(context)),
-        TyKind::Fp(FpTy::Float8) => err("float8 has no standard MLIR builtin type"),
         TyKind::Bool => Ok(IntegerType::new(context, 1).into()),
         TyKind::Char => Ok(IntegerType::new(context, 32).into()),
         TyKind::BigInt(b) => reussir_backend::rcgmp::mpz_type(context, false)

@@ -1165,7 +1165,6 @@ fn fp_ty_name(ty: FpTy) -> String {
     match ty {
         FpTy::Ieee(w) => format!("f{w}"),
         FpTy::BFloat16 => "bfloat16".to_string(),
-        FpTy::Float8 => "float8".to_string(),
     }
 }
 

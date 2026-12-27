@@ -245,7 +245,6 @@ pub fn inline_size_align<'tcx>(
         TyKind::Fp(FpTy::Ieee(16) | FpTy::BFloat16) => scalar(2),
         TyKind::Fp(FpTy::Ieee(32)) => scalar(4),
         TyKind::Fp(FpTy::Ieee(64)) => scalar(8),
-        TyKind::Fp(FpTy::Float8) => scalar(1),
         TyKind::Unit => Ok(SizeAlign { size: 0, align: 1 }),
         TyKind::Nullable(_)
         | TyKind::Closure { .. }

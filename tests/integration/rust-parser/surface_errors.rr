@@ -20,4 +20,10 @@ pub import core::intrinsic::math;
 // CHECK: `pub` is not allowed on an `impl` block; mark individual members `pub` instead
 pub impl Also { }
 
-// CHECK: error: 5 syntax error(s)
+// CHECK: `i32` is the name of a primitive type and cannot be a struct name
+struct i32;
+
+// CHECK: `fp8` is reserved for 8-bit floating-point types and cannot be a generic parameter name
+fn generic<fp8>() {}
+
+// CHECK: error: 7 syntax error(s)

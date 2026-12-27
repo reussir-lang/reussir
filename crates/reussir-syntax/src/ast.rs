@@ -1086,7 +1086,6 @@ fn prim_type(text: &str) -> Value {
         "f32" => ieee(32),
         "f64" => ieee(64),
         "bfloat16" => tagged("TypeFP", tagged0("BFloat16")),
-        "float8" => tagged("TypeFP", tagged0("Float8")),
         "bool" => tagged0("TypeBool"),
         "str" => tagged0("TypeStr"),
         "char" => tagged0("TypeChar"),

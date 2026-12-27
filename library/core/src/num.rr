@@ -22,7 +22,7 @@ pub trait Signed: Num + Neg {}
 #[sealed]
 pub trait Integral: Num + BitAnd + BitOr + BitXor + Shift {}
 
-/// Floating-point scalars: `f16`, `f32`, `f64`, `bf16`, `f8`.
+/// Floating-point scalars: `f16`, `f32`, `f64`, `bfloat16`.
 #[lang("floating_point")]
 #[sealed]
 pub trait FloatingPoint: Num {}
@@ -65,7 +65,6 @@ impl Num for f16 { }
 impl Num for f32 { }
 impl Num for f64 { }
 impl Num for bfloat16 { }
-impl Num for float8 { }
 
 impl Integral for i8 { }
 impl Integral for i16 { }
@@ -86,7 +85,6 @@ impl FloatingPoint for f16 { }
 impl FloatingPoint for f32 { }
 impl FloatingPoint for f64 { }
 impl FloatingPoint for bfloat16 { }
-impl FloatingPoint for float8 { }
 
 impl Signed for i8 { }
 impl Signed for i16 { }
@@ -97,7 +95,6 @@ impl Signed for f16 { }
 impl Signed for f32 { }
 impl Signed for f64 { }
 impl Signed for bfloat16 { }
-impl Signed for float8 { }
 impl Signed for Int { }
 impl Signed for Arc<Int> { }
 

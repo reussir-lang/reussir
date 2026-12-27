@@ -504,7 +504,7 @@ mod tests {
             };
             assert_eq!(
                 (count(pe), count(po), count(ord), count(eq)),
-                (18, 18, 13, 13),
+                (17, 17, 13, 13),
                 "impl completion: every scalar plus `str` for PartialEq/PartialOrd, \
                  the ordered thirteen for Ord and Eq"
             );
@@ -2920,7 +2920,7 @@ mod tests {
                     .impls()
                     .filter(|i| i.trait_ref.trait_id == pe)
                     .collect();
-                assert_eq!(pe_impls.len(), 22);
+                assert_eq!(pe_impls.len(), 21);
                 assert!(pe_impls.iter().all(|i| !i.compiler_provided()));
             },
         );

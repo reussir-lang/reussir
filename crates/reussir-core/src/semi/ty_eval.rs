@@ -96,7 +96,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             TypeKind::TypeFp(fp) => self.tcx.mk_fp(match fp {
                 FpType::Ieee(w) => FpTy::Ieee(*w),
                 FpType::BFloat16 => FpTy::BFloat16,
-                FpType::Float8 => FpTy::Float8,
             }),
             TypeKind::TypeBool => self.tcx.mk_bool(),
             TypeKind::TypeStr => self.tcx.mk_str(),
@@ -1578,7 +1577,7 @@ pub fn future_payload_rejection(payload: Ty<'_>) -> Option<&'static str> {
 
 /// Tensor elements have a native numeric MLIR representation. Unknown generic
 /// elements are checked again after substitution; pointers and aggregates never
-/// become tensor elements. `f8` has no specified encoding in the source language.
+/// become tensor elements.
 pub fn tensor_element_rejection(elem: Ty<'_>) -> Option<&'static str> {
     match elem.kind() {
         TyKind::Int(IntTy::Signed(8 | 16 | 32 | 64) | IntTy::Unsigned(8 | 16 | 32 | 64))

@@ -33,7 +33,6 @@ fn scalar_ctor(ident: &syn::Ident) -> Option<TokenStream> {
         "f32" => quote!(tcx.mk_fp(crate::semi::ty::FpTy::Ieee(32))),
         "f64" => quote!(tcx.mk_fp(crate::semi::ty::FpTy::Ieee(64))),
         "bf16" => quote!(tcx.mk_fp(crate::semi::ty::FpTy::BFloat16)),
-        "f8" => quote!(tcx.mk_fp(crate::semi::ty::FpTy::Float8)),
         "bool" => quote!(tcx.mk_bool()),
         "Generic" => quote!(tcx.mk(crate::semi::ty::TyKind::GenericAddrSpace)),
         _ => return None,
@@ -42,7 +41,7 @@ fn scalar_ctor(ident: &syn::Ident) -> Option<TokenStream> {
 }
 
 const KNOWN_SCALARS: &str =
-    "i8, i16, i32, i64, i128, u8, u16, u32, u64, u128, f16, f32, f64, bf16, f8, bool, Generic";
+    "i8, i16, i32, i64, i128, u8, u16, u32, u64, u128, f16, f32, f64, bf16, bool, Generic";
 
 fn unknown_scalar(ident: &syn::Ident) -> syn::Error {
     syn::Error::new_spanned(
@@ -395,7 +394,7 @@ mod tests {
             /// Marker (auto) trait.
             #[sealed] #[structural] trait Sync;
             impl Integral for i8 | u8 | i16 | u16 | i32 | u32 | i64 | u64;
-            impl FloatingPoint for f16 | f32 | f64 | bf16 | f8;
+            impl FloatingPoint for f16 | f32 | f64 | bf16;
         }
     }
 
@@ -420,20 +419,20 @@ mod tests {
         let ptr = out.find("pub ptr_like :").expect("ptr field");
         let sync = out.find("pub sync :").expect("sync field");
         assert!(num < integral && integral < fp && fp < ptr && ptr < sync);
-        // Dense declaration-ordered ids: 5 traits, 13 impls (8 + 5).
+        // Dense declaration-ordered ids: 5 traits, 12 impls (8 + 4).
         for i in 0..5u32 {
             assert!(out.contains(&format!("TraitId ({i})")), "TraitId({i})");
         }
-        for i in 0..13u32 {
+        for i in 0..12u32 {
             assert!(out.contains(&format!("ImplId ({i})")), "ImplId({i})");
         }
         assert_eq!(out.matches("add_trait").count(), 5);
-        assert_eq!(out.matches("add_impl").count(), 13);
+        assert_eq!(out.matches("add_impl").count(), 12);
         // Every builtin is sealed.
         assert_eq!(out.matches("sealed : true").count(), 5);
         // The impl order preserves the listed scalar order.
         let first = out.find("Signed (8)").expect("i8 impl");
-        let last = out.find("Float8").expect("f8 impl");
+        let last = out.find("BFloat16").expect("bf16 impl");
         assert!(first < last);
     }
 
