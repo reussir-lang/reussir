@@ -523,6 +523,7 @@ async fn build_products(args: &BuildArgs, color: bool) -> Result<Vec<compile::Pr
     // One pool for the whole build: `-j` admission over the main event
     // loop, which monitors every child process.
     let pool = pool::Pool::new(args.jobs);
+    let compiler = deps::compiler_id();
 
     let mut products = Vec::new();
     for group in groups {
@@ -549,6 +550,7 @@ async fn build_products(args: &BuildArgs, color: bool) -> Result<Vec<compile::Pr
                 profile_name: &args.profile,
                 profile: &profile,
                 target: &target,
+                compiler: compiler.as_deref(),
                 linker: args.linker.as_deref(),
                 jobs: args.jobs,
                 build_dir: &root,
@@ -579,6 +581,7 @@ async fn build_products(args: &BuildArgs, color: bool) -> Result<Vec<compile::Pr
                 profile_name: args.profile.clone(),
                 profile: profile.clone(),
                 target: target.clone(),
+                compiler: compiler.clone(),
                 bins: group.bins.clone(),
                 libs: group.libs.clone(),
                 linker: args.linker.clone(),
@@ -747,6 +750,7 @@ async fn inspect(args: &InspectArgs, color: bool) -> Result<(), Error> {
                 .as_deref()
                 .or(profile.default_target_triple.as_deref());
             let target = rt::resolve_target(requested_target).await?;
+            let compiler = deps::compiler_id();
             let mixed = groups.len() > 1;
             let mut rendered_nodes = Vec::new();
             for group in groups {
@@ -769,6 +773,7 @@ async fn inspect(args: &InspectArgs, color: bool) -> Result<(), Error> {
                         profile_name: &args.profile,
                         profile: &profile,
                         target: &target,
+                        compiler: compiler.as_deref(),
                         linker: args.linker.as_deref(),
                         build_dir: &root,
                         token_reuse_remarks: args.token_reuse_remarks,

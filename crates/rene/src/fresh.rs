@@ -45,6 +45,8 @@ pub enum State {
     ConfigChanged,
     /// The profile's knobs changed since the record.
     ProfileChanged,
+    /// Another `rrc` compiled the dependency.
+    CompilerChanged,
     /// The baking toolchain changed.
     ToolchainChanged,
     /// The dependency was compiled against another runtime bake.
@@ -74,6 +76,7 @@ impl State {
             State::Uninitialized => "uninitialized",
             State::ConfigChanged => "config-changed",
             State::ProfileChanged => "profile-changed",
+            State::CompilerChanged => "compiler-changed",
             State::ToolchainChanged => "toolchain-changed",
             State::RuntimeChanged => "runtime-changed",
             State::FileChanged(_) => "file-changed",
@@ -92,6 +95,7 @@ impl std::fmt::Display for State {
             State::Uninitialized => f.write_str("never built"),
             State::ConfigChanged => f.write_str("the evaluated manifest changed"),
             State::ProfileChanged => f.write_str("the profile's knobs changed"),
+            State::CompilerChanged => f.write_str("the compiler changed"),
             State::ToolchainChanged => f.write_str("the baking toolchain changed"),
             State::RuntimeChanged => f.write_str("the baked runtime changed"),
             State::FileChanged(path) => write!(f, "`{path}` changed"),
@@ -112,6 +116,8 @@ pub struct DepRecord {
     pub config_hash: String,
     /// Digest of the profile knobs its compile ran under.
     pub profile_digest: String,
+    /// The `rrc` that compiled it ([`deps::compiler_id`]).
+    pub compiler: Option<String>,
     /// Rust compiler identity used for polyffi.
     pub toolchain: String,
     /// The runtime rlib the polyffi compiles linked against.
@@ -135,6 +141,8 @@ pub struct Context<'a> {
     pub profile_name: &'a str,
     pub profile: &'a Profile,
     pub target: &'a str,
+    /// The `rrc` that a build would run ([`deps::compiler_id`]).
+    pub compiler: Option<&'a str>,
     /// The `--linker` override the compared build ran (or would run) with —
     /// part of the root products' fingerprints.
     pub linker: Option<&'a Path>,
@@ -254,6 +262,9 @@ fn dep_state(
     if record.profile_digest != profile_digest(ctx.profile_name, ctx.profile, ctx.target) {
         return Ok(State::ProfileChanged);
     }
+    if record.compiler.as_deref() != ctx.compiler {
+        return Ok(State::CompilerChanged);
+    }
     if record.toolchain != bake.rustc_version {
         return Ok(State::ToolchainChanged);
     }
@@ -329,6 +340,7 @@ fn root_state(
             profile_name: ctx.profile_name.to_owned(),
             profile: ctx.profile.clone(),
             target: ctx.target.to_owned(),
+            compiler: ctx.compiler.map(str::to_owned),
             bins: Vec::new(),
             libs: Vec::new(),
             linker: ctx.linker.map(Path::to_path_buf),
@@ -376,6 +388,7 @@ pub fn record_dep(
     let record = DepRecord {
         config_hash: deps::config_hash(&node.loaded.dump),
         profile_digest: profile_digest(ctx.profile_name, ctx.profile, ctx.target),
+        compiler: ctx.compiler.map(str::to_owned),
         toolchain: bake.rustc_version.clone(),
         runtime: bake.rlib.clone(),
         upstream: graph.nodes[name]
@@ -628,6 +641,7 @@ mod tests {
             profile_name: "dev",
             profile,
             target: TEST_TARGET,
+            compiler: Some("rrc-1"),
             linker: None,
             build_dir: &f.build_dir,
             token_reuse_remarks: false,
@@ -755,6 +769,14 @@ mod tests {
         // The release records live under other keys — uninitialized there.
         let states_now = states(&f.graph, &renamed).unwrap();
         assert_eq!(states_now["util"], State::Uninitialized);
+
+        // Another `rrc`: compiler-changed.
+        let other = Context {
+            compiler: Some("rrc-2"),
+            ..ctx
+        };
+        let states_now = states(&f.graph, &other).unwrap();
+        assert_eq!(states_now["util"], State::CompilerChanged);
 
         // A changed toolchain: toolchain-changed.
         let mut newer = fake_bake();
