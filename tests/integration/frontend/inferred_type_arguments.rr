@@ -16,14 +16,14 @@ fn len<T>(xs: List<T>) -> i64 {
 fn same<T>(x: T) -> T { x }
 
 // CHECK-LABEL: #annotation
-// CHECK: (ys) = {{.*}} : #List<i64>
+// CHECK: (ys) = v0 : #List::<i64>;
 pub fn annotation(xs: List<i64>) -> i64 {
     let ys: List<_> = xs;
     len(ys)
 }
 
 // CHECK-LABEL: #nested
-// CHECK: #same<#List<#List<i32>>>
+// CHECK: #same::<#List::<#List::<i32>>>(v0
 pub fn nested(xs: List<List<i32>>) -> i64 { len(same<List<List<_>>>(xs)) }
 
 // CHECK-LABEL: #parameter
