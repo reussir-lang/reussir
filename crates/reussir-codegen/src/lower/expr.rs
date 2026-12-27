@@ -640,6 +640,20 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
                 ArrayAttribute::new(self.context, &strings).into(),
             ));
         }
+        // A call of a cold function changes few registers of the caller. The
+        // convention must be the same in each module, so a declaration also
+        // has the attributes (*agentic-note*: design-X0SA).
+        if func.cold {
+            attributes.push((
+                Identifier::new(self.context, "llvm.cold"),
+                Attribute::unit(self.context),
+            ));
+            attributes.push((
+                Identifier::new(self.context, "llvm.CConv"),
+                Attribute::parse(self.context, "#llvm.cconv<preserve_mostcc>")
+                    .expect("valid calling convention"),
+            ));
+        }
         // The function's LLVM linkage (an `llvm.linkage` attribute FuncToLLVM
         // carries onto the `llvm.func`). Declarations stay plain external.
         if let Some(linkage) = self.llvm_linkage(func) {

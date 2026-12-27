@@ -4074,12 +4074,20 @@ struct ReussirTrampolineOpConversionPattern
       table->remove(funcOp);
     }
     auto nativeName = mlir::SymbolTable::getSymbolName(funcOp);
+    // Other packages see the marks of the declaration, so the definition must
+    // have the same ones.
+    auto llvmFuncOp = mlir::dyn_cast<mlir::LLVM::LLVMFuncOp>(funcOp);
+    bool isCold = llvmFuncOp ? llvmFuncOp.getCold() : funcOp->hasAttr(kColdAttr);
+    mlir::Attribute convention = funcOp->getAttr(kCConvAttr);
     rewriter.eraseOp(funcOp);
     auto nativeTy = mlir::LLVM::LLVMFunctionType::get(llvmRetTy, llvmParamTys);
     auto native = mlir::LLVM::LLVMFuncOp::create(rewriter, op.getLoc(),
                                                  nativeName, nativeTy);
     if (auto linkage = op->getAttrOfType<mlir::LLVM::LinkageAttr>("llvm.linkage"))
       native.setLinkageAttr(linkage);
+    native.setCold(isCold);
+    if (convention)
+      native->setDiscardableAttr(kCConvAttr, convention);
     if (table)
       table->insert(native);
     inheritSanitizerPassthrough(module, native);
@@ -4489,6 +4497,37 @@ struct BasicOpsLoweringPass
   }
 };
 
+using ConventionMap =
+    llvm::SmallDenseMap<mlir::StringAttr, mlir::LLVM::CConvAttr>;
+
+ConventionMap collectCallingConventions(mlir::ModuleOp moduleOp) {
+  ConventionMap conventions;
+  for (auto function : moduleOp.getOps<mlir::FunctionOpInterface>())
+    if (auto convention =
+            function->getAttrOfType<mlir::LLVM::CConvAttr>(kCConvAttr))
+      conventions.try_emplace(mlir::SymbolTable::getSymbolName(function),
+                              convention);
+  return conventions;
+}
+
+// Give each function in `conventions` and each direct call of it the
+// convention. If the two are different, the call has undefined behavior.
+void setCallingConventions(mlir::ModuleOp moduleOp,
+                           const ConventionMap &conventions) {
+  if (conventions.empty())
+    return;
+  for (auto function : moduleOp.getOps<mlir::LLVM::LLVMFuncOp>())
+    if (auto convention = conventions.lookup(function.getSymNameAttr())) {
+      function.setCConvAttr(convention);
+      function->removeDiscardableAttr(kCConvAttr);
+    }
+  moduleOp.walk([&](mlir::LLVM::CallOp call) {
+    if (mlir::FlatSymbolRefAttr callee = call.getCalleeAttr())
+      if (auto convention = conventions.lookup(callee.getAttr()))
+        call.setCConvAttr(convention);
+  });
+}
+
 // The upstream `convert-to-llvm` with target-aware type conversion: build the
 // `LLVMTypeConverter` from the stamped layout (`getReussirToLLVMOptions`),
 // index width included, instead of default options. Every converter Reussir
@@ -4509,6 +4548,8 @@ struct ConvertToLLVMPass
       for (unsigned i = 0, e = function.getNumArguments(); i < e; ++i)
         function.removeArgAttr(i, BorrowedAttr::name);
     });
+    // FuncToLLVM gives the C convention to each function and to each call.
+    const ConventionMap conventions = collectCallingConventions(moduleOp);
     mlir::LLVMTypeConverter converter(context,
                                       getReussirToLLVMOptions(moduleOp));
     mlir::SymbolTableCollection symbolTables;
@@ -4544,6 +4585,7 @@ struct ConvertToLLVMPass
       signalPassFailure();
       return;
     }
+    setCallingConventions(moduleOp, conventions);
     llvm::SmallVector<mlir::LLVM::CallOp> tailCalls;
     moduleOp.walk([&](mlir::LLVM::CallOp call) {
       if (call->hasAttr(kMustTailCallAttr))

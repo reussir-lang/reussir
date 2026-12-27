@@ -304,7 +304,8 @@ def ReussirDefaultInlinerPass
     acquire/drop expansions that run later then multiply whatever was
     duplicated. The cap lets small helpers inline everywhere (where the
     rc-pairing passes profit from seeing through the call) while the big
-    already-inlined bodies stay shared.
+    already-inlined bodies stay shared. The pass does not inline a callee with
+    `llvm.cold`.
 
     Within that one iteration, MLIR also visits calls introduced by earlier
     inlining. Its inline history stops a chain when a callee repeats, but

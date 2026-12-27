@@ -254,6 +254,7 @@ pub struct FuncProto<'tcx> {
     pub is_regional: bool,
     pub is_kernel: bool,
     pub inline: Option<InlineMode>,
+    pub cold: bool,
     pub span: Option<Span>,
     /// The file the function is declared in (spans index it).
     pub file: FileId,
@@ -2271,6 +2272,11 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     && attrs.iter().any(|a| self.sym(a.name) == "kernel")
                 {
                     self.error(span, "`#[kernel]` is only valid on a function");
+                }
+                if !matches!(stmt.kind(), surface::StmtKind::Function(_))
+                    && let Some(cold) = attrs.iter().find(|a| self.sym(a.name) == "cold")
+                {
+                    self.error(Some(cold.span), "`#[cold]` is only valid on a function");
                 }
                 if !matches!(stmt.kind(), surface::StmtKind::Record(_))
                     && attrs.iter().any(|a| self.sym(a.name) == "placement")
@@ -4316,6 +4322,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     ) -> Option<DefId> {
         self.validate_kernel_function(func, span);
         let inline = self.inline_attr(func);
+        let cold = self.cold_attr(func);
         // The block's own module, captured before declaration temporarily
         // switches to the type's path: the member's body scope.
         let impl_module = impl_ctx.map(|_| self.defs.module().to_vec());
@@ -4497,6 +4504,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             is_regional: func.is_regional,
             is_kernel: func.is_kernel,
             inline,
+            cold,
             span,
             file: self.current_file,
         };
@@ -4844,6 +4852,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         use crate::semi::traits::def::ReceiverForm;
         self.validate_kernel_function(func, mspan);
         self.inline_attr(func);
+        self.cold_attr(func);
 
         // The member's binder: the trait's params, then its own.
         self.generic_names = trait_params.iter().copied().collect();
@@ -5450,6 +5459,30 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         };
         self.error(span, problem);
         None
+    }
+
+    /// Whether `func` has the `#[cold]` attribute. A misused attribute is
+    /// reported and has no effect.
+    fn cold_attr(&mut self, func: &surface::Function) -> bool {
+        let attrs: Vec<_> = func
+            .attributes
+            .iter()
+            .filter(|a| self.sym(a.name) == "cold")
+            .collect();
+        let has_arguments = |a: &surface::Attribute| {
+            !(a.args.is_empty() && a.values.is_empty() && a.literals.is_empty())
+        };
+        let (attr, problem) = match attrs[..] {
+            [] => return false,
+            [_, second, ..] => (second, "duplicate `#[cold]` attribute"),
+            [attr] if has_arguments(attr) => (attr, "`#[cold]` takes no arguments"),
+            [attr] if func.body.is_none() && func.foreign_body.is_none() => {
+                (attr, "`#[cold]` requires a function body")
+            }
+            [_] => return true,
+        };
+        self.error(Some(attr.span), problem);
+        false
     }
 
     fn reject_arc_member(&mut self, record_cap: DefaultCap, fty: Ty<'tcx>, span: Option<Span>) {

@@ -281,6 +281,7 @@ pub struct Func {
     pub lang: Option<String>,
     pub transform_anchor: bool,
     pub inline: Option<InlineMode>,
+    pub cold: bool,
     /// A `#[requires("…")]` marker: the registry names of the optional
     /// features the prototype's definition needs.
     pub requires: Vec<String>,

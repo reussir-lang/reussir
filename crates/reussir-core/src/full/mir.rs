@@ -151,6 +151,9 @@ pub struct Function<'tcx> {
     /// codegen unit that calls the function compiles its own copy
     /// (*agentic-note*: design-rri-inline-functions).
     pub inline: Option<InlineMode>,
+    /// The function has the `#[cold]` attribute. Its calling convention is
+    /// `preserve_most`, so each declaration of it must also have the attribute.
+    pub cold: bool,
     pub visibility: Visibility,
     /// The function is private, but another package can use its symbol (see
     /// [`super::mono::mono_exports`]): it refers to a ground function across

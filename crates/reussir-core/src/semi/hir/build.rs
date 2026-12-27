@@ -744,6 +744,7 @@ impl<'tcx> Builder<'_, 'tcx> {
             is_regional: f.regional,
             is_kernel: f.kernel,
             inline: f.inline,
+            cold: f.cold,
             body,
             span: span_of(f.span),
             file: file_of(f.file),
@@ -1954,6 +1955,14 @@ mod tests {
             "#[inline] pub fn next(inline: i32) -> i32 { inline + 1 }\n\
              #[inline(substitution)] pub fn last(substitution: i32) -> i32 { substitution - 1 }\n\
              #[kernel] #[inline(substitution)] pub fn same(x: i32) -> i32 { x }",
+        );
+    }
+
+    #[test]
+    fn roundtrips_cold_functions() {
+        roundtrip_with_locations(
+            "#[cold] pub fn next(cold: i32) -> i32 { cold + 1 }\n\
+             #[cold] #[inline] pub fn last(x: i32) -> i32 { x - 1 }",
         );
     }
 

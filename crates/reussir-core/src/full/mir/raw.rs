@@ -189,6 +189,7 @@ impl Program {
 pub struct Func {
     pub transform_anchor: bool,
     pub inline: Option<crate::semi::hir::InlineMode>,
+    pub cold: bool,
     pub is_pub: bool,
     pub regional: bool,
     pub kernel: bool,

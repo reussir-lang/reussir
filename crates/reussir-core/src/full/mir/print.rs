@@ -302,6 +302,9 @@ impl Render<'_> {
         if let Some(mode) = func.inline {
             let _ = write!(head, "#[inline({})] ", mode.as_str());
         }
+        if func.cold {
+            head.push_str("#[cold] ");
+        }
         if func.visibility == Visibility::Public {
             head.push_str("pub ");
         }

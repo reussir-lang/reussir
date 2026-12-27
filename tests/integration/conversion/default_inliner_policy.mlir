@@ -54,3 +54,21 @@ module {
     return %r : i32
   }
 }
+
+// -----
+
+// The code of a cold callee stays out of its callers.
+module {
+  func.func private @rare(%x: i32) -> i32 attributes {llvm.cold} {
+    %r = arith.addi %x, %x : i32
+    return %r : i32
+  }
+  // INLINE-LABEL: func.func @calls_rare
+  // INLINE: call @rare
+  // CAPPED-LABEL: func.func @calls_rare
+  // CAPPED: call @rare
+  func.func @calls_rare(%x: i32) -> i32 {
+    %r = func.call @rare(%x) : (i32) -> i32
+    return %r : i32
+  }
+}

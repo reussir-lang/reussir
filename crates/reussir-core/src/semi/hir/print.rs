@@ -607,6 +607,9 @@ impl<'a> Printer<'a> {
         if let Some(mode) = f.inline {
             let _ = write!(head, "#[inline({})] ", mode.as_str());
         }
+        if f.cold {
+            head.push_str("#[cold] ");
+        }
         // An interface prototype prints bodyless whatever it carries: the
         // body (and any `ffi` texture) stays home, only the signature — and
         // through it the externally-linkable symbol — crosses.
