@@ -219,12 +219,12 @@ pub struct Instance<'tcx> {
 /// The private functions that another package can use. The other private
 /// functions are local to this package, and their linkage can be `internal`.
 ///
-/// A `pub` generic's body is compiled wherever it is instantiated, and so is
-/// each generic or `#[inline]` function that it calls: another package can
-/// define the same symbol, and the linker keeps one definition. A ground
-/// function that such a body calls is compiled here only, and the foreign
-/// instance refers to its symbol. The bodies of `pub` ground functions do not
-/// leave this package, so their callees are not in the set.
+/// The body of a `pub` generic, `#[inline]` or kernel function is compiled
+/// wherever it is used, and so is each such function that it calls: another
+/// package can define the same symbol, and the linker keeps one definition. A
+/// different function that such a body calls is compiled here only, and the
+/// foreign code refers to its symbol. The bodies of the other `pub` functions
+/// do not leave this package, so their callees are not in the set.
 ///
 /// The set includes the imported private functions that have a body, because
 /// their package and its other consumers can define them too.
