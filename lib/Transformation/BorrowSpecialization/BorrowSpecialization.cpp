@@ -19,16 +19,17 @@
 /// the call it copies.
 ///
 /// In a clone, the borrowed parameters are pinned: their caller keeps them
-/// alive for the whole call. So is every counted value loaded through them,
-/// because fields of a shared box never change. A pinned value that the body
-/// only releases or passes at borrowable positions needs no reference: its
-/// retains and releases are erased, and those calls are switched too (a
-/// pinned argument always outlives the call). A loan that is stored, returned
-/// or passed owned keeps the owned body's retain and its calls stay owned.
-/// The parameters themselves never escape (`BorrowAnalysis`). Allocation-free
-/// recursive traversals also borrow at last-use entry calls when the root is
-/// shared. An entry wrapper keeps it alive and releases it afterward. Unique
-/// roots keep the owned traversal, which frees nodes as it visits them.
+/// alive for the whole call. So is every counted value loaded through them
+/// from immutable storage; a write to a cell releases the value that was read
+/// from it. A pinned value that the body only releases or passes at borrowable
+/// positions needs no reference: its retains and releases are erased, and
+/// those calls are switched too (a pinned argument always outlives the call).
+/// A loan that is stored, returned or passed owned keeps the owned body's
+/// retain and its calls stay owned. The parameters themselves never escape
+/// (`BorrowAnalysis`). Allocation-free recursive traversals also borrow at
+/// last-use entry calls when the root is shared. An entry wrapper keeps it
+/// alive and releases it afterward. Unique roots keep the owned traversal,
+/// which frees nodes as it visits them.
 ///
 /// Clones are made on demand, one per callee and set of borrowed positions,
 /// and their bodies get the same treatment; this covers recursion, mutual
@@ -37,6 +38,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Reussir/Analysis/BorrowAnalysis.h"
+#include "Reussir/Analysis/EquivalenceAnalysis.h"
 #include "Reussir/IR/ReussirDialect.h"
 #include "Reussir/IR/ReussirOps.h"
 #include "Reussir/IR/ReussirTypes.h"
@@ -56,7 +58,7 @@ namespace reussir {
 
 namespace {
 // Counted values loaded through `root`: a read-only `rc.borrow`, then
-// projections and dispatch arms, then a load.
+// projections and dispatch arms, then a load of immutable storage.
 void collectLoans(mlir::Value root, llvm::SmallVectorImpl<mlir::Value> &out) {
   llvm::SmallVector<mlir::Value> refs;
   for (mlir::Operation *user : root.getUsers())
@@ -71,7 +73,8 @@ void collectLoans(mlir::Value root, llvm::SmallVectorImpl<mlir::Value> &out) {
         for (mlir::Region &arm : user->getRegions())
           llvm::append_range(refs, arm.getArguments());
       else if (auto load = llvm::dyn_cast<ReussirRefLoadOp>(user);
-               load && llvm::isa<RcType>(load.getType()))
+               load && llvm::isa<RcType>(load.getType()) &&
+               isImmutableRecordStorage(load.getRef()))
         out.push_back(load.getResult());
     }
 }

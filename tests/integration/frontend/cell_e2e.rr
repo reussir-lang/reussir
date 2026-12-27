@@ -142,3 +142,46 @@ pub fn test_set_in_array_body() -> i64 {
     first.value + array::get(a, 0)
 }
 extern "C" trampoline "test_set_in_array_body_ffi" = test_set_in_array_body;
+
+enum List {
+    Nil,
+    Cons(i64, List)
+}
+
+struct Slots {
+    current: Cell<Boxed>,
+    log: Cell<Boxed>
+}
+
+fn sum(l: List, acc: i64) -> i64 {
+    match l {
+        List::Nil => acc,
+        List::Cons(x, rest) => sum(rest, acc + x)
+    }
+}
+
+fn replace_each_round(slots: Slots, previous: Boxed, n: i64) -> List {
+    if n == 0 {
+        List::Nil
+    } else {
+        cell::set(slots.current, Boxed { value: n });
+        cell::set(slots.log, Boxed { value: n * 1000 });
+        let held = cell::get(slots.current);
+        let x = previous.value;
+        let rest = replace_each_round(slots, held, n - 1);
+        List::Cons(x + held.value, rest)
+    }
+}
+
+// Each round replaces the value that the caller read from the cell and still
+// uses after the call. The caller must hold that value during the call.
+pub fn test_replaced_argument() -> i64 {
+    let first = Boxed { value: 7 };
+    let slots = Slots {
+        current: cell::alloc(Boxed { value: 0 }),
+        log: cell::alloc(Boxed { value: 0 })
+    };
+    let total = sum(replace_each_round(slots, first, 1000), 0);
+    total + first.value + cell::get(slots.current).value + cell::get(slots.log).value
+}
+extern "C" trampoline "test_replaced_argument_ffi" = test_replaced_argument;

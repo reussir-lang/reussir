@@ -11,6 +11,7 @@ extern int64_t test_in_use_ffi(void);
 extern int64_t test_rc_cycle_ffi(void);
 extern int64_t test_replaced_root_ffi(void);
 extern int64_t test_set_in_array_body_ffi(void);
+extern int64_t test_replaced_argument_ffi(void);
 
 static int check(const char *name, int64_t got, int64_t want) {
   if (got == want)
@@ -31,5 +32,6 @@ int main(void) {
   failures += check("rc_cycle", test_rc_cycle_ffi(), 42);
   failures += check("replaced_root", test_replaced_root_ffi(), 13);
   failures += check("set_in_array_body", test_set_in_array_body_ffi(), 8);
+  failures += check("replaced_argument", test_replaced_argument_ffi(), 1002014);
   return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

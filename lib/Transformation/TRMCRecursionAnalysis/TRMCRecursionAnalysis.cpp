@@ -35,6 +35,7 @@
 ///
 //===----------------------------------------------------------------------===//
 
+#include "Reussir/Analysis/EquivalenceAnalysis.h"
 #include "Reussir/Conversion/RcDecrementExpansion.h"
 #include "Reussir/IR/Coverage.h"
 #include "Reussir/IR/ReussirDialect.h"
@@ -228,52 +229,14 @@ static Generator<mlir::Operation *> precedingOps(mlir::Operation *op) {
       co_yield prev;
 }
 
-// Whether the callee cannot write what `load` reads: the reference comes from
-// a box by projection and passes neither a cell nor a mutable field.
-static bool readsImmutableMemory(ReussirRefLoadOp load) {
-  mlir::Value ref = load.getRef();
-  for (;;) {
-    auto type = llvm::cast<RefType>(ref.getType());
-    if (type.getCapability() == Capability::field ||
-        llvm::isa<CellType>(type.getElementType()))
-      return false;
-    if (auto argument = llvm::dyn_cast<mlir::BlockArgument>(ref)) {
-      auto dispatch = llvm::dyn_cast<ReussirRecordDispatchOp>(
-          argument.getOwner()->getParentOp());
-      if (!dispatch)
-        return false;
-      ref = dispatch.getVariant();
-      continue;
-    }
-    mlir::Operation *def = ref.getDefiningOp();
-    if (llvm::isa<ReussirRcBorrowOp>(def))
-      return true;
-    if (!llvm::isa<ReussirRefProjectOp, ReussirRecordCoerceOp>(def))
-      return false;
-    ref = def->getOperand(0);
-  }
-}
-
 // Whether the caller of this function keeps `value` alive for the whole call:
-// a borrowed parameter, or a value loaded through one.
+// a borrowed parameter, or a member of the immutable storage of one.
 static bool isPinned(mlir::Value value) {
-  for (;;) {
-    if (auto argument = llvm::dyn_cast<mlir::BlockArgument>(value)) {
-      mlir::Operation *parent = argument.getOwner()->getParentOp();
-      if (auto dispatch = llvm::dyn_cast<ReussirRecordDispatchOp>(parent)) {
-        value = dispatch.getVariant();
-        continue;
-      }
-      auto function = llvm::dyn_cast<mlir::func::FuncOp>(parent);
-      return function &&
-             function.getArgAttr(argument.getArgNumber(), BorrowedAttr::name);
-    }
-    mlir::Operation *def = value.getDefiningOp();
-    if (!llvm::isa<ReussirRefLoadOp, ReussirRefProjectOp, ReussirRecordCoerceOp,
-                   ReussirRcBorrowOp>(def))
+  while (auto load =
+             llvm::dyn_cast_if_present<ReussirRefLoadOp>(value.getDefiningOp()))
+    if (value = getImmutableStorageBox(load.getRef()); !value)
       return false;
-    value = def->getOperand(0);
-  }
+  return isBorrowedArgument(value);
 }
 
 // Whether the self call `call` passes, at a borrowed position, a value that
@@ -369,7 +332,7 @@ static bool canPrecedeSelfCall(mlir::Operation *op, bool lends) {
   if (llvm::isa<mlir::CallOpInterface>(op) || isUnsafeRcOperation(op))
     return false;
   if (auto load = llvm::dyn_cast<ReussirRefLoadOp>(op))
-    return readsImmutableMemory(load);
+    return isImmutableRecordStorage(load.getRef());
   if (llvm::isa<ReussirRcDecOp, ReussirRefDropOp>(op) ||
       isCountBookkeeping(op) || op->hasAttr(kExpandedDecrementAttr)) {
     if (runsObservableCleanup(op))

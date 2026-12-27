@@ -9,6 +9,9 @@
 !L = !reussir.rc<!list>
 !box = !reussir.record<compound "Box" { !list, i64 }>
 !B = !reussir.rc<!box>
+!cell = !reussir.cell<!B>
+!holder = !reussir.record<compound "Holder" { !cell }>
+!H = !reussir.rc<!holder>
 
 module {
   // The owned original keeps its recursive tail call.
@@ -221,6 +224,34 @@ module {
     return %e : i1
   }
 
+  func.func private @replace_box()
+
+  func.func private @read_cell(%h: !H) -> i64 {
+    %hr = reussir.rc.borrow(%h : !H) : !reussir.ref<!holder shared>
+    %mr = reussir.ref.project(%hr : !reussir.ref<!holder shared>) [0] : !reussir.ref<!reussir.rc<!cell> shared>
+    %c = reussir.ref.load(%mr : !reussir.ref<!reussir.rc<!cell> shared>) : !reussir.rc<!cell>
+    %cr = reussir.rc.borrow(%c : !reussir.rc<!cell>) : !reussir.ref<!cell>
+    %sr = reussir.ref.project(%cr : !reussir.ref<!cell>) [0] : !reussir.ref<!B>
+    %b = reussir.ref.load(%sr : !reussir.ref<!B>) : !B
+    reussir.rc.inc(%b : !B)
+    func.call @replace_box() : () -> ()
+    %br = reussir.rc.borrow(%b : !B) : !reussir.ref<!box shared>
+    %nr = reussir.ref.project(%br : !reussir.ref<!box shared>) [1] : !reussir.ref<i64 shared>
+    %n = reussir.ref.load(%nr : !reussir.ref<i64 shared>) : i64
+    reussir.rc.dec(%b : !B)
+    reussir.rc.dec(%h : !H)
+    return %n : i64
+  }
+
+  // CHECK-LABEL: func.func @use_cell(
+  // CHECK: call @read_cell.borrowed_0(
+  func.func @use_cell(%h: !H) -> i64 {
+    reussir.rc.inc(%h : !H)
+    %n = func.call @read_cell(%h) : (!H) -> i64
+    reussir.rc.dec(%h : !H)
+    return %n : i64
+  }
+
   // The clone never releases its borrowed list, and the loaded tail needs
   // no reference either: the recursive call borrows it too.
   // CHECK-LABEL: func.func private @mem.borrowed_1(
@@ -250,6 +281,16 @@ module {
   // CHECK-LABEL: func.func private @even.borrowed_0(
   // CHECK-NOT: reussir.rc.dec
   // CHECK: call @odd.borrowed_0(
+
+  // The borrowed holder keeps its cell, but not a box read from the cell: a
+  // write to the cell releases that box, so its retain stays.
+  // CHECK-LABEL: func.func private @read_cell.borrowed_0(
+  // CHECK: reussir.rc.inc(
+  // CHECK: call @replace_box()
+  // CHECK: reussir.rc.dec(
+  // CHECK-NOT: reussir.rc.dec(
+  // CHECK: return
+
   // CHECK-LABEL: func.func private @odd.borrowed_0(
   // CHECK: call @even.borrowed_0(
 }
