@@ -11,7 +11,9 @@
 //! attribute-arg ::= name ('=' STRING)? | STRING
 //! generics    ::= '<' generic-param,* '>'
 //! generic-param ::= name (':' trait-ref ('+' trait-ref)*)?
-//! trait-ref   ::= path ('<' type,+ '>')?
+//! trait-ref   ::= path type-args?
+//! type-args   ::= '<' type-arg (',' type-arg)* ','? '>'
+//! type-arg    ::= type | '_'
 //! transform-stmt ::= 'transform' RAW-MLIR-LITERAL ';'
 //! import-stmt ::= 'import' import-tree ';'
 //! import-tree ::= path ('as' name | '::' '{' import-tree,* '}')?
@@ -26,10 +28,12 @@
 //! struct-stmt ::= 'struct' capability? name generics? (named-fields | unnamed-fields | ';')
 //! enum-stmt   ::= 'enum' capability? name generics? '{' variant,* '}'
 //! mod-stmt    ::= 'mod' name ';'
-//! extern-stmt ::= 'extern' STRING ('trampoline' STRING '=' path ('<' type,* '>')? ';'
+//! extern-stmt ::= 'extern' STRING ('trampoline' STRING '=' path type-args? ';'
 //!                                   | RAW-MLIR-LITERAL ';')
 //! type        ::= segment ('->' type)?          (right associative)
-//! segment     ::= '(' type,+ ')' | '[' type ';' expr,+ ']' | prim | path ('<' type,+ '>')?
+//! segment     ::= '(' type,* ')' | '[' type ';' extents ']' | prim | path type-args?
+//! extents     ::= extent (',' extent)* ','? | '..'
+//! extent      ::= expr | '[' expr ']' | '_' | '?'
 //! pattern     ::= pattern-kind ('if' expr)?
 //! ```
 //!
@@ -694,18 +698,7 @@ impl Parser<'_> {
         self.expect(Eq);
         self.path();
         if self.at(LAngle) {
-            let args = self.start();
-            self.bump();
-            while !self.at(RAngle) && !self.at_eof() {
-                self.type_();
-                if self.at(Comma) {
-                    self.bump();
-                } else {
-                    break;
-                }
-            }
-            self.expect(RAngle);
-            args.complete(self, TypeArgList);
+            self.type_arg_list();
         }
         self.expect(Semicolon);
         m.complete(self, ExternTrampolineStmt);
@@ -855,12 +848,12 @@ impl Parser<'_> {
     }
 
     /// A primitive type name (`i32`, `bool`, ...; matched by text) or a
-    /// path with optional type arguments.
+    /// path with optional type arguments. In `char::C`, `char` is a module.
     fn type_atom(&mut self) -> Option<CompletedMarker> {
         if !self.at_ident_like() {
             return None;
         }
-        if PRIM_TYPES.contains(&self.current_text()) {
+        if PRIM_TYPES.contains(&self.current_text()) && self.nth(1) != PathSep {
             let m = self.start();
             self.bump();
             return Some(m.complete(self, PrimType));
@@ -878,24 +871,40 @@ impl Parser<'_> {
         self.path();
         if self.at(LAngle) {
             // In type position `<` always opens type arguments.
-            let args = self.start();
-            self.bump();
-            self.type_();
-            while self.at(Comma) {
-                self.bump();
-                self.type_();
-            }
-            self.expect(RAngle);
-            args.complete(self, TypeArgList);
+            self.type_arg_list();
         }
         m.complete(self, PathType)
     }
 
-    /// An array type: `[T; e1, e2, ...]` with one extent per dimension. An
-    /// extent is an expression, `_` for an inferred dimension, or `?` for
-    /// a dynamic dimension (its value is
-    /// then a runtime operand of the constructing intrinsic), mirroring
-    /// MLIR's `memref<?x…>`. The grammar accepts any expression so the tree
+    /// `<T, _, U>`: one or more types or `_`, with an optional last comma.
+    pub(super) fn type_arg_list(&mut self) {
+        let m = self.start();
+        self.expect(LAngle);
+        loop {
+            if self.at(Underscore) {
+                let hole = self.start();
+                self.bump();
+                hole.complete(self, InferType);
+            } else {
+                self.type_();
+            }
+            if !self.at(Comma) {
+                break;
+            }
+            self.bump();
+            if self.at(RAngle) {
+                break;
+            }
+        }
+        self.expect(RAngle);
+        m.complete(self, TypeArgList);
+    }
+
+    /// An array type: `[T; e1, e2, ...]` with one extent per dimension and an
+    /// optional last comma. An extent is an expression, `[n]` for a scalable
+    /// dimension, `_` for an inferred dimension, or `?` for a dynamic
+    /// dimension (its value is then a runtime operand of the constructing
+    /// intrinsic), mirroring MLIR's `memref<?x…>`. The grammar accepts any expression so the tree
     /// stays forward-compatible with constant expressions; what an extent
     /// may evaluate to is the elaborator's concern. `[T; ..]` leaves the
     /// extents out altogether.
@@ -909,10 +918,15 @@ impl Parser<'_> {
             self.bump();
             any.complete(self, AnyExtents);
         } else {
-            self.array_extent();
-            while self.at(Comma) {
-                self.bump();
+            loop {
                 self.array_extent();
+                if !self.at(Comma) {
+                    break;
+                }
+                self.bump();
+                if self.at(RBracket) {
+                    break;
+                }
             }
         }
         self.expect(RBracket);
@@ -921,7 +935,7 @@ impl Parser<'_> {
 
     /// One extent position: `?` (a dynamic dimension, kept as a `DynExtent`
     /// node so it never enters the expression grammar), `_` (an `InferExtent`),
-    /// or an expression.
+    /// `[n]` (a `ScalableExtent`, never a sequence literal), or an expression.
     fn array_extent(&mut self) {
         if self.at(Question) {
             let h = self.start();
@@ -931,6 +945,12 @@ impl Parser<'_> {
             let h = self.start();
             self.bump();
             h.complete(self, InferExtent);
+        } else if self.at(LBracket) {
+            let h = self.start();
+            self.bump();
+            self.expr();
+            self.expect(RBracket);
+            h.complete(self, ScalableExtent);
         } else {
             self.expr();
         }

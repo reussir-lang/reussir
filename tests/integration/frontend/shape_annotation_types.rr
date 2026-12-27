@@ -50,6 +50,18 @@ pub fn type_argument(x: Tensor<[f32; 2, 3]>) -> Tensor<[f32; 2, 3]> {
     identity<Tensor<[f32; _, 3]>>(x)
 }
 
+// `_` as the full argument is the element type and the shape.
+#[kernel]
+pub fn tensor_argument(x: Tensor<[f32; 2, 3]>) -> Tensor<[f32; 2, 3]> {
+    let y: Tensor<_> = x;
+    identity<Tensor<_>>(y)
+}
+
+pub fn device_argument(x: DevArray<[f32; 2, 3]>) -> DevArray<[f32; 2, 3]> {
+    let y: DevArray<_, _> = x;
+    y
+}
+
 // HIR-DAG: Tensor<[f32; 2, 3]>
 // HIR-DAG: Tensor<[f32; ?, 3]>
 // HIR-DAG: Tensor<[i32; 0, 4]>

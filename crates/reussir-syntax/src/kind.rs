@@ -173,7 +173,7 @@ pub enum SyntaxKind {
     ArrowType,
     /// `(T, U)` in arrow-argument position.
     ParenTypeList,
-    /// `<T, _, U>` type argument list on expressions.
+    /// `<T, _, U>` type argument list.
     TypeArgList,
     /// `_` placeholder inside a type argument list.
     InferType,
@@ -249,6 +249,8 @@ pub enum SyntaxKind {
     ImportTree,
     /// `{ import-tree, ... }` — the trees that share the path before it.
     ImportGroup,
+    /// `[n]` in array-extent position: `n` times the target's `vscale`.
+    ScalableExtent,
 
     /// End-of-file sentinel used by the parser; never stored in the tree.
     Eof,

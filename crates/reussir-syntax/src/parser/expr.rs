@@ -641,31 +641,11 @@ impl Parser<'_> {
     /// back to a comparison. Returns whether the arguments were committed.
     fn try_type_arg_list(&mut self) -> bool {
         let snapshot = self.snapshot();
-        let m = self.start();
-        self.bump(); // <
-        loop {
-            if self.at(Underscore) {
-                let h = self.start();
-                self.bump();
-                h.complete(self, InferType);
-            } else {
-                self.type_();
-            }
-            if self.at(Comma) {
-                self.bump();
-            } else {
-                break;
-            }
-        }
-        let closed = self.at(RAngle);
-        if closed {
-            self.bump();
-        }
-        if !closed || self.errored_since(&snapshot) {
+        self.type_arg_list();
+        if self.errored_since(&snapshot) {
             self.rollback(snapshot);
             return false;
         }
-        m.complete(self, TypeArgList);
         true
     }
 
