@@ -319,7 +319,7 @@ pub unsafe fn tuple_member_addr<'tcx>(
 
 /// The payload address inside a **shared** rc box (`{ count: i32, T }`,
 /// payload at `align_to(4, align(T))`). Used by the value caller to
-/// reach the `__ReplBox` payload without walking the box as a record.
+/// reach the `repl.Box` payload without walking the box as a record.
 ///
 /// # Safety
 ///

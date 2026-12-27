@@ -4,16 +4,16 @@
 //! A REPL driver keeps one persistent [`Elaborator`] for the whole session
 //! (see [`Elaborator::try_extend`]) and calls [`Elaborator::try_repl_expr`]
 //! for every expression input. On success the accumulated program gains a
-//! private wrapper `fn __repl_expr_N() -> __ReplBox<T> { __ReplBox { value:
-//! <expr> } }` plus a dec companion `fn __repl_expr_N_dec(b: __ReplBox<T>)
+//! private wrapper `fn repl.expr_N() -> repl.Box<T> { repl.Box { value:
+//! <expr> } }` plus a dec companion `fn repl.expr_N_dec(b: repl.Box<T>)
 //! { }`, each with a C-ABI [`TrampolineRoot`](super::ctxt::TrampolineRoot),
 //! so monomorphization roots them and codegen emits host-callable entries.
 //! On any error the elaborator rolls back atomically, exactly like
 //! `try_extend`.
 //!
 //! **Why box:** [`Elaborator::install_repl_box`] plants a session prelude
-//! `struct [shared] __ReplBox<T> { value: T }` (the name is unspellable —
-//! an identifier cannot start with `_` — so user code can never collide
+//! `struct [shared] repl.Box<T> { value: T }` (the name is unspellable —
+//! an identifier cannot contain `.` — so user code can never collide
 //! with or name it). Wrapping every result in it makes every expression
 //! cross the C ABI as *one* pointer to a shared rc box: scalars, value
 //! records, enums, closures and nullables all take the same host call
@@ -44,9 +44,9 @@ pub struct ReplBinding<'tcx> {
 /// One REPL expression evaluation request (see
 /// [`Elaborator::try_repl_expr`]).
 pub struct ReplExprRequest<'a, 'tcx> {
-    /// The interned wrapper name (`__repl_expr_N`).
+    /// The interned wrapper name (`repl.expr_N`).
     pub name: TokenKey,
-    /// The interned dec-companion name (`__repl_expr_N_dec`).
+    /// The interned dec-companion name (`repl.expr_N_dec`).
     pub dec_name: TokenKey,
     /// The exported C symbol (conventionally the wrapper name's text).
     pub export: &'a str,
@@ -57,14 +57,14 @@ pub struct ReplExprRequest<'a, 'tcx> {
     pub bindings: &'a [ReplBinding<'tcx>],
     /// A top-level destructuring binding: retain only its named values.
     pub destructure: Option<&'a surface::Pattern>,
-    /// The `__ReplBox` prelude record ([`Elaborator::install_repl_box`]).
+    /// The `repl.Box` prelude record ([`Elaborator::install_repl_box`]).
     pub repl_box: DefId,
 }
 
 impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// Elaborate one REPL expression as the synthetic nullary function
     /// `name`, registering a C-ABI trampoline root that exports `export`
-    /// (conventionally the same text, `__repl_expr_N`; the driver interns it
+    /// (conventionally the same text, `repl.expr_N`; the driver interns it
     /// into the shared session interner).
     ///
     /// Atomic: `Err` carries the input's reports with all state rolled back;
@@ -103,7 +103,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         self.regional_generics.clear();
 
         // Pre-seed the session's global `let` bindings: each becomes a
-        // wrapper parameter `g` holding the binding's `__ReplBox<T>`,
+        // wrapper parameter `g` holding the binding's `repl.Box<T>`,
         // immediately shadowed (same user-visible name) by the projected
         // payload, so the checked expression resolves the bare name to the
         // value. The host passes every live binding's box on each call —
@@ -199,19 +199,19 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         // Declaring only now — after the body checked — keeps the "every
         // resolvable def has a prototype" invariant the call paths index by
         // (`self.functions[&def]`). Today no surface input can name the
-        // wrapper anyway (a leading `_` cannot start an identifier), but the
+        // wrapper anyway (an identifier cannot contain `.`), but the
         // invariant should hold structurally, not by lexical accident.
         let def = match self.defs.declare_function(name) {
             Some(def) => def,
             None => {
-                // Defensive: the driver allocates a fresh `__repl_expr_N` per
+                // Defensive: the driver allocates a fresh `repl.expr_N` per
                 // input, so a clash means a driver bug, not user error.
                 self.error(span, format!("`{}` is already defined", self.sym(name)));
                 return Err(self.take_reports_and_rollback(&cp));
             }
         };
         // Box the result (module docs): the wrapper returns
-        // `__ReplBox<T> { value: <expr> }` so every expression crosses the
+        // `repl.Box<T> { value: <expr> }` so every expression crosses the
         // C ABI as one shared-box pointer. Unit has nothing to show or
         // free and skips the box.
         let boxed = !matches!(return_ty.kind(), TyKind::Unit);
@@ -386,7 +386,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         Ok((return_ty, new))
     }
 
-    /// Install the REPL's boxing prelude — `struct [shared] __ReplBox<T>
+    /// Install the REPL's boxing prelude — `struct [shared] repl.Box<T>
     /// { value: T }` (see the module docs) — under the given interned keys.
     /// Call once per session, **before** the first checkpoint, so the record
     /// is never retracted by a rollback. `None` if `name` is taken (a
@@ -449,7 +449,7 @@ mod tests {
     use crate::with_tcx;
 
     /// A REPL-session harness: one shared interner, one elaborator (with
-    /// the boxing prelude installed), a counter for `__repl_expr_N` names.
+    /// the boxing prelude installed), a counter for `repl.expr_N` names.
     struct Session<'a, 'tcx> {
         interner: Arc<MultiThreadedTokenInterner>,
         elab: Elaborator<'a, 'tcx>,
@@ -472,7 +472,7 @@ mod tests {
             assert_eq!(p.kind, reussir_syntax::ReplInputKind::Expr, "{source}");
             assert!(p.parse.ok(), "{source}: {:#?}", p.parse.errors);
             let expr = surface::repl_expr(&p.parse.root);
-            let export = format!("__repl_expr_{}", self.counter);
+            let export = format!("repl.expr_{}", self.counter);
             self.counter += 1;
             let key = self.interner.intern(&export);
             let dec_key = self.interner.intern(&format!("{export}_dec"));
@@ -496,7 +496,7 @@ mod tests {
     fn session<R>(f: impl for<'a, 'tcx> FnOnce(&mut Session<'a, 'tcx>, &TyCtxt<'tcx>) -> R) -> R {
         with_tcx(|tcx| {
             let interner = Arc::new(new_threaded_interner());
-            let box_name = interner.intern("__ReplBox");
+            let box_name = interner.intern("repl.Box");
             let box_param = interner.intern("T");
             let box_field = interner.intern("value");
             let mut elab = Elaborator::new(tcx, &interner);
@@ -608,20 +608,20 @@ mod tests {
             // The wrapper and its dec companion, each with a trampoline.
             assert_eq!(s.elab.elaborated.len(), 2);
             let f = &s.elab.elaborated[0];
-            assert_eq!(s.elab.sym(f.name), "__repl_expr_0");
+            assert_eq!(s.elab.sym(f.name), "repl.expr_0");
             assert!(f.generics.is_empty() && f.params.is_empty());
             // The wrapper returns the box, not the bare expression type.
             assert!(matches!(f.return_ty.kind(), TyKind::Record { .. }));
             let dec = &s.elab.elaborated[1];
-            assert_eq!(s.elab.sym(dec.name), "__repl_expr_0_dec");
+            assert_eq!(s.elab.sym(dec.name), "repl.expr_0_dec");
             assert_eq!(dec.params.len(), 1, "dec consumes the box");
             assert_eq!(dec.params[0].2, f.return_ty);
             assert_eq!(s.elab.trampolines.len(), 2);
             let t = &s.elab.trampolines[0];
-            assert_eq!(t.name, "__repl_expr_0");
+            assert_eq!(t.name, "repl.expr_0");
             assert_eq!(t.abi, "C");
             assert_eq!(t.target, f.def);
-            assert_eq!(s.elab.trampolines[1].name, "__repl_expr_0_dec");
+            assert_eq!(s.elab.trampolines[1].name, "repl.expr_0_dec");
             assert_eq!(s.elab.trampolines[1].target, dec.def);
         });
     }
@@ -641,15 +641,15 @@ mod tests {
             let p = reussir_syntax::parse_repl("x + 1", s.interner.clone());
             assert!(p.parse.ok());
             let expr = surface::repl_expr(&p.parse.root);
-            let key = s.interner.intern("__repl_expr_1");
-            let dec = s.interner.intern("__repl_expr_1_dec");
+            let key = s.interner.intern("repl.expr_1");
+            let dec = s.interner.intern("repl.expr_1_dec");
             let (ty, _) = s
                 .elab
                 .try_repl_expr(
                     &ReplExprRequest {
                         name: key,
                         dec_name: dec,
-                        export: "__repl_expr_1",
+                        export: "repl.expr_1",
                         ascription: None,
                         destructure: None,
                         bindings: &[super::ReplBinding {
@@ -670,7 +670,7 @@ mod tests {
                 .elab
                 .elaborated
                 .iter()
-                .find(|f| s.elab.sym(f.name) == "__repl_expr_1")
+                .find(|f| s.elab.sym(f.name) == "repl.expr_1")
                 .expect("wrapper");
             assert_eq!(wrapper.params.len(), 1);
             assert!(matches!(wrapper.params[0].2.kind(), TyKind::Record { .. }));
@@ -678,15 +678,15 @@ mod tests {
             // An unknown name still errors cleanly.
             let p = reussir_syntax::parse_repl("y + 1", s.interner.clone());
             let expr = surface::repl_expr(&p.parse.root);
-            let key = s.interner.intern("__repl_expr_2");
-            let dec = s.interner.intern("__repl_expr_2_dec");
+            let key = s.interner.intern("repl.expr_2");
+            let dec = s.interner.intern("repl.expr_2_dec");
             let errs = s
                 .elab
                 .try_repl_expr(
                     &ReplExprRequest {
                         name: key,
                         dec_name: dec,
-                        export: "__repl_expr_2",
+                        export: "repl.expr_2",
                         ascription: None,
                         destructure: None,
                         bindings: &[super::ReplBinding {

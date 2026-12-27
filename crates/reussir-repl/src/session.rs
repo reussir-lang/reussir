@@ -92,7 +92,7 @@ where
     }))
 }
 
-/// One global `let` binding: an owned `__ReplBox<T>` kept alive between
+/// One global `let` binding: an owned `repl.Box<T>` kept alive between
 /// inputs. The box releases itself ([`crate::value::BoundBox`]'s `Drop`) on
 /// rebinding and on session drop — while the JIT (borrowed by the session,
 /// so it strictly outlives it) still has the dec companion materialized.
@@ -116,7 +116,7 @@ pub struct ReplSession<'a, 'tcx> {
     interner: Arc<MultiThreadedTokenInterner>,
     pub(crate) elab: Elaborator<'a, 'tcx>,
     context: &'a Context,
-    /// The session's boxing prelude record (`__ReplBox<T>`); every
+    /// The session's boxing prelude record (`repl.Box<T>`); every
     /// expression result crosses the C ABI wrapped in one (see
     /// `reussir_core::semi::repl`).
     repl_box: DefId,
@@ -142,7 +142,7 @@ pub struct ReplSession<'a, 'tcx> {
     /// drop (`:clear` included) while the JIT still holds the dec
     /// companions.
     bindings: Vec<GlobalBinding<'a, 'tcx>>,
-    /// The `__repl_expr_N` counter (advanced only on success).
+    /// The `repl.expr_N` counter (advanced only on success).
     counter: usize,
     pub(crate) opt: OptLevel,
     /// The JIT's data layout and triple, stamped on every module before its
@@ -167,7 +167,7 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
         config: Config,
     ) -> Self {
         let mut interning = interner.clone();
-        let box_name = Interner::get_or_intern(&mut interning, "__ReplBox");
+        let box_name = Interner::get_or_intern(&mut interning, "repl.Box");
         let box_param = Interner::get_or_intern(&mut interning, "T");
         let box_field = Interner::get_or_intern(&mut interning, "value");
         let mut elab = Elaborator::new(tcx, interner);
@@ -278,7 +278,7 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
                     }
                     _ => (expr, None, None),
                 };
-                let export = format!("__repl_expr_{}", self.counter);
+                let export = format!("repl.expr_{}", self.counter);
                 let name = self.interner.intern(&export);
                 let dec_name = self.interner.intern(&format!("{export}_dec"));
                 let in_scope: Vec<_> = self
@@ -358,8 +358,8 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
                                     self.commit(pending);
                                     self.counter += 1;
                                     // The wrapper is unspellable (an identifier
-                                    // cannot start with `_`), so no later input
-                                    // can ever reference `__repl_expr_N` again:
+                                    // cannot contain `.`), so no later input
+                                    // can ever reference `repl.expr_N` again:
                                     // retire its trampoline root so future
                                     // monomorphizations walk only the *new*
                                     // input's call graph instead of every
@@ -546,8 +546,8 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
         }
         let expr = surface::repl_expr(&parsed.parse.root);
         let cp = self.elab.checkpoint();
-        let name = self.interner.intern("__repl_type_probe");
-        let dec_name = self.interner.intern("__repl_type_probe_dec");
+        let name = self.interner.intern("repl.type_probe");
+        let dec_name = self.interner.intern("repl.type_probe_dec");
         let in_scope: Vec<_> = self
             .bindings
             .iter()
@@ -562,7 +562,7 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
             &reussir_core::semi::repl::ReplExprRequest {
                 name,
                 dec_name,
-                export: "__repl_type_probe",
+                export: "repl.type_probe",
                 ascription: None,
                 destructure: None,
                 bindings: &in_scope,
@@ -688,8 +688,8 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
     }
 
     /// Number of accepted user definitions — functions and records; the
-    /// synthetic `__repl_expr_N` wrappers, their dec companions, and the
-    /// `__ReplBox` prelude are excluded (`__` names are unspellable, so the
+    /// synthetic `repl.expr_N` wrappers, their dec companions, and the
+    /// `repl.Box` prelude are excluded (`repl.` names are unspellable, so the
     /// prefix test cannot hide a user definition). Shown in the TUI status
     /// line.
     pub fn definition_count(&self) -> usize {
@@ -697,13 +697,13 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
             .elab
             .elaborated
             .iter()
-            .filter(|f| !self.elab.sym(f.name).starts_with("__"))
+            .filter(|f| !self.elab.sym(f.name).starts_with("repl."))
             .count();
         let records = self
             .elab
             .records
             .values()
-            .filter(|r| !self.elab.sym(r.name).starts_with("__"))
+            .filter(|r| !self.elab.sym(r.name).starts_with("repl."))
             .count();
         functions + records
     }

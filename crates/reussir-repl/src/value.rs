@@ -1,7 +1,7 @@
 //! Calling a REPL expression's trampoline and rendering the result.
 //!
 //! Every non-unit expression result crosses the C ABI as **one pointer** to
-//! a shared `__ReplBox<T>` rc box (see `reussir_core::semi::repl`): the
+//! a shared `repl.Box<T>` rc box (see `reussir_core::semi::repl`): the
 //! wrapper export returns the box, and the `_dec` companion export consumes
 //! it — the ownership-pass-synthesized recursive release of the whole
 //! result. The host protocol is therefore uniform: call the wrapper, walk
@@ -11,7 +11,7 @@
 //! export; nothing to show or free).
 //!
 //! **Global bindings** ride the same protocol in the other direction: the
-//! wrapper takes one `__ReplBox` pointer per live binding (per the
+//! wrapper takes one `repl.Box` pointer per live binding (per the
 //! trampoline C ABI: passed directly below four parameters, packed behind
 //! one struct pointer at four or more), and *consumes* each — so the host
 //! retains every passed box first, exactly what an in-language caller
@@ -23,7 +23,7 @@ use reussir_jit::OrcJit;
 
 use crate::reflect::{self, PrinterRegistry, ShapeTable};
 
-/// An owned reference to an evaluated `__ReplBox` — a host-side smart
+/// An owned reference to an evaluated `repl.Box` — a host-side smart
 /// pointer over the shared rc box. `Clone` retains, `Drop` releases through
 /// the dec companion; otherwise move-only, so every reference has exactly
 /// one releasing owner (a binding's box lives in the session's
@@ -82,7 +82,7 @@ unsafe fn retain_box(boxed: *const u8) {
     unsafe { *count += 1 };
 }
 
-/// Invoke a wrapper export with one `__ReplBox` pointer per binding, per the
+/// Invoke a wrapper export with one `repl.Box` pointer per binding, per the
 /// trampoline C ABI: pointer parameters pass directly below four, and pack
 /// behind a single struct pointer at four or more
 /// (`CABISignatureConversion.cpp`). Retains every argument first — the
@@ -177,7 +177,7 @@ fn call_and_walk<'jit, 'tcx>(
 /// Look up `export` in the JIT, call it (passing the live bindings' boxes),
 /// render the boxed result via the layout walker, and release it. `ty` is
 /// the expression's ground type (what the user sees); `box_ty` the wrapper's
-/// actual `__ReplBox<T>` return type.
+/// actual `repl.Box<T>` return type.
 pub fn call_and_render<'tcx>(
     jit: &OrcJit,
     export: &str,
