@@ -201,6 +201,14 @@ impl<'tcx> Row<'tcx> {
     }
 }
 
+/// The parts of an irrefutable pattern, from the outer to the inner ones.
+#[derive(Default)]
+struct LetParts {
+    /// The occurrences of enumerations with only one variant.
+    variants: Vec<PatVarRef>,
+    bindings: Vec<(VarId, PatVarRef)>,
+}
+
 /// The clause matrix.
 struct Matrix<'tcx> {
     cols: Vec<Column<'tcx>>,
@@ -561,8 +569,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
     }
 
-    /// A let binding projects each variable from a single evaluation of the
-    /// value. Returns the variables of the pattern.
+    /// Check a `let` pattern and give each of its variables its part of the value
+    /// in `root`. Returns the variables.
     pub(super) fn bind_let_pattern(
         &mut self,
         pattern: &PatternKind,
@@ -572,54 +580,161 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         out: &mut Vec<Expr<'tcx>>,
     ) -> Vec<VarId> {
         let (pat, variables) = self.check_pattern(pattern, span, ty, "destructuring");
-        self.bind_product(&pat, root, &mut Vec::new(), span, out);
+        self.bind_let_parts(&pat, span, root, ty, out);
         variables
     }
 
-    fn bind_product(
+    /// Give each variable of a `let` pattern its part of the value in `root`.
+    ///
+    /// A variable that is not in a variant is a projection of `root`. The parts of
+    /// the only variant of an enumeration need a `match`. One `match` takes all
+    /// of them at the same time and gives them as a tuple, so that it can consume
+    /// the value.
+    fn bind_let_parts(
         &mut self,
-        pattern: &Pat<'tcx>,
-        root: VarId,
-        path: &mut Vec<u32>,
+        pat: &Pat<'tcx>,
         span: Option<Span>,
+        root: VarId,
+        ty: Ty<'tcx>,
         out: &mut Vec<Expr<'tcx>>,
     ) {
-        match pattern {
-            Pat::Wild => {}
-            Pat::Bind(var) => {
-                let base = self.mk_expr(ExprKind::Var(root), self.vars.def(root).ty, span);
-                let name = self.vars.def(*var).name;
-                let ty = self.vars.def(*var).ty;
-                let value = if path.is_empty() {
-                    base
-                } else {
-                    self.mk_expr(ExprKind::Proj(Box::new(base), path.clone()), ty, span)
-                };
-                out.push(self.mk_expr(
-                    ExprKind::Let {
-                        var: *var,
-                        name,
-                        span,
-                        value: Box::new(value),
-                    },
-                    self.tcx.mk_unit(),
-                    span,
-                ));
-            }
-            Pat::Ctor {
-                ctor: Ctor::Product,
-                fields,
-            } => {
-                for (i, field) in fields.iter().enumerate() {
-                    path.push(i as u32);
-                    self.bind_product(field, root, path, span, out);
-                    path.pop();
-                }
-            }
-            Pat::Ctor { .. } => {
-                self.error(span, "let destructuring requires an irrefutable pattern")
-            }
+        let column = Column {
+            occ: PatVarRef::default(),
+            ty,
+        };
+        let mut parts = LetParts::default();
+        if !self.let_parts(pat, column, &mut parts) {
+            self.error(span, "let destructuring requires an irrefutable pattern");
+            return;
         }
+        let LetParts { variants, bindings } = parts;
+        let (inside, outside): (Vec<_>, Vec<_>) = bindings
+            .into_iter()
+            .partition(|(_, occ)| variants.iter().any(|v| occ.0.starts_with(&v.0)));
+        for (var, occ) in outside {
+            let value = self.project(root, occ.0, var, span);
+            out.push(self.bind_let_variable(var, value, span));
+        }
+        if inside.is_empty() {
+            return;
+        }
+        let value = self.match_only_variants(root, &variants, &inside, span);
+        if let [(var, _)] = inside[..] {
+            out.push(self.bind_let_variable(var, value, span));
+            return;
+        }
+        let tuple = self.vars.fresh_anonymous(self.tuple_temp_name, value.ty);
+        out.push(self.bind_let_variable(tuple, value, span));
+        for (i, (var, _)) in inside.into_iter().enumerate() {
+            let value = self.project(tuple, vec![i as u32], var, span);
+            out.push(self.bind_let_variable(var, value, span));
+        }
+    }
+
+    /// Collect the parts of an irrefutable pattern. The result is false if the
+    /// pattern can fail.
+    fn let_parts(&mut self, pat: &Pat<'tcx>, column: Column<'tcx>, parts: &mut LetParts) -> bool {
+        let (ctor, fields) = match pat {
+            Pat::Wild => return true,
+            Pat::Bind(var) => {
+                parts.bindings.push((*var, column.occ));
+                return true;
+            }
+            Pat::Ctor { ctor, fields } => (ctor, fields),
+        };
+        let types = match ctor {
+            Ctor::Product => self.product_field_tys(column.ty),
+            Ctor::Variant(v) if self.variant_count(column.ty) == 1 => {
+                parts.variants.push(column.occ.clone());
+                self.record_field_tys(column.ty, Some(*v))
+            }
+            _ => return false,
+        };
+        fields
+            .iter()
+            .zip(types)
+            .enumerate()
+            .all(|(i, (field, ty))| {
+                let mut occ = column.occ.clone();
+                occ.0.push(i as u32);
+                self.let_parts(field, Column { occ, ty }, parts)
+            })
+    }
+
+    /// The expression `match root { .. }` that goes through the only variants at
+    /// `variants` and gives the parts in `bindings`, as a tuple if there are
+    /// two or more.
+    fn match_only_variants(
+        &mut self,
+        root: VarId,
+        variants: &[PatVarRef],
+        bindings: &[(VarId, PatVarRef)],
+        span: Option<Span>,
+    ) -> Expr<'tcx> {
+        let mut leaf = Vec::with_capacity(bindings.len());
+        let mut values = Vec::with_capacity(bindings.len());
+        for (var, occ) in bindings {
+            let def = self.vars.def(*var).clone();
+            let part = self.vars.fresh_anonymous(def.name, def.ty);
+            leaf.push((part, occ.clone()));
+            values.push(self.mk_expr(ExprKind::Var(part), def.ty, span));
+        }
+        let body = if values.len() == 1 {
+            values.remove(0)
+        } else {
+            let types: Vec<_> = values.iter().map(|value| value.ty).collect();
+            let ty = self.tcx.mk_tuple(&types);
+            self.mk_expr(ExprKind::Tuple(values), ty, span)
+        };
+        let ty = body.ty;
+        let leaf = DecisionTree::Leaf {
+            body: Box::new(body),
+            bindings: leaf,
+        };
+        let tree = variants
+            .iter()
+            .rev()
+            .fold(leaf, |tree, occ| DecisionTree::Switch {
+                scrutinee: occ.clone(),
+                cases: SwitchCases::Ctor(vec![tree]),
+            });
+        let root = self.mk_expr(ExprKind::Var(root), self.vars.def(root).ty, span);
+        self.mk_match(Box::new(root), tree, ty, span)
+    }
+
+    /// The part of `root` at `path`, with the type of `var`.
+    fn project(
+        &mut self,
+        root: VarId,
+        path: Vec<u32>,
+        var: VarId,
+        span: Option<Span>,
+    ) -> Expr<'tcx> {
+        let base = self.mk_expr(ExprKind::Var(root), self.vars.def(root).ty, span);
+        if path.is_empty() {
+            return base;
+        }
+        let ty = self.vars.def(var).ty;
+        self.mk_expr(ExprKind::Proj(Box::new(base), path), ty, span)
+    }
+
+    fn bind_let_variable(
+        &mut self,
+        var: VarId,
+        value: Expr<'tcx>,
+        span: Option<Span>,
+    ) -> Expr<'tcx> {
+        let name = self.vars.def(var).name;
+        self.mk_expr(
+            ExprKind::Let {
+                var,
+                name,
+                span,
+                value: Box::new(value),
+            },
+            self.tcx.mk_unit(),
+            span,
+        )
     }
 
     /// Type-check a surface pattern against `ty`, allocating binders into the
@@ -1014,15 +1129,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
 
         let cases = match family {
             Family::Product => {
-                let members;
-                let fields = match col_ty.kind() {
-                    TyKind::Tuple(fields) => *fields,
-                    _ => {
-                        members = self.record_field_tys(col_ty, None);
-                        &members
-                    }
-                };
-                let sub = self.specialize_constructor(&m, j, Ctor::Product, &occ, fields);
+                let fields = self.product_field_tys(col_ty);
+                let sub = self.specialize_constructor(&m, j, Ctor::Product, &occ, &fields);
                 return self.compile_match(sub, reached, exhaustive);
             }
             // Closed: one subtree per variant; an empty variant subtree is an
@@ -1530,6 +1638,15 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             }
         }
         seen
+    }
+
+    /// The types of the parts of a tuple or a structure.
+    fn product_field_tys(&mut self, ty: Ty<'tcx>) -> Vec<Ty<'tcx>> {
+        let ty = self.infer.shallow_resolve(ty);
+        match ty.kind() {
+            TyKind::Tuple(fields) => fields.to_vec(),
+            _ => self.record_field_tys(ty, None),
+        }
     }
 
     /// The field types of variant `v` of the enum at `ty`, instantiated with the
