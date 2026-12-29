@@ -1,0 +1,26 @@
+// RUN: %rrc %s --emit hir -o %t.hir 2>&1 | %FileCheck %s
+
+// A new variable with an uppercase name is valid, but it is possibly a
+// constructor with an incorrect name.
+
+enum [value] Color { Red, Green }
+struct [value] Point { X: i64, y: i64 }
+
+// CHECK: Warning: `Gren` is a new variable, because there is no constructor with this name
+// CHECK: Gren => 2
+fn misspelled(color: Color) -> i64 { match color { Red => 1, Gren => 2 } }
+
+// CHECK: Warning: `X` is a new variable
+fn in_let(value: (Color, i64)) -> i64 { let (X, n) = value; n }
+
+// CHECK: Warning: `Count` is a new variable
+fn alone(value: i64) -> i64 { let Count = value; Count }
+
+// CHECK: Warning: `_Other` is a new variable
+fn underscore(color: Color) -> i64 { match color { Red => 1, _Other => 2 } }
+
+// CHECK-NOT: Warning
+fn no_warning(value: (Color, i64), point: Point) -> i64 {
+    let Point { X, y: yes } = point;
+    match value { (Green, n) => n + X + yes, (Red, _) => 0 }
+}

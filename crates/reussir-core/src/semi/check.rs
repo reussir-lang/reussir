@@ -115,6 +115,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             .as_ref()
             .map(|b| self.check_expr(b, proto.return_ty));
         self.resolve_obligations();
+        self.check_pattern_names();
         let body = body.map(|b| self.zonk_expr(b));
         let return_ty = self.infer.resolve(proto.return_ty);
 
@@ -834,7 +835,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             let pattern = surface::PatternKind::Ident(name.value);
             return self.destructure(&pattern, name_span, value, span).0;
         }
-        let var = self.vars.fresh(name.value, var_ty, name_span);
+        let var = self
+            .vars
+            .fresh_in_pattern(name.value, var_ty, name_span, false);
         let unit = self.tcx.mk_unit();
         self.mk_expr(
             ExprKind::Let {

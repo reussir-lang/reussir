@@ -171,11 +171,18 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                         self.destructure(&pattern, Some(name.span()), body, span);
                     self.repl_destructured(binding, variables, Vec::new(), span)
                 }
-                _ => (body, ret, None),
+                _ => {
+                    if let Some(name) = binder {
+                        self.vars
+                            .fresh_in_pattern(name.value, ret, Some(name.span()), false);
+                    }
+                    (body, ret, None)
+                }
             }
         };
         self.default_numeric_holes();
         self.resolve_obligations();
+        self.check_pattern_names();
         let body = self.zonk_expr(body);
         let return_ty = self.infer.resolve(ret);
 

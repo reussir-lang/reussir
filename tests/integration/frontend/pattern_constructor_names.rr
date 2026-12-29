@@ -1,0 +1,31 @@
+// RUN: %not %rrc %s --emit hir -o - 2>&1 | %FileCheck %s
+
+// The lookup of a name in a pattern uses the type that is known there. If the
+// type is known only later, and it has a variant with this name, the name does
+// not become a variable that agrees with each value.
+
+import root::Shape::circle;
+
+enum [value] Color { red, Green }
+enum [value] Shape { circle(i64), empty }
+struct [value] marker;
+struct [value] Painted { red: Color, marker: i64, circle: i64, size: i64 }
+
+// CHECK-DAG: `red` is a variant of `Color`, but the type of the value is not known at this pattern
+fn lowercase(color: Color) -> i64 { let f = |c| match c { red => 1, _ => 2 }; f(color) }
+
+// CHECK-DAG: `Green` is a variant of `Color`, but the type of the value is not known at this pattern
+fn uppercase(color: Color) -> i64 { let f = |c| match c { Green => 1, _ => 2 }; f(color) }
+
+// CHECK-DAG: `empty` is a variant of `Shape`, but the type of the value is not known at this pattern
+fn in_let(shape: Shape) -> i64 { let f = |s| { let empty = s; 1 }; f(shape) }
+
+// The short form of a field always makes a variable.
+// CHECK-DAG: the short form of a field makes a new variable, but `red` is a constructor; write `red: name`
+fn short_variant(value: Painted) -> i64 { let Painted { red, size, .. } = value; size }
+
+// CHECK-DAG: the short form of a field makes a new variable, but `marker` is a constructor
+fn short_structure(value: Painted) -> i64 { let Painted { marker, .. } = value; 1 }
+
+// CHECK-DAG: the short form of a field makes a new variable, but `circle` is a constructor
+fn short_import(value: Painted) -> i64 { match value { Painted { circle, .. } => 1 } }
