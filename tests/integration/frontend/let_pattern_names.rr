@@ -1,0 +1,97 @@
+// RUN: %rrc %s --emit hir --no-source-locations -o %t.hir
+// RUN: %FileCheck %s < %t.hir
+// RUN: %rrc %t.hir --emit hir --no-source-locations -o %t.round.hir
+// RUN: diff %t.hir %t.round.hir
+
+// A name alone in a pattern is the constructor with this name: a variant of the
+// type of the value, or a constructor of the module. If there is none, it is a
+// new variable. The rule is the same in `let` and in `match`, and the spelling
+// of the name has no effect.
+
+import root::Shape::square as quad;
+import root::Signal::Go as Stop;
+import root::Answer::Wait;
+import root::Marker as Go;
+
+struct [value] Marker;
+struct [value] mark;
+struct [value] Point { x: i64 }
+enum [value] Color { Red, green }
+enum [value] Shape { square { side: i64 }, empty }
+enum [value] Signal { Stop, Go, Wait }
+enum [value] Answer { Yes, Wait }
+fn size() -> i64 { 1 }
+
+// CHECK-LABEL: fn #constructor(
+// CHECK-NOT: (Marker) =
+// CHECK-NOT: (mark) =
+// CHECK: (size) =
+fn constructor(value: (Marker, mark, i64)) -> i64 {
+    let (Marker, mark, size) = value;
+    let Marker = value.0;
+    let mark = value.1;
+    size
+}
+
+// CHECK-LABEL: fn #uppercase(
+// CHECK: (X) = proj({{.*}}, 0) : #Color
+// CHECK: (n) = proj({{.*}}, 1) : i64
+// CHECK: (Count) =
+fn uppercase(value: (Color, i64)) -> i64 {
+    let (X, n) = value;
+    let Count = n;
+    match X { Y => Count }
+}
+
+// CHECK-LABEL: fn #variants(
+// CHECK: #0 => {
+// CHECK-NEXT: => 1 : i64
+// CHECK: #1 => {
+// CHECK-NEXT: => 2 : i64
+fn variants(color: Color) -> i64 { match color { green => 2, Red => 1 } }
+
+// Two variants of the same name select in two columns, and are not two
+// variables of the same name.
+// CHECK-LABEL: fn #twice(
+fn twice(value: (Color, Color)) -> i64 {
+    match value { (Red, Red) => 1, (green, green) => 2, _ => 3 }
+}
+
+// A function, a variant of a different type, a structure with braces and an
+// imported variant with braces are not constructors in the value names.
+// CHECK-LABEL: fn #variables(
+// CHECK: (size) =
+// CHECK: (Red) =
+// CHECK: (Point) =
+// CHECK: (quad) =
+// CHECK: (é) =
+fn variables(value: (i64, i64, i64, i64, i64)) -> i64 {
+    let (size, Red, Point, quad, é) = value;
+    match size { size => size + Red + Point + quad + é }
+}
+
+// A variant of the type of the value has priority over an import with the same
+// name: a different variant of this type, a variant of a different type, and a
+// structure.
+// CHECK-LABEL: fn #priority(
+// CHECK: #0 => {
+// CHECK-NEXT: => 1 : i64
+// CHECK: #1 => {
+// CHECK-NEXT: => 2 : i64
+// CHECK: #2 => {
+// CHECK-NEXT: => 3 : i64
+fn priority(signal: Signal) -> i64 {
+    match signal { Wait => 3, Go => 2, Stop => 1 }
+}
+
+// If the type of the value has no variant with this name, the name refers to
+// the import.
+// CHECK-LABEL: fn #imported(
+// CHECK-NOT: (Go) =
+// CHECK: #1 => {
+// CHECK-NEXT: => 1 : i64
+fn imported(value: (Marker, Answer)) -> i64 {
+    let (Go, answer) = value;
+    let Go = value.0;
+    match answer { Yes => 2, Wait => 1 }
+}

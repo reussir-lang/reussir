@@ -13,6 +13,7 @@ use rustc_hash::FxHashSet;
 use reussir_backend::pipeline::{self, LoweringOptions};
 use reussir_codegen::lower::{LinkagePolicy, lower_program};
 use reussir_core::full::mono::monomorphize;
+use reussir_core::semi::repl::ReplExpr;
 use reussir_core::semi::ty::{DefId, Flexivity, Ty, TyCtxt, TyKind};
 use reussir_core::semi::{Checkpoint, Elaborator, Report, Severity};
 use reussir_core::{in_arena, surface};
@@ -297,6 +298,7 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
                         name,
                         dec_name,
                         export: &export,
+                        binder: binder.as_ref().map(|(name, _)| name),
                         ascription: binder
                             .as_ref()
                             .and_then(|(_, a)| a.as_ref())
@@ -308,7 +310,11 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
                     &rhs,
                 ) {
                     Err(reports) => Outcome::Reports(reports),
-                    Ok((ty, _)) if binder.is_some() && matches!(ty.kind(), TyKind::Unit) => {
+                    Ok(accepted)
+                        if binder.is_some()
+                            && accepted.destructured.is_none()
+                            && matches!(accepted.ty.kind(), TyKind::Unit) =>
+                    {
                         self.elab.rollback(&cp);
                         Outcome::Reports(vec![Report {
                             severity: Severity::Error,
@@ -317,7 +323,11 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
                             file,
                         }])
                     }
-                    Ok((ty, warnings)) => match self.compile_new(&cp) {
+                    Ok(ReplExpr {
+                        ty,
+                        destructured,
+                        warnings,
+                    }) => match self.compile_new(&cp) {
                         Err(outcome) => outcome,
                         // The input becomes permanent only after the
                         // trampoline materialized and ran: a lookup failure
@@ -377,8 +387,7 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
                                         self.elab.trampolines.len() < before,
                                         "the wrapper's roots must be registered"
                                     );
-                                    if let Some((pattern, _)) = destructure {
-                                        let names = pattern.binding_names();
+                                    if let Some(names) = destructured {
                                         if let Some(bound) = bound {
                                             let TyKind::Tuple(fields) = *ty.kind() else {
                                                 unreachable!(
@@ -564,6 +573,7 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
                 name,
                 dec_name,
                 export: "repl.type_probe",
+                binder: None,
                 ascription: None,
                 destructure: None,
                 bindings: &in_scope,
@@ -572,8 +582,8 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
             &expr,
         );
         match result {
-            Ok((ty, _)) => {
-                let rendered = self.render_ty(ty);
+            Ok(accepted) => {
+                let rendered = self.render_ty(accepted.ty);
                 self.elab.rollback(&cp);
                 Outcome::Text(format!("{} : {rendered}", source.trim()))
             }

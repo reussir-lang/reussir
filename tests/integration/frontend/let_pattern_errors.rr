@@ -1,0 +1,40 @@
+// RUN: %not %rrc %s --emit hir -o - 2>&1 | %FileCheck %s
+
+// A `let` has the same patterns as a `match`, but its pattern must agree with
+// each value.
+
+enum [value] Color { Red, green }
+struct [value] Marker;
+struct [value] meters(i64);
+
+// CHECK: let destructuring requires an irrefutable pattern
+// CHECK: let (Red, count) = value
+fn variant(value: (Color, i64)) -> i64 { let (Red, count) = value; count }
+
+// The spelling of the name is not important.
+// CHECK: let destructuring requires an irrefutable pattern
+// CHECK: let green = value
+fn alone(value: Color) -> i64 { let green = value; 1 }
+
+// CHECK: let destructuring requires an irrefutable pattern
+// CHECK: let (true, count) = value
+fn boolean(value: (bool, i64)) -> i64 { let (true, count) = value; count }
+
+// CHECK: let destructuring requires an irrefutable pattern
+// CHECK: let -1 = value
+fn integer(value: i64) -> i64 { let -1 = value; 2 }
+
+// The name of a constructor is not a new variable for a different type.
+// CHECK: cannot match constructor against `i64`
+// CHECK: let (Marker, count) = value
+fn other_type(value: (i64, i64)) -> i64 { let (Marker, count) = value; count }
+
+// CHECK: constructor `Marker` does not match `Color`
+fn other_record(value: Color) -> i64 { match value { Marker => 1, _ => 2 } }
+
+// CHECK: `meters`
+// CHECK: let meters = value
+fn with_fields(value: meters) -> i64 { let meters = value; 1 }
+
+// CHECK: duplicate binding `X` in destructuring pattern
+fn duplicate(value: (i64, i64)) -> i64 { let (X, X) = value; X }

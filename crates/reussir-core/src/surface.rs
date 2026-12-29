@@ -65,6 +65,15 @@ pub struct Path {
     pub segments: SmallVec<[TokenKey; 2]>,
 }
 
+impl From<TokenKey> for Path {
+    fn from(basename: TokenKey) -> Path {
+        Path {
+            basename,
+            segments: SmallVec::new(),
+        }
+    }
+}
+
 // ===== plain enums =====
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -575,6 +584,9 @@ pub enum PatternKind {
     Wildcard,
     Tuple(Vec<PatternKind>, Option<usize>),
     Const(Const),
+    /// A name alone. The checker looks it up: a constructor or a new variable.
+    Ident(TokenKey),
+    /// The short form `{ x }` of a field, which always makes a variable.
     Bind(TokenKey),
     Ctor(CtorPat),
 }
@@ -592,6 +604,27 @@ pub struct CtorPat {
     pub form: CtorForm,
 }
 
+impl CtorPat {
+    /// Whether the pattern is only a name, without a path, type arguments or
+    /// fields.
+    pub fn is_name_alone(&self) -> bool {
+        self.path.segments.is_empty() && self.ty_args.is_empty() && self.form == CtorForm::Unit
+    }
+}
+
+impl From<TokenKey> for CtorPat {
+    /// The constructor pattern of a name alone.
+    fn from(name: TokenKey) -> CtorPat {
+        CtorPat {
+            path: Path::from(name),
+            ty_args: Vec::new(),
+            args: Vec::new(),
+            rest: None,
+            form: CtorForm::Unit,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PatArg {
     pub field: Option<TokenKey>,
@@ -605,11 +638,12 @@ pub struct Pattern {
 }
 
 impl Pattern {
-    /// Names bound by this pattern in left-to-right structural order.
+    /// The names that can be new variables, in source order. The checker finds
+    /// which of them are constructors.
     pub fn binding_names(&self) -> Vec<TokenKey> {
         fn collect(pattern: &PatternKind, names: &mut Vec<TokenKey>) {
             match pattern {
-                PatternKind::Bind(name) => names.push(*name),
+                PatternKind::Ident(name) | PatternKind::Bind(name) => names.push(*name),
                 PatternKind::Tuple(fields, _) => fields.iter().for_each(|p| collect(p, names)),
                 PatternKind::Ctor(ctor) => ctor.args.iter().for_each(|a| collect(&a.kind, names)),
                 _ => {}
@@ -633,7 +667,7 @@ impl Pattern {
             .find(|n| {
                 matches!(
                     n.kind(),
-                    WildcardPat | BindPat | SyntaxKind::CtorPat | ConstPat | TuplePat | ParenPat
+                    WildcardPat | IdentPat | SyntaxKind::CtorPat | ConstPat | TuplePat | ParenPat
                 )
             })
             .expect("pattern kind");
@@ -669,9 +703,9 @@ fn pattern_kind_of(node: &ResolvedNode) -> PatternKind {
             };
             PatternKind::Const(value)
         }
-        BindPat => {
-            let path = child_node(node, PathKind).expect("binding path");
-            PatternKind::Bind(key(tokens(path).next().expect("binding name")))
+        IdentPat => {
+            let path = child_node(node, PathKind).expect("name of the pattern");
+            PatternKind::Ident(key(tokens(path).next().expect("name of the pattern")))
         }
         SyntaxKind::CtorPat => {
             let (args, rest, form) = match child_node(node, PatArgList) {
@@ -709,7 +743,7 @@ fn pat_arg_of(node: &ResolvedNode) -> PatArg {
     let kind = nodes(node).find(|n| {
         matches!(
             n.kind(),
-            WildcardPat | BindPat | SyntaxKind::CtorPat | ConstPat | TuplePat | ParenPat
+            WildcardPat | IdentPat | SyntaxKind::CtorPat | ConstPat | TuplePat | ParenPat
         )
     });
     let kind = match kind {

@@ -616,7 +616,7 @@ impl Emitter<'_> {
             .find(|n| {
                 matches!(
                     n.kind(),
-                    WildcardPat | BindPat | CtorPat | ConstPat | TuplePat | ParenPat
+                    WildcardPat | IdentPat | CtorPat | ConstPat | TuplePat | ParenPat
                 )
             })
             .expect("pattern kind");
@@ -661,10 +661,10 @@ impl Emitter<'_> {
                 };
                 tagged("ConstPat", value)
             }
-            BindPat => {
-                let path = child_node(node, Path).expect("binding path");
-                let name = tokens(path).next().expect("binding name");
-                tagged("BindPat", Value::String(name.text().into()))
+            IdentPat => {
+                let path = child_node(node, Path).expect("name of the pattern");
+                let name = tokens(path).next().expect("name of the pattern");
+                tagged("IdentPat", Value::String(name.text().into()))
             }
             CtorPat => {
                 let (args, rest, named) = match child_node(node, PatArgList) {
@@ -701,7 +701,7 @@ impl Emitter<'_> {
         let kind = nodes(node).find(|n| {
             matches!(
                 n.kind(),
-                WildcardPat | BindPat | CtorPat | ConstPat | TuplePat | ParenPat
+                WildcardPat | IdentPat | CtorPat | ConstPat | TuplePat | ParenPat
             )
         });
         let kind_json = match kind {

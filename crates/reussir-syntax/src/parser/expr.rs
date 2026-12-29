@@ -438,19 +438,20 @@ impl Parser<'_> {
         m.complete(self, WhileExpr)
     }
 
-    /// `let name (: [flex]? type)? = value`.
+    /// `let pattern (: [flex]? type)? = value`. A name alone is a direct token
+    /// of the `let`, and each other pattern is a `Pattern` node.
     fn let_expr(&mut self) -> CompletedMarker {
         let m = self.start();
         self.bump(); // let
-        if self.at(LParen)
-            || self.at(Underscore)
-            || (self.at_ident_like() && matches!(self.nth(1), PathSep | LParen | LBrace | LAngle))
+        if self.at_ident_like()
+            && !matches!(self.current(), TrueKw | FalseKw)
+            && !matches!(self.nth(1), PathSep | LParen | LBrace | LAngle)
         {
-            let pat = self.start();
-            self.binding_pattern();
-            pat.complete(self, Pattern);
+            self.bump();
         } else {
-            self.expect_ident("a binding name");
+            let pat = self.start();
+            self.pattern_kind();
+            pat.complete(self, Pattern);
         }
         if self.at(Colon) {
             self.bump();
