@@ -22,3 +22,8 @@
 // RUN:   | %FileCheck %S/namespaces/import_definitions.rr
 // RUN: %not %rrc %S/namespaces/import_definitions_errors.rr --package-name app --emit hir -o - 2>&1 \
 // RUN:   | %FileCheck %S/namespaces/import_definitions_errors.rr
+
+// RUN: %rrc %S/namespaces/import_types.rr --package-name app --emit hir --no-source-locations -o - \
+// RUN:   | %FileCheck %S/namespaces/import_types.rr
+// RUN: %not %rrc %S/namespaces/import_types_errors.rr --package-name app --emit hir -o - 2>&1 \
+// RUN:   | %FileCheck %S/namespaces/import_types_errors.rr

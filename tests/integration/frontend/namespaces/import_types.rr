@@ -1,0 +1,14 @@
+// A function and a module can have the name of a primitive type, because they
+// are not types.
+
+mod shapes;
+
+import root::shapes::area as i32;
+// CHECK: fn #app::area() -> i32
+// CHECK: #app::shapes::area(3
+fn area() -> i32 { i32(3) as i32 }
+
+// CHECK: pub fn #app::len
+// CHECK: intrinsic#str#len
+import core::intrinsic::str;
+pub fn len(s: str) -> u64 { str::len(s) }
