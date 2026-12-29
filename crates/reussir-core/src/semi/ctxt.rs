@@ -5047,6 +5047,25 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
     }
 
+    /// Warn about a constructor with the usual spelling of a variable. A name
+    /// alone in a pattern is a constructor if one exists, so such a definition
+    /// can change the meaning of a variable that already exists.
+    fn check_constructor_name(&mut self, what: &str, name: TokenKey, span: Option<Span>) {
+        let shown = self.sym(name);
+        if shown
+            .trim_start_matches('_')
+            .starts_with(char::is_lowercase)
+        {
+            self.warn(
+                span,
+                format!(
+                    "the name of the {what} `{shown}` starts with a lowercase letter, as the \
+                     name of a variable does; start the name of a {what} with an uppercase letter"
+                ),
+            );
+        }
+    }
+
     fn populate_record(&mut self, rec: &surface::Record, def: DefId) {
         let Some(record) = self.records.get(&def) else {
             return;
@@ -5066,6 +5085,16 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let mut regional_generics: Vec<GenericId> = Vec::new();
         if let surface::RecordFields::Named(fs) = &rec.fields {
             self.check_field_names(fs.iter().map(|f| f.value.0), span);
+        }
+        match &rec.fields {
+            surface::RecordFields::Variants(vs) => {
+                for v in vs {
+                    self.check_constructor_name("variant", v.value.name, Some(v.span()));
+                }
+            }
+            // An opaque type has no constructor.
+            _ if opaque => {}
+            _ => self.check_constructor_name("struct", rec.name, span),
         }
         let fields = match &rec.fields {
             surface::RecordFields::Named(fs) => RecordFields::Named(

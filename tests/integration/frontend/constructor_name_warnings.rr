@@ -1,0 +1,27 @@
+// RUN: %rrc %s --emit hir -o %t.hir 2>&1 | %FileCheck %s
+
+// A variant or a structure with the usual spelling of a variable is valid. But
+// a new one can change the meaning of a variable in a pattern: without the
+// variant `other`, the first arm of `number` agrees with each color.
+
+// CHECK: Warning: the name of the variant `other` starts with a lowercase letter
+// CHECK: Warning: the name of the variant `_blue` starts with a lowercase letter
+enum [value] Color { Red, other, _blue(i64), _Pink { x: i64 } }
+
+// CHECK: Warning: the name of the struct `marker` starts with a lowercase letter
+struct [value] marker;
+
+// CHECK: Warning: the name of the struct `point` starts with a lowercase letter
+struct [value] point { x: i64 }
+
+// The name of an enumeration, a structure with an uppercase name, and an opaque
+// type get no warning.
+// CHECK-NOT: Warning
+enum [value] shape { Circle(i64), Empty }
+struct [value] _Meters(i64);
+#[ffi(rust = "::std::string::String")]
+struct text;
+
+fn number(value: (Color, bool)) -> i64 {
+    match value { (other, true) => 1, _ => 2 }
+}
