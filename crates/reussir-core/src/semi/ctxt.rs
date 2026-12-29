@@ -4,6 +4,7 @@
 mod bodies;
 
 use reussir_syntax::SharedInterner;
+use reussir_syntax::diagnostics::Related;
 use reussir_syntax::kind::{Resolver, TokenKey};
 use reussir_syntax::source::{FileId, SourceCache};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -46,6 +47,9 @@ pub struct Report {
     pub message: String,
     pub span: Option<Span>,
     pub file: FileId,
+    /// Other places that explain the message, for example the first
+    /// definition of a name that is defined two times.
+    pub related: Vec<Related>,
 }
 
 /// A module-level transform script collected from source.
@@ -135,6 +139,7 @@ pub fn render_reports_to(
                 Severity::Warning => RenderSeverity::Warning,
             },
             message: &r.message,
+            related: &r.related,
         })
         .collect();
     let _ = diagnostics::render(cache, &diags, color, out);
@@ -801,12 +806,47 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     }
 
     pub fn error(&mut self, span: Option<Span>, message: impl Into<String>) {
+        self.error_with_related(span, message, Vec::new());
+    }
+
+    /// As [`Self::error`], with other places that explain the message.
+    pub(super) fn error_with_related(
+        &mut self,
+        span: Option<Span>,
+        message: impl Into<String>,
+        related: Vec<Related>,
+    ) {
         self.reports.push(Report {
             severity: Severity::Error,
             message: message.into(),
             span,
             file: self.current_file,
+            related,
         });
+    }
+
+    /// Report that an item of `kind` with the name `name` is defined more than
+    /// once: at `span`, and before that at `first`.
+    fn error_defined_twice(
+        &mut self,
+        kind: &str,
+        name: TokenKey,
+        span: Option<Span>,
+        first: Option<(FileId, Option<Span>)>,
+    ) {
+        let name = self.sym(name);
+        let first = first.and_then(|(file, span)| {
+            span.map(|span| Related {
+                file,
+                span: (span.start, span.end),
+                message: format!("the first definition of `{name}` is here"),
+            })
+        });
+        self.error_with_related(
+            span,
+            format!("{kind} `{name}` is defined more than once"),
+            first.into_iter().collect(),
+        );
     }
 
     /// Reports `what` (a quoted source construct) as unusable unless the
@@ -848,6 +888,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             message: message.into(),
             span,
             file: self.current_file,
+            related: Vec::new(),
         });
     }
 
@@ -1171,6 +1212,13 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     }
 
     // ----- module-aware reference resolution -----
+
+    /// The full path of the item `name` of the current module.
+    fn item_path(&self, name: TokenKey) -> Vec<TokenKey> {
+        let mut path = self.defs.module().to_vec();
+        path.push(name);
+        path
+    }
 
     /// Declare one `import` binding for `file`. Rejects the reserved path
     /// heads (`core`, `root`, `super`) and a duplicate name within the same
@@ -3174,10 +3222,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
         let name = rec.name;
         let Some(def) = self.defs.declare_record(name) else {
-            self.error(
-                span,
-                format!("record `{}` is defined more than once", self.sym(name)),
-            );
+            let first = self.defs.lookup_record(&self.item_path(name));
+            let first = first.and_then(|def| self.records.get(&def));
+            let first = first.map(|r| (r.file, r.span));
+            self.error_defined_twice("record", name, span, first);
             return None;
         };
         let record = Record {
@@ -4500,10 +4548,12 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                         ),
                     );
                 }
-                None => self.error(
-                    span,
-                    format!("function `{}` is defined more than once", self.sym(name)),
-                ),
+                None => {
+                    let first = self.defs.lookup_function(&self.item_path(name));
+                    let first = first.and_then(|def| self.functions.get(&def));
+                    let first = first.map(|f| (f.file, f.span));
+                    self.error_defined_twice("function", name, span, first);
+                }
             }
             return None;
         };
@@ -4563,20 +4613,19 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             // The name is taken in this module's trait namespace: a sealed
             // builtin (only reachable at the crate root) gets its own
             // wording, everything else is an ordinary redeclaration.
-            let mut path = self.defs.module().to_vec();
-            path.push(td.name);
-            let existing = self
-                .defs
-                .lookup_trait(&path)
-                .and_then(|d| self.traits.trait_by_def(d));
-            let msg = match existing {
-                Some(id) if self.traits.trait_def(id).sealed => format!(
-                    "`{}` is a built-in trait and cannot be redeclared",
-                    self.sym(td.name)
-                ),
-                _ => format!("trait `{}` is defined more than once", self.sym(td.name)),
-            };
-            self.error(span, msg);
+            let first = self.defs.lookup_trait(&self.item_path(td.name));
+            let first = first.and_then(|def| self.traits.trait_by_def(def));
+            let first = first.map(|id| self.traits.trait_def(id));
+            if first.is_some_and(|t| t.sealed) {
+                let shown = self.sym(td.name);
+                self.error(
+                    span,
+                    format!("`{shown}` is a built-in trait and cannot be redeclared"),
+                );
+            } else {
+                let first = first.map(|t| (t.file, t.span));
+                self.error_defined_twice("trait", td.name, span, first);
+            }
             return None;
         };
         let id = TraitId(self.traits.traits_len() as u32);

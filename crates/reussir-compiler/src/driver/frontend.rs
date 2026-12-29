@@ -466,6 +466,7 @@ pub(crate) fn lower_or_render<T>(
                     span: span.map(|span| (span.start, span.end)),
                     severity: diagnostics::Severity::Error,
                     message: error.message(),
+                    related: &[],
                 };
                 let _ = diagnostics::render(
                     sources,

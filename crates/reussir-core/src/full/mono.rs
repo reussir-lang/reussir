@@ -1983,6 +1983,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             message: message.into(),
             span,
             file: self.cur_file,
+            related: Vec::new(),
         });
     }
 
