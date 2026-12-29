@@ -129,17 +129,19 @@ impl Elaborator<'_, '_> {
     }
 
     /// Report and remove each import from the index `first` on with a name
-    /// that has a different meaning in one of its namespaces.
-    pub(super) fn check_imports(&mut self, first: usize) {
+    /// that has a different meaning in one of its namespaces. The imports
+    /// before `first` apply only to earlier inputs of a session, so a new
+    /// definition can have their names.
+    pub(super) fn check_imports(&mut self, first: usize, names: &Names<'_>) {
         for import in self.imports.split_off(first) {
             self.set_current_file(import.file);
-            if self.check_import(&import) {
+            if self.check_import(&import, names) {
                 self.imports.push(import);
             }
         }
     }
 
-    fn check_import(&mut self, import: &ImportBinding) -> bool {
+    fn check_import(&mut self, import: &ImportBinding, names: &Names<'_>) -> bool {
         let error = (self.reserved_name(import))
             .map(|meaning| {
                 (
@@ -147,7 +149,8 @@ impl Elaborator<'_, '_> {
                     None,
                 )
             })
-            .or_else(|| self.import_clash(import));
+            .or_else(|| self.import_clash(import))
+            .or_else(|| self.definition_clash(import, names));
         let Some((message, place)) = error else {
             return true;
         };
@@ -192,6 +195,34 @@ impl Elaborator<'_, '_> {
             message: format!("an earlier import of `{name}` is here"),
         };
         Some((message, Some(place)))
+    }
+
+    /// The error for a definition of the module with the name of `import`, if
+    /// the import refers to a different item.
+    fn definition_clash(
+        &self,
+        import: &ImportBinding,
+        names: &Names<'_>,
+    ) -> Option<(String, Option<Related>)> {
+        let mut path = import.module.clone();
+        path.push(import.name.value);
+        let own = self.stable_path(&import.module, &path);
+        let targets = import.targets.iter().filter(|(_, target)| *target != own);
+        let targets: Namespaces = targets.map(|&(spaces, _)| spaces).collect();
+        let earlier = self.declared_items(&path).filter(|i| i.span.is_some());
+        let items = names.get(&path[..]).into_iter().flatten().copied();
+        let item = items
+            .chain(earlier)
+            .find(|item| item.kind.namespaces().intersects(targets))?;
+        let spaces = item.kind.namespaces() & targets;
+        let name = self.sym(import.name.value);
+        let message = format!(
+            "the name `{name}` is defined more than once\n\
+             note: the import and the {} are both in the {} namespace",
+            item.kind.describe_in(spaces),
+            spaces.describe(),
+        );
+        Some((message, item.place(name)))
     }
 
     /// The absolute path `path`, written so that no import in `module` can

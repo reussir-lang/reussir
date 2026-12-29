@@ -1,0 +1,29 @@
+// An import can have the name of a definition of the module if the two are in
+// different namespaces, or if they are the same item.
+
+mod shapes;
+
+// A function and a struct with braces.
+import root::shapes::area as Tile;
+struct Tile { side: i64 }
+
+// CHECK: fn #app::tile() -> i64
+// CHECK: #app::shapes::area(proj(#app::Tile{2 : i64}
+fn tile() -> i64 { Tile((Tile { side: 2 }).side) }
+
+// A variant with braces and a function.
+import root::shapes::Color::Mixed;
+// CHECK: fn #app::Mixed(v0 (x): i64) -> #app::shapes::Color
+fn Mixed(x: i64) -> shapes::Color { Mixed { x: x } }
+
+// A module and a function.
+import core::intrinsic::math;
+// CHECK: fn #app::math(v0 (x): f64) -> f64
+fn math(x: f64) -> f64 { math::sqrt(x, 0) }
+
+// The module and the function of this file.
+import root::shapes;
+import root::tile;
+// CHECK: pub fn #app::all() -> i64
+// CHECK: #app::tile()
+pub fn all() -> i64 { tile() + shapes::area(1) }
