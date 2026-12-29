@@ -13,13 +13,13 @@ let Marker = Marker
 // CHECK: () = () : ()
 
 let (true, count) = (false, 1)
-// CHECK: let destructuring requires an irrefutable pattern
+// CHECK: a `let` pattern must agree with each value, but `true` does not; use `match` to select a value
 
 enum [value] Color { Red, green }
 // CHECK: Definition added.
 
 let green = Color::green
-// CHECK: let destructuring requires an irrefutable pattern
+// CHECK: a `let` pattern must agree with each value, but `Color::green` does not
 
 let (X, green) = (Color::green, 5)
 // CHECK: (X, green) = (Color::green, 5) : (Color, i64)

@@ -603,8 +603,13 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             ty,
         };
         let mut parts = LetParts::default();
-        if !self.let_parts(pat, column, &mut parts) {
-            self.error(span, "let destructuring requires an irrefutable pattern");
+        if let Err((ctor, ty)) = self.let_parts(pat, column, &mut parts) {
+            let message = format!(
+                "a `let` pattern must agree with each value, but `{}` does not; \
+                 use `match` to select a value",
+                self.ctor_display(&ctor, ty)
+            );
+            self.error(span, message);
             return;
         }
         let LetParts { variants, bindings } = parts;
@@ -631,14 +636,19 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
     }
 
-    /// Collect the parts of an irrefutable pattern. The result is false if the
-    /// pattern can fail.
-    fn let_parts(&mut self, pat: &Pat<'tcx>, column: Column<'tcx>, parts: &mut LetParts) -> bool {
+    /// Collect the parts of an irrefutable pattern. If the pattern can fail, the
+    /// error is the first constructor that selects, with the type of its value.
+    fn let_parts(
+        &mut self,
+        pat: &Pat<'tcx>,
+        column: Column<'tcx>,
+        parts: &mut LetParts,
+    ) -> Result<(), (Ctor<'tcx>, Ty<'tcx>)> {
         let (ctor, fields) = match pat {
-            Pat::Wild => return true,
+            Pat::Wild => return Ok(()),
             Pat::Bind(var) => {
                 parts.bindings.push((*var, column.occ));
-                return true;
+                return Ok(());
             }
             Pat::Ctor { ctor, fields } => (ctor, fields),
         };
@@ -648,17 +658,42 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 parts.variants.push(column.occ.clone());
                 self.record_field_tys(column.ty, Some(*v))
             }
-            _ => return false,
+            _ => return Err((ctor.clone(), column.ty)),
         };
-        fields
-            .iter()
-            .zip(types)
-            .enumerate()
-            .all(|(i, (field, ty))| {
-                let mut occ = column.occ.clone();
-                occ.0.push(i as u32);
-                self.let_parts(field, Column { occ, ty }, parts)
-            })
+        for (i, (field, ty)) in fields.iter().zip(types).enumerate() {
+            let mut occ = column.occ.clone();
+            occ.0.push(i as u32);
+            self.let_parts(field, Column { occ, ty }, parts)?;
+        }
+        Ok(())
+    }
+
+    /// `ctor` as a pattern on a value of type `ty`, without its fields.
+    fn ctor_display(&mut self, ctor: &Ctor<'tcx>, ty: Ty<'tcx>) -> String {
+        match ctor {
+            Ctor::Product => self.ty_display(ty),
+            Ctor::Variant(v) => {
+                let ty = self.peel_arc(ty);
+                let record = self
+                    .ctor_enum(ty)
+                    .and_then(|(def, _)| self.records.get(&def));
+                match record.map(|r| (r.name, &r.fields)) {
+                    Some((name, Some(RecordFields::Variants(vs)))) => {
+                        format!("{}::{}", self.sym(name), self.sym(vs[*v].name))
+                    }
+                    _ => self.ty_display(ty),
+                }
+            }
+            Ctor::Int(value) => value.to_string(),
+            Ctor::Char(c) => char::from_u32(*c).map_or_else(|| c.to_string(), |c| format!("{c:?}")),
+            Ctor::Bool(value) => value.to_string(),
+            Ctor::Str(token) => {
+                let text = self.strings.iter().find(|(_, t)| t == token);
+                format!("{:?}", text.map_or("", |(text, _)| text))
+            }
+            Ctor::NonNull => "Nullable::NonNull".to_owned(),
+            Ctor::Null => "Nullable::Null".to_owned(),
+        }
     }
 
     /// The expression `match root { .. }` that goes through the only variants at
