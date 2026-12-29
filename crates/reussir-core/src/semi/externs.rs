@@ -1899,7 +1899,7 @@ mod tests {
                 assert!(
                     elab.reports
                         .iter()
-                        .any(|r| r.message.contains("`dep` names a loaded extern package")),
+                        .any(|r| r.message.contains("`dep` is the name of a dependency")),
                     "{:#?}",
                     elab.reports
                 );

@@ -91,21 +91,44 @@ impl IntrinsicItem {
         }
     }
 
-    pub(crate) fn from_parts(family: &str, name: &str) -> Option<IntrinsicItem> {
-        match family {
-            "object" => crate::intrinsic::ObjectFn::parse(name).map(IntrinsicItem::Object),
-            "panic" if name == "panic" => Some(IntrinsicItem::Panic),
-            "pjrt" if name == "launch" => Some(IntrinsicItem::PjrtLaunch),
-            "math" => crate::intrinsic::MathFn::parse(name).map(IntrinsicItem::Math),
-            "array" => crate::intrinsic::ArrayFn::parse(name).map(IntrinsicItem::Array),
-            "tensor" => crate::intrinsic::TensorFn::parse(name).map(IntrinsicItem::Tensor),
-            "cell" => crate::intrinsic::CellFn::parse(name).map(IntrinsicItem::Cell),
-            "str" => crate::intrinsic::StrFn::parse(name).map(IntrinsicItem::Str),
-            "const_seq" => crate::intrinsic::ConstSeqFn::parse(name).map(IntrinsicItem::ConstSeq),
-            "pjrt" => crate::intrinsic::PjrtFn::parse(name).map(IntrinsicItem::Pjrt),
-            "bigint" => crate::intrinsic::BigIntFn::parse(name).map(IntrinsicItem::BigInt),
-            _ => None,
+    /// Whether `path` is a module of `core` that the compiler knows without a
+    /// declaration.
+    pub(crate) fn is_module(path: &[&str]) -> bool {
+        match path {
+            ["core"] | ["core", "intrinsic" | "object" | "ptr" | "simd"] => true,
+            // These two modules have types, but no functions.
+            ["core", "intrinsic", "arc" | "nullable"] => true,
+            ["core", "intrinsic", family] => Self::parser(family).is_some(),
+            _ => false,
         }
+    }
+
+    pub(crate) fn from_parts(family: &str, name: &str) -> Option<IntrinsicItem> {
+        Self::parser(family)?(name)
+    }
+
+    /// The function that finds an intrinsic of `family` by its name.
+    fn parser(family: &str) -> Option<fn(&str) -> Option<IntrinsicItem>> {
+        use crate::intrinsic::{
+            ArrayFn, BigIntFn, CellFn, ConstSeqFn, MathFn, ObjectFn, PjrtFn, StrFn, TensorFn,
+        };
+        let parser: fn(&str) -> Option<IntrinsicItem> = match family {
+            "object" => |name| ObjectFn::parse(name).map(IntrinsicItem::Object),
+            "panic" => |name| (name == "panic").then_some(IntrinsicItem::Panic),
+            "pjrt" => |name| match name {
+                "launch" => Some(IntrinsicItem::PjrtLaunch),
+                _ => PjrtFn::parse(name).map(IntrinsicItem::Pjrt),
+            },
+            "math" => |name| MathFn::parse(name).map(IntrinsicItem::Math),
+            "array" => |name| ArrayFn::parse(name).map(IntrinsicItem::Array),
+            "tensor" => |name| TensorFn::parse(name).map(IntrinsicItem::Tensor),
+            "cell" => |name| CellFn::parse(name).map(IntrinsicItem::Cell),
+            "str" => |name| StrFn::parse(name).map(IntrinsicItem::Str),
+            "const_seq" => |name| ConstSeqFn::parse(name).map(IntrinsicItem::ConstSeq),
+            "bigint" => |name| BigIntFn::parse(name).map(IntrinsicItem::BigInt),
+            _ => return None,
+        };
+        Some(parser)
     }
 }
 

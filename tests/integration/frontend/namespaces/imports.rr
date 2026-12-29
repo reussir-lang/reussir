@@ -1,0 +1,43 @@
+// Two imports can give the same name if they give it in different namespaces.
+
+mod shapes;
+
+// A type and a function. An import of an import gives the two items.
+import root::shapes::Square as Tile;
+import root::shapes::square as Tile;
+import Tile as Slab;
+
+// CHECK: fn #app::tiles() -> i64
+// CHECK-DAG: #app::shapes::square(1
+// CHECK-DAG: #app::shapes::square(2
+fn tiles() -> i64 {
+    let a: Tile = Tile(1);
+    let b: Slab = Slab(2);
+    a.side + b.side + Tile { side: 3 }.side
+}
+
+// A module and a function.
+import core::intrinsic::math;
+import root::shapes::half as math;
+
+// CHECK: fn #app::numbers(v0 (x): f64) -> f64
+// CHECK: intrinsic#math#sqrt
+// CHECK-SAME: #app::shapes::half(v0
+fn numbers(x: f64) -> f64 { math::sqrt(math(x), 0) }
+
+// The same item two times, and with two different paths.
+import root::shapes::{half, half};
+import shapes::half;
+
+// A module with its own name.
+import core;
+import root;
+
+// A function can have a name that is a module in each file.
+import root::shapes::half as root;
+import root::shapes::half as super;
+import root::shapes::half as core;
+
+// CHECK: fn #app::modules(v0 (x): f64) -> f64
+// CHECK-COUNT-3: #app::shapes::half(
+fn modules(x: f64) -> f64 { core::intrinsic::math::sqrt(root(super(core(half(x)))), 0) }

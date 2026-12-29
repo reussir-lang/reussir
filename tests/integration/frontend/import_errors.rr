@@ -5,16 +5,16 @@
 
 import core::intrinsic::math;
 
-// CHECK-DAG: `math` is already bound by an earlier import in this file
+// CHECK-DAG: the name `math` is defined more than once
 import core::intrinsic::array as math;
 
-// CHECK-DAG: `core` is a reserved path head and cannot be bound by an import
+// CHECK-DAG: `core` is the name of a dependency and cannot be the name of this import
 import something as core;
 
 // Each binding of a group is checked like a plain import.
-// CHECK-DAG: `get` is already bound by an earlier import in this file
+// CHECK-DAG: the name `get` is defined more than once
 import core::intrinsic::array::{get, set as get};
-// CHECK-DAG: `root` is a reserved path head and cannot be bound by an import
+// CHECK-DAG: `root` is the name of the root module and cannot be the name of this import
 import something::{self as root};
 
 // A self-referential binding chain cannot expand; the reference fails with
