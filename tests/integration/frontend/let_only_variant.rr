@@ -1,0 +1,114 @@
+// A `let` can take the parts of an enumeration that has only one variant.
+// RUN: %rrc %s --emit hir --no-source-locations -o %t.hir
+// RUN: %FileCheck %s < %t.hir
+// RUN: %rrc %t.hir --emit hir --no-source-locations -o %t.round.hir
+// RUN: diff %t.hir %t.round.hir
+// RUN: %rrc %s --emit mir --no-source-locations -o %t.mir
+// RUN: %rrc %t.mir --emit mir --no-source-locations -o %t.round.mir
+// RUN: diff %t.mir %t.round.mir
+// RUN: %rrc %s -o %t.o --relocation-mode pic
+// RUN: %cc %t.o %S/let_only_variant.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.exe
+// RUN: %rrc %s -o %t.opt.o --relocation-mode pic -Oaggressive
+// RUN: %cc %t.opt.o %S/let_only_variant.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe
+
+enum [value] Length { Measured(i64, bool) }
+enum [value] Unit { single }
+enum List { Nil, Cons(i64, List) }
+enum Node { Both { left: List, right: List } }
+enum Wrap<T> { Only(T) }
+struct Holder { node: Node, wrap: Wrap<Length>, tag: i64 }
+
+fn list(n: i64) -> List { if n == 0 { List::Nil } else { List::Cons(n, list(n - 1)) } }
+fn sum(xs: List) -> i64 { match xs { List::Nil => 0, List::Cons(x, rest) => x + sum(rest) } }
+
+// One variable is the value of the `match`.
+// CHECK-LABEL: fn #one(
+// CHECK: let v{{[0-9]+}} (count) = match v{{[0-9]+}} : #Length {
+pub fn one(n: i64) -> i64 {
+    let Length::Measured(count, _) = Length::Measured(n, true);
+    count
+}
+
+// The name of the only variant makes no variable.
+// CHECK-LABEL: fn #alone(
+// CHECK-NOT: (single)
+// CHECK: (count) =
+fn alone(value: (Unit, i64)) -> i64 {
+    let (single, count) = value;
+    let single = value.0;
+    count
+}
+
+// One `match` takes all the variables at the same time.
+// CHECK-LABEL: fn #two(
+// CHECK: (_tuple) = match v{{[0-9]+}} : #Node {
+// CHECK-NOT: match
+// CHECK: (left) = proj(
+// CHECK: (right) = proj(
+pub fn two(n: i64) -> i64 {
+    let node = Node::Both { left: list(n), right: list(n + 1) };
+    let Node::Both { left, right } = node;
+    sum(left) * 100 + sum(right)
+}
+
+// The value is still available after the `let`.
+pub fn again(n: i64) -> i64 {
+    let node = Node::Both { left: list(n), right: list(n + 1) };
+    let Node::Both { left, .. } = node;
+    let Node::Both { right, .. } = node;
+    sum(left) * 100 + sum(right)
+}
+
+// Only variants can be in structures, in tuples, and in each other.
+pub fn nested(n: i64) -> i64 {
+    let holder = Holder {
+        node: Node::Both { left: list(n), right: list(2) },
+        wrap: Wrap::Only(Length::Measured(n, false)),
+        tag: 7
+    };
+    let (Holder { node: Node::Both { left, right }, wrap: Wrap::Only(Length::Measured(m, b)), tag }, k) =
+        (holder, 5);
+    if b { 0 } else { sum(left) + sum(right) + m * 100 + tag * 1000 + k * 10000 }
+}
+
+// A pattern without variables ignores the value.
+// CHECK-LABEL: fn #ignored(
+// CHECK-NOT: match
+// CHECK: }
+pub fn ignored(n: i64) -> i64 {
+    let Node::Both { .. } = Node::Both { left: list(n), right: list(n) };
+    let Wrap::Only(_) = Wrap::Only(list(n));
+    n
+}
+
+// `link` is not in a variant. For this `T` it is an unfrozen value, which a
+// tuple cannot store.
+struct [regional] Leaf { value: i64 }
+struct [regional] Branch<T> { link: [field] T, wrap: Wrap<Length> }
+regional fn branch<T>(node: [flex] Branch<T>) -> i64 {
+    let Branch { link, wrap: Wrap::Only(Length::Measured(m, b)) } = node;
+    match link { Nullable::NonNull(_) => if b { m } else { 0 }, Nullable::Null => 0 }
+}
+pub fn unfrozen(n: i64) -> i64 {
+    regional {
+        let leaf = Leaf { value: n };
+        branch(Branch { link: Nullable::NonNull(leaf), wrap: Wrap::Only(Length::Measured(n, true)) })
+    }
+}
+
+pub fn repeated(n: i64) -> i64 {
+    while [i = 0, total = 0] (i < n) {
+        let Node::Both { left, right } = Node::Both { left: list(i), right: list(1) };
+        (i + 1, total + sum(left) + sum(right))
+    }.1
+}
+
+extern "C" trampoline "one_ffi" = one;
+extern "C" trampoline "two_ffi" = two;
+extern "C" trampoline "again_ffi" = again;
+extern "C" trampoline "nested_ffi" = nested;
+extern "C" trampoline "ignored_ffi" = ignored;
+extern "C" trampoline "unfrozen_ffi" = unfrozen;
+extern "C" trampoline "repeated_ffi" = repeated;

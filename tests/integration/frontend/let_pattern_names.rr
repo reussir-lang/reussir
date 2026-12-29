@@ -20,6 +20,9 @@ enum [value] Color { Red, green }
 enum [value] Shape { square { side: i64 }, empty }
 enum [value] Signal { Stop, Go, Wait }
 enum [value] Answer { Yes, Wait }
+enum [value] Only { Stop }
+enum [value] Single { Wait }
+enum [value] One { Go }
 fn size() -> i64 { 1 }
 
 // CHECK-LABEL: fn #constructor(
@@ -94,4 +97,18 @@ fn imported(value: (Marker, Answer)) -> i64 {
     let (Go, answer) = value;
     let Go = value.0;
     match answer { Yes => 2, Wait => 1 }
+}
+
+// The priority is the same in a `let`.
+// CHECK-LABEL: fn #priority_in_let(
+// CHECK-NOT: (Stop) =
+// CHECK-NOT: (Wait) =
+// CHECK-NOT: (Go) =
+// CHECK: (count) =
+fn priority_in_let(value: (Only, Single, One, i64)) -> i64 {
+    let (Stop, Wait, Go, count) = value;
+    let Stop = value.0;
+    let Wait = value.1;
+    let Go = value.2;
+    count
 }
