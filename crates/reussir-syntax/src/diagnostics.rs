@@ -8,6 +8,8 @@
 //! back to a source location — falls back to a plain
 //! `{file_name}: severity: message` line.
 
+use std::ops::Range;
+
 use ariadne::{Color, Config, Label, Report, ReportKind};
 
 use crate::source::{FileId, SourceCache};
@@ -37,6 +39,16 @@ pub struct Diagnostic<'a> {
     pub span: Option<(u32, u32)>,
     pub severity: Severity,
     pub message: &'a str,
+    /// Other places that explain the message, each with a label of its own.
+    pub related: &'a [Related],
+}
+
+/// A labeled place, next to the one a [`Diagnostic`] is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Related {
+    pub file: FileId,
+    pub span: (u32, u32),
+    pub message: String,
 }
 
 impl Severity {
@@ -62,6 +74,28 @@ impl Severity {
     }
 }
 
+/// The characters of `file` that a caret for the byte range `bytes` covers.
+/// `None` for a file that is unavailable or empty: it has no line to anchor
+/// a caret on.
+fn caret_span(
+    cache: &SourceCache,
+    file: FileId,
+    bytes: (u32, u32),
+) -> Option<(FileId, Range<usize>)> {
+    if !cache.is_available(file) || cache.char_len(file) == 0 {
+        return None;
+    }
+    // Clamp to a non-empty, in-bounds range: a zero-width span still shows a
+    // caret, and an end-of-input span (one past the last character, e.g. an
+    // unexpected-EOF parse error) pulls back onto the last character — out
+    // of bounds, ariadne would render the frame with no source line at all.
+    let (start, end) = cache.char_span(file, bytes);
+    let len = cache.char_len(file);
+    let start = start.min(len - 1);
+    let end = end.clamp(start + 1, len);
+    Some((file, start as usize..end as usize))
+}
+
 /// Render `diagnostics` with source context to `out`.
 ///
 /// A diagnostic with a span draws an `ariadne` source-caret report; `cache`
@@ -76,16 +110,8 @@ pub fn render(
     mut out: impl std::io::Write,
 ) -> std::io::Result<()> {
     for diag in diagnostics {
-        // An unavailable or empty source has no line to anchor a caret on;
-        // treat the span as absent rather than hand ariadne an out-of-bounds
-        // range.
-        let span = match diag.span {
-            Some(span) if cache.is_available(diag.file) && cache.char_len(diag.file) > 0 => {
-                Some(span)
-            }
-            _ => None,
-        };
-        let Some(bytes) = span else {
+        let span = diag.span.and_then(|s| caret_span(cache, diag.file, s));
+        let Some(span) = span else {
             writeln!(
                 out,
                 "{}: {}: {}",
@@ -95,16 +121,6 @@ pub fn render(
             )?;
             continue;
         };
-        // Clamp to a non-empty, in-bounds range: a zero-width span still
-        // shows a caret, and an end-of-input span (one past the last
-        // character, e.g. an unexpected-EOF parse error) pulls back onto the
-        // last character — out of bounds, ariadne would render the frame
-        // with no source line at all.
-        let (start, end) = cache.char_span(diag.file, bytes);
-        let len = cache.char_len(diag.file);
-        let start = start.min(len.saturating_sub(1));
-        let end = end.clamp(start + 1, len.max(start + 1));
-        let span = (diag.file, start as usize..end as usize);
         // The message's first line heads the report (a greppable summary
         // line) and annotates the underlined span, so the caret line stands
         // on its own; any further lines are rendered as notes below the
@@ -120,6 +136,15 @@ pub fn render(
                     .with_message(primary)
                     .with_color(diag.severity.color()),
             );
+        for related in diag.related {
+            if let Some(span) = caret_span(cache, related.file, related.span) {
+                report = report.with_label(
+                    Label::new(span)
+                        .with_message(&related.message)
+                        .with_color(Color::Blue),
+                );
+            }
+        }
         for note in lines {
             report = report.with_note(note.strip_prefix("note: ").unwrap_or(note));
         }
@@ -145,6 +170,7 @@ pub fn render_errors(
             span: Some(e.span),
             severity: Severity::Error,
             message: &e.message,
+            related: &[],
         })
         .collect();
     render(cache, &diagnostics, color, out)

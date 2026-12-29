@@ -1,0 +1,25 @@
+// The error for a name that is defined two times shows both definitions.
+
+// RUN: %not %rrc %s --emit hir -o - 2>&1 | %FileCheck %s
+
+struct P { x: i64 }
+fn f(a: i64) -> i64 { a }
+trait T { }
+
+// CHECK: trait `T` is defined more than once
+// CHECK: trait T { }
+// CHECK: the first definition of `T` is here
+// CHECK: trait T { fn m(self: Self) -> i64; }
+trait T { fn m(self: Self) -> i64; }
+
+// CHECK: record `P` is defined more than once
+// CHECK: struct P { x: i64 }
+// CHECK: the first definition of `P` is here
+// CHECK: struct P { y: i64 }
+struct P { y: i64 }
+
+// CHECK: function `f` is defined more than once
+// CHECK: fn f(a: i64) -> i64 { a }
+// CHECK: the first definition of `f` is here
+// CHECK: fn f(a: f64) -> f64 { a }
+fn f(a: f64) -> f64 { a }

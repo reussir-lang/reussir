@@ -321,6 +321,7 @@ impl<'a, 'tcx> ReplSession<'a, 'tcx> {
                             message: "cannot bind a unit value".to_string(),
                             span: None,
                             file,
+                            related: Vec::new(),
                         }])
                     }
                     Ok(ReplExpr {
