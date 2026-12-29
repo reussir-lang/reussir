@@ -3519,6 +3519,7 @@ dependencies = [
  "ena",
  "fixedbitset 0.5.7",
  "ftree",
+ "indexmap",
  "lalrpop",
  "lalrpop-util",
  "lasso",

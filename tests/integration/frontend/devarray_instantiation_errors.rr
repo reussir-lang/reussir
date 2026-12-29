@@ -2,5 +2,6 @@
 pub struct [value] Holder<T, P> { value: DevArray<T, P> }
 pub fn bad_element(x: Holder<str, DefaultPlacement>) {}
 pub fn bad_placement(x: Holder<f32, i64>) {}
-// CHECK-DAG: this instantiation gives `DevArray` an unsupported scalar element type
-// CHECK-DAG: this instantiation gives `DevArray` a non-placement type argument
+// The order of the errors is the order of the functions.
+// CHECK: this instantiation gives `DevArray` an unsupported scalar element type
+// CHECK: this instantiation gives `DevArray` a non-placement type argument

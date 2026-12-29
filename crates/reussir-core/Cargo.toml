@@ -18,6 +18,7 @@ blake3.workspace = true
 ena.workspace = true
 thiserror.workspace = true
 ftree.workspace = true
+indexmap.workspace = true
 lasso.workspace = true
 rapidhash.workspace = true
 rustc-hash.workspace = true
