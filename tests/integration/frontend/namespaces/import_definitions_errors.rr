@@ -1,0 +1,32 @@
+// An import of a different item cannot have the name of a definition in the
+// same namespace.
+
+mod shapes;
+
+import root::shapes::area as size;
+// CHECK: the name `size` is defined more than once
+// CHECK: import root::shapes::area as size;
+// CHECK: fn size() -> i64 { 1 }
+// CHECK: the function `size` is defined here
+// CHECK: the import and the function are both in the value namespace
+fn size() -> i64 { 1 }
+
+import root::shapes::Square as Shape;
+// CHECK: the name `Shape` is defined more than once
+// CHECK: the import and the trait are both in the type namespace
+trait Shape { }
+
+import core::intrinsic::math as shapes;
+// CHECK: the name `shapes` is defined more than once
+// CHECK: the import and the module are both in the module namespace
+
+// A variant without braces is a value.
+import root::shapes::Color::Red;
+// CHECK: the name `Red` is defined more than once
+// CHECK: the import and the function are both in the value namespace
+fn Red(x: i64) -> i64 { x }
+
+import root::shapes::area as Length;
+// CHECK: the name `Length` is defined more than once
+// CHECK: the import and the constructor of the struct are both in the value namespace
+struct Length(i64);

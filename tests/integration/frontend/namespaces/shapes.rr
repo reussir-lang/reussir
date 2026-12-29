@@ -2,6 +2,8 @@ pub struct Square { pub side: i64 }
 
 pub fn square(side: i64) -> Square { Square { side: side } }
 
+pub fn area(side: i64) -> i64 { side * side }
+
 pub fn half(x: f64) -> f64 { x / 2.0 }
 
 pub enum Color { Red(i64), Mixed { x: i64 } }

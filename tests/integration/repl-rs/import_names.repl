@@ -1,0 +1,19 @@
+// REQUIRES: rrepl
+// RUN: %rrepl -i %s -lerror 2>&1 | %FileCheck %s
+
+// An import cannot have the name of a function of an earlier input.
+fn first() -> i64 { 1 }
+// CHECK: Definition added.
+fn second() -> i64 { 2 }
+// CHECK: Definition added.
+import root::first as second;
+// CHECK: the name `second` is defined more than once
+// CHECK: the function `second` is defined here
+
+// An import applies to its input only, so a later input can use its name.
+import root::first as third;
+// CHECK: Definition added.
+fn third() -> i64 { 3 }
+// CHECK: Definition added.
+second() + third()
+// CHECK: 5 : i64
