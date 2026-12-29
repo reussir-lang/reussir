@@ -1,0 +1,13 @@
+// An import cannot give the name of a primitive type to a different type.
+
+mod shapes;
+
+// CHECK: `i32` is the name of a primitive type and cannot be the name of this import
+import root::shapes::Square as i32;
+
+// CHECK: `str` is the name of a primitive type and cannot be the name of this import
+import root::shapes::Color::Red as str;
+
+trait Tiny { }
+// CHECK: `fp8` is reserved for 8-bit floating-point types and cannot be the name of this import
+import root::Tiny as fp8;
