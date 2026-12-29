@@ -8,4 +8,12 @@ struct [value] Stored { value: [i32; _] }
 fn nested_parameter(x: ([i32; 2], DevArray<[f32; _]>)) {}
 fn closure_parameter(x: ([i32; _]) -> [i32; 4]) {}
 
-// CHECK-COUNT-5: inferred dimension `_` is only allowed in local type annotations and type arguments
+struct Box<T> { value: T }
+trait Named { fn name(self: Self) -> i64; }
+fn argument(x: Box<_>) {}
+struct Outer { inner: Box<Box<_>> }
+impl Named for Box<_> { fn name(self: Self) -> i64 { 0 } }
+fn open<T>(x: Box<T>) -> i64 { 0 }
+extern "C" trampoline "open" = open<_>;
+
+// CHECK-COUNT-9: `_` is not allowed in a declaration

@@ -490,20 +490,12 @@ impl Emitter<'_> {
         let abi = unescape_string(strings.next().expect("ABI string").text());
         let sym = unescape_string(strings.next().expect("symbol string").text());
         let func = child_node(node, Path).expect("trampoline target path");
-        let ty_args: Vec<Value> = child_node(node, TypeArgList)
-            .map(|l| {
-                nodes(l)
-                    .filter(|n| is_type_kind(n.kind()))
-                    .map(|t| self.type_(t))
-                    .collect()
-            })
-            .unwrap_or_default();
         json!({
             "tag": "ExternTrampolineStmt",
             "etsName": sym,
             "etsABI": abi,
             "etsFunc": self.path(func),
-            "etsFuncTyArgs": ty_args,
+            "etsFuncTyArgs": self.type_args(node),
         })
     }
 
@@ -548,15 +540,7 @@ impl Emitter<'_> {
             PrimType => prim_type(tokens(node).next().expect("prim type token").text()),
             PathType => {
                 let path = child_node(node, Path).expect("type path");
-                let args: Vec<Value> = child_node(node, TypeArgList)
-                    .map(|l| {
-                        nodes(l)
-                            .filter(|n| is_type_kind(n.kind()))
-                            .map(|t| self.type_(t))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                tagged("TypeExpr", json!([self.path(path), args]))
+                tagged("TypeExpr", json!([self.path(path), self.type_args(node)]))
             }
             ArrowType => {
                 let mut children = nodes(node).filter(|n| is_type_kind(n.kind()));
@@ -603,16 +587,19 @@ impl Emitter<'_> {
                 let extents: Vec<Value> = node
                     .children()
                     .filter(|n| {
-                        is_expr_kind(n.kind()) || matches!(n.kind(), DynExtent | InferExtent)
+                        is_expr_kind(n.kind())
+                            || matches!(n.kind(), DynExtent | InferExtent | ScalableExtent)
                     })
-                    .map(|n| {
-                        if n.kind() == DynExtent {
-                            Value::Null
-                        } else if n.kind() == InferExtent {
-                            tagged0("InferExtent")
-                        } else {
-                            self.expr(n)
+                    .map(|n| match n.kind() {
+                        DynExtent => Value::Null,
+                        InferExtent => tagged0("InferExtent"),
+                        ScalableExtent => {
+                            let count = nodes(n)
+                                .find(|n| is_expr_kind(n.kind()))
+                                .expect("scalable extent count");
+                            tagged("ScalableExtent", self.expr(count))
                         }
+                        _ => self.expr(n),
                     })
                     .collect();
                 tagged("TypeArray", json!([self.type_(elem), extents]))
@@ -950,8 +937,8 @@ impl Emitter<'_> {
         None
     }
 
-    /// `<T, _, U>` arguments on a path-based expression; `_` becomes `null`
-    /// (the type is a list of optional types).
+    /// `<T, _, U>` arguments after a path; `_` becomes `null` (the type is a
+    /// list of optional types).
     fn type_args(&self, node: &ResolvedNode) -> Value {
         let Some(list) = child_node(node, TypeArgList) else {
             return json!([]);

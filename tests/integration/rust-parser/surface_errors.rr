@@ -29,4 +29,7 @@ fn generic<fp8>() {}
 // CHECK: names that start with `__` and an uppercase letter are reserved for the compiler
 fn __Reserved() {}
 
-// CHECK: error: 8 syntax error(s)
+// CHECK: expected a type, found `>`
+extern "C" trampoline "empty" = good<>;
+
+// CHECK: error: 9 syntax error(s)

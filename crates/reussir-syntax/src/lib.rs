@@ -656,9 +656,64 @@ mod tests {
         let json = parse_ok(source).to_json(&CharMap::new(source)).to_string();
         assert_eq!(json.matches("AnyExtents").count(), 1, "{json}");
         // `..` replaces the extent list; it is not one extent among others.
-        for source in ["fn f(x: [f32; 4, ..]) {}", "fn f(x: [f32; .., 4]) {}"] {
+        for source in [
+            "fn f(x: [f32; 4, ..]) {}",
+            "fn f(x: [f32; .., 4]) {}",
+            "fn f(x: [f32; ..,]) {}",
+        ] {
             assert!(!super::parse(source).ok(), "{source}");
         }
+    }
+
+    #[test]
+    fn a_scalable_extent_contains_one_expression() {
+        let source = "fn f(x: Simd<[u8; 2, [n * 4],]>) {}";
+        let json = parse_ok(source).to_json(&CharMap::new(source)).to_string();
+        assert_eq!(json.matches("ScalableExtent").count(), 1, "{json}");
+        assert!(!json.contains("SeqLit"), "{json}");
+        for extent in ["[]", "[4, 4]", "[4,]", "[4] + 1", "[_]"] {
+            let source = format!("fn f(x: Simd<[u8; {extent}]>) {{}}");
+            assert!(!super::parse(&source).ok(), "{source}");
+        }
+    }
+
+    #[test]
+    fn type_arguments_are_types_or_holes_with_an_optional_last_comma() {
+        // In types, trait references, trampolines, expressions, and patterns.
+        for source in [
+            "fn f(x: List<i32,>, y: Map<_, List<List<_>>,>) {}",
+            "trait A<T>: B<T,> {} impl<T: C<T,>> A<T,> for List<T,> {}",
+            "extern \"C\" trampoline \"f\" = f<i32, _,>;",
+            "fn f() { g<List<_>, _,>(x as List<_,>); L<List<_>,>::N {} }",
+            "fn f() { match x { L::<List<_>,>::C(n) => n } }",
+        ] {
+            parse_ok(source);
+        }
+        for source in [
+            "fn f(x: List<>) {}",
+            "fn f(x: List<,>) {}",
+            "fn f(x: List<i32,,>) {}",
+            "fn f(x: _) {}",
+            "fn f(x: [_; 4]) {}",
+            "fn f(x: List<(_, i32)>) {}",
+            "extern \"C\" trampoline \"f\" = f<>;",
+        ] {
+            assert!(!super::parse(source).ok(), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_path_can_start_with_the_name_of_a_primitive_type() {
+        let source = "fn f(x: char::C, y: List<char::C>, z: char) -> i32::T<bool> { x as u64 < y }";
+        let json = parse_ok(source).to_json(&CharMap::new(source)).to_string();
+        assert_eq!(
+            json.matches(r#""pathSegments":["char"]"#).count(),
+            2,
+            "{json}"
+        );
+        assert_eq!(json.matches("TypeChar").count(), 1, "{json}");
+        parse_ok("impl char::Show for char::C {} impl char::C {}");
+        assert!(!super::parse("impl char {}").ok());
     }
 
     #[test]
@@ -667,11 +722,11 @@ mod tests {
         let parsed = parse_ok(source);
         let json = parsed.to_json(&CharMap::new(source)).to_string();
         assert_eq!(json.matches("InferExtent").count(), 5, "{json}");
+        parse_ok("fn f(x: Tensor<[f32; _,]>) {}");
         assert!(json.contains("null"), "runtime dimension was lost: {json}");
         // `_` is a complete extent, not a new arithmetic expression form.
         for source in [
             "fn f(x: Tensor<[f32; _ + 1]>) {}",
-            "fn f(x: Tensor<[f32; _,]>) {}",
             "fn f(x: Tensor<[f32; _ ?]>) {}",
             "fn f() { _ }",
         ] {

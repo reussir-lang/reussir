@@ -320,20 +320,21 @@ fn generics_of(node: &ResolvedNode) -> SmallVec<[(TokenKey, Vec<TraitRef>); 2]> 
         .collect()
 }
 
+/// `<T, _, U>` arguments after a path; `_` is [`TypeKind::TypeInfer`].
+fn type_list_of(node: &ResolvedNode) -> SmallVec<[Type; 2]> {
+    child_node(node, TypeArgList)
+        .into_iter()
+        .flat_map(nodes)
+        .filter(|n| is_type_kind(n.kind()) || n.kind() == InferType)
+        .map(Type::new)
+        .collect()
+}
+
 /// `<T, _, U>` arguments on a path-based expression; `_` is `None`.
 fn type_args_of(node: &ResolvedNode) -> SmallVec<[Option<Type>; 2]> {
-    let Some(list) = child_node(node, TypeArgList) else {
-        return SmallVec::new();
-    };
-    nodes(list)
-        .filter(|n| is_type_kind(n.kind()) || n.kind() == InferType)
-        .map(|n| {
-            if n.kind() == InferType {
-                None
-            } else {
-                Some(Type::new(n))
-            }
-        })
+    type_list_of(node)
+        .into_iter()
+        .map(|ty| (ty.node.kind() != InferType).then_some(ty))
         .collect()
 }
 
@@ -462,16 +463,20 @@ pub enum TypeKind {
     /// argument of `Simd` in the target of a builtin impl, where it stands
     /// for every vector of that element type.
     TypeArrayAny(Type),
+    /// `_` as a type argument: a type that inference finds.
+    TypeInfer,
 }
 
 /// One dimension of an array (or tensor) type: an extent expression, `_`
-/// inferred from local constraints, or `?` for a runtime dynamic dimension.
+/// inferred from local constraints, `?` for a runtime dynamic dimension, or
+/// `[n]` for `n` times the target's `vscale`.
 #[derive(Debug, Clone)]
 pub enum ArrayExtent {
     Expr(Expr),
     Dynamic(Span),
     /// A fresh inference variable, distinct from a runtime dynamic extent.
     Infer(Span),
+    Scalable(Expr),
 }
 
 /// A type expression (a view over a `PrimType` / `PathType` / `ArrowType` node).
@@ -521,32 +526,27 @@ impl Type {
                 let extents = node
                     .children()
                     .filter(|n| {
-                        is_expr_kind(n.kind()) || matches!(n.kind(), DynExtent | InferExtent)
+                        is_expr_kind(n.kind())
+                            || matches!(n.kind(), DynExtent | InferExtent | ScalableExtent)
                     })
-                    .map(|n| {
-                        if n.kind() == DynExtent {
-                            ArrayExtent::Dynamic(node_span(n))
-                        } else if n.kind() == InferExtent {
-                            ArrayExtent::Infer(node_span(n))
-                        } else {
-                            ArrayExtent::Expr(Expr::new(n))
-                        }
+                    .map(|n| match n.kind() {
+                        DynExtent => ArrayExtent::Dynamic(node_span(n)),
+                        InferExtent => ArrayExtent::Infer(node_span(n)),
+                        ScalableExtent => ArrayExtent::Scalable(Expr::new(
+                            nodes(n)
+                                .find(|n| is_expr_kind(n.kind()))
+                                .expect("scalable extent count"),
+                        )),
+                        _ => ArrayExtent::Expr(Expr::new(n)),
                     })
                     .collect();
                 TypeKind::TypeArray(Type::new(elem), extents)
             }
             PathType => {
                 let path = child_node(node, PathKind).expect("type path");
-                let args = child_node(node, TypeArgList)
-                    .map(|l| {
-                        nodes(l)
-                            .filter(|n| is_type_kind(n.kind()))
-                            .map(Type::new)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                TypeKind::TypeExpr(path_of(path), args)
+                TypeKind::TypeExpr(path_of(path), type_list_of(node))
             }
+            InferType => TypeKind::TypeInfer,
             ArrowType => {
                 let mut children = nodes(node).filter(|n| is_type_kind(n.kind()));
                 let lhs = children.next().expect("arrow lhs");
@@ -1436,15 +1436,7 @@ fn path_type_parts(ty: &ResolvedNode) -> (Path, SmallVec<[Type; 2]>) {
             segments: SmallVec::new(),
         },
     };
-    let args = child_node(ty, TypeArgList)
-        .map(|l| {
-            nodes(l)
-                .filter(|n| is_type_kind(n.kind()))
-                .map(Type::new)
-                .collect()
-        })
-        .unwrap_or_default();
-    (path, args)
+    (path, type_list_of(ty))
 }
 
 fn trait_ref_of(ty: &ResolvedNode) -> TraitRef {
@@ -1653,19 +1645,11 @@ fn extern_of(node: &ResolvedNode) -> ExternTrampoline {
     let abi = unescape_string(strings.next().expect("ABI string").text());
     let sym = unescape_string(strings.next().expect("symbol string").text());
     let func = child_node(node, PathKind).expect("trampoline target path");
-    let ty_args = child_node(node, TypeArgList)
-        .map(|l| {
-            nodes(l)
-                .filter(|n| is_type_kind(n.kind()))
-                .map(Type::new)
-                .collect()
-        })
-        .unwrap_or_default();
     ExternTrampoline {
         name: sym,
         abi,
         func: path_of(func),
-        ty_args,
+        ty_args: type_list_of(node),
     }
 }
 

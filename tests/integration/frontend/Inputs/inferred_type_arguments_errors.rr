@@ -1,0 +1,7 @@
+enum List<T> { Nil, Cons(T, List<T>) }
+
+// CHECK: cannot infer the type
+fn unknown() { let xs: List<_> = List::Nil; }
+
+// CHECK: `Simd` takes the element type and the extents
+fn lanes(v: Simd<[f32; 4]>) { let w: Simd<_> = v; }

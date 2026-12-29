@@ -1,0 +1,40 @@
+// `_` as a type argument is a type that inference finds, also in a nested type.
+// RUN: %rrc %s --emit hir --no-source-locations -o %t.hir
+// RUN: %FileCheck %s < %t.hir
+// RUN: %rrc %t.hir --emit hir --no-source-locations -o - | diff %t.hir -
+// RUN: %rrc %s --emit llvm-ir -Onone -o %t.ll
+// RUN: %not %rrc %S/Inputs/inferred_type_arguments_errors.rr --emit hir -o - 2>&1 | %FileCheck %S/Inputs/inferred_type_arguments_errors.rr
+
+pub enum List<T> { Nil, Cons(T, List<T>) }
+
+fn len<T>(xs: List<T>) -> i64 {
+    match xs {
+        List::<_>::Nil => 0,
+        List::<_>::Cons(_, rest) => 1 + len<_>(rest),
+    }
+}
+fn same<T>(x: T) -> T { x }
+
+// CHECK-LABEL: #annotation
+// CHECK: (ys) = v0 : #List::<i64>;
+pub fn annotation(xs: List<i64>) -> i64 {
+    let ys: List<_> = xs;
+    len(ys)
+}
+
+// CHECK-LABEL: #nested
+// CHECK: #same::<#List::<#List::<i32>>>(v0
+pub fn nested(xs: List<List<i32>>) -> i64 { len(same<List<List<_>>>(xs)) }
+
+// CHECK-LABEL: #parameter
+pub fn parameter(xs: List<u8>) -> i64 {
+    let count = |ys: List<_>| len<u8>(ys);
+    count(xs)
+}
+
+// CHECK-LABEL: #builtin
+pub fn builtin(x: Nullable<List<bool>>) -> Nullable<List<bool>> {
+    let y: Nullable<List<_>> = x;
+    let z: Nullable<_> = y;
+    z
+}

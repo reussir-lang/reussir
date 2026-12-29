@@ -52,16 +52,16 @@ use crate::surface::{self, FpType, IntegralType, TypeKind};
 use super::ctxt::{DefaultCap, Elaborator, RecordFields};
 
 impl<'a, 'tcx> Elaborator<'a, 'tcx> {
-    /// Evaluate an exported or reusable declaration type. Dimension holes are
-    /// local inference variables and cannot be retained across function contexts.
+    /// Evaluate an exported or reusable declaration type. Each `_` is a local
+    /// inference variable and cannot be retained across function contexts.
     pub fn eval_decl_type(&mut self, ty: &surface::Type) -> Ty<'tcx> {
         let mut holes = Vec::new();
-        inferred_dimension_spans(ty, &mut holes);
+        inferred_spans(ty, &mut holes);
         if holes.is_empty() {
             self.eval_type(ty)
         } else {
             for span in holes {
-                self.error(Some(span), "inferred dimension `_` is only allowed in local type annotations and type arguments; use an explicit extent or `?` in a declaration");
+                self.error(Some(span), "`_` is not allowed in a declaration; write the type, the extent, or `?` for a runtime extent");
             }
             // Do not allocate local inference IDs in a declaration, even during
             // error recovery: entering the next function resets their context.
@@ -119,6 +119,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 self.error(Some(ty.span()), ANY_EXTENTS_OUTSIDE_BUILTIN_IMPL);
                 self.tcx.mk(TyKind::Bottom)
             }
+            TypeKind::TypeInfer => self.infer.new_hole_ty(),
         }
     }
 
@@ -350,7 +351,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         {
             return match args {
                 [inner] => {
+                    // `None`: the rank is not known, as in `Tensor<_>`.
                     let (elem, dims) = match inner.kind() {
+                        TypeKind::TypeInfer => (self.eval_type(inner), None),
                         TypeKind::TypeArray(elem, extents) => {
                             let elem = self.eval_type(&elem);
                             let dims = extents
@@ -360,6 +363,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                                         Dim::Known(crate::semi::ty::DYNAMIC_EXTENT)
                                     }
                                     surface::ArrayExtent::Infer(_) => self.infer.new_dim(),
+                                    surface::ArrayExtent::Scalable(expr) => {
+                                        self.scalable_extent_outside_simd(expr)
+                                    }
                                     surface::ArrayExtent::Expr(expr) => {
                                         let dim = self.eval_extent(expr);
                                         if dim > i64::MAX as u64 {
@@ -374,15 +380,18 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                                     }
                                 })
                                 .collect::<Vec<_>>();
-                            (elem, dims)
+                            (elem, Some(dims))
                         }
-                        _ => (self.eval_type(inner), Vec::new()),
+                        _ => (self.eval_type(inner), Some(Vec::new())),
                     };
                     self.report_tensor_element(elem, Some(span));
-                    if let Some(dims) = known_extents(&dims) {
+                    if let Some(dims) = dims.as_deref().and_then(known_extents) {
                         self.tcx.mk_tensor(elem, &dims)
                     } else {
-                        let shape = self.infer.ranked_shape(dims);
+                        let shape = match dims {
+                            Some(dims) => self.infer.ranked_shape(dims),
+                            None => self.infer.new_shape(),
+                        };
                         self.infer.new_tensor_ty(elem, shape)
                     }
                 }
@@ -411,7 +420,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 );
                 return self.tcx.mk(TyKind::Bottom);
             }
+            // `None`: the rank is not known, as in `DevArray<_>`.
             let (elem, dims) = match args[0].kind() {
+                TypeKind::TypeInfer => (self.eval_type(&args[0]), None),
                 TypeKind::TypeArray(elem, extents) => {
                     let elem = self.eval_type(&elem);
                     let mut dims = Vec::new();
@@ -421,6 +432,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                                 Dim::Known(crate::semi::ty::DYNAMIC_EXTENT)
                             }
                             surface::ArrayExtent::Infer(_) => self.infer.new_dim(),
+                            surface::ArrayExtent::Scalable(e) => {
+                                self.scalable_extent_outside_simd(&e)
+                            }
                             surface::ArrayExtent::Expr(e) => {
                                 let n = self.eval_extent(&e);
                                 if n > i64::MAX as u64 {
@@ -433,9 +447,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                             }
                         });
                     }
-                    (elem, dims)
+                    (elem, Some(dims))
                 }
-                _ => (self.eval_type(&args[0]), Vec::new()),
+                _ => (self.eval_type(&args[0]), Some(Vec::new())),
             };
             if !device_element_supported(elem) {
                 self.error(
@@ -467,10 +481,13 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     );
                 }
             }
-            return if let Some(dims) = known_extents(&dims) {
+            return if let Some(dims) = dims.as_deref().and_then(known_extents) {
                 self.tcx.mk_devarray(elem, &dims, placement)
             } else {
-                let shape = self.infer.ranked_shape(dims);
+                let shape = match dims {
+                    Some(dims) => self.infer.ranked_shape(dims),
+                    None => self.infer.new_shape(),
+                };
                 let placement = placement.unwrap_or_else(|| self.tcx.mk(TyKind::DefaultPlacement));
                 self.infer.new_devarray_ty(elem, shape, placement)
             };
@@ -592,6 +609,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     dims.push(Dim::Known(crate::semi::ty::DYNAMIC_EXTENT));
                 }
                 surface::ArrayExtent::Infer(_) => dims.push(self.infer.new_dim()),
+                surface::ArrayExtent::Scalable(e) => {
+                    dims.push(self.scalable_extent_outside_simd(e));
+                }
                 surface::ArrayExtent::Expr(e) => {
                     let extent = self.eval_extent(e);
                     if extent > i64::MAX as u64 {
@@ -698,33 +718,24 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let mut dims = Vec::with_capacity(extents.len());
         let mut scalable = false;
         for (i, extent) in extents.iter().enumerate() {
-            let surface::ArrayExtent::Expr(expr) = extent else {
-                self.error(Some(span), "a vector extent is a positive constant");
-                return self.tcx.mk(TyKind::Bottom);
-            };
-            // `[n]` is a scalable extent: `n` times the target's `vscale`.
-            let bracketed = match expr.kind() {
-                surface::ExprKind::SeqLit(inner) => match inner.as_slice() {
-                    [count] => Some(count.clone()),
-                    _ => {
+            let expr = match extent {
+                surface::ArrayExtent::Expr(expr) => expr,
+                surface::ArrayExtent::Scalable(expr) => {
+                    if i + 1 != extents.len() {
                         self.error(
                             Some(expr.span()),
-                            "a scalable extent holds one constant: `[4]`",
+                            "only the last extent of a vector may be scalable",
                         );
                         return self.tcx.mk(TyKind::Bottom);
                     }
-                },
-                _ => None,
+                    scalable = true;
+                    expr
+                }
+                surface::ArrayExtent::Dynamic(_) | surface::ArrayExtent::Infer(_) => {
+                    self.error(Some(span), "a vector extent is a positive constant");
+                    return self.tcx.mk(TyKind::Bottom);
+                }
             };
-            if bracketed.is_some() && i + 1 != extents.len() {
-                self.error(
-                    Some(expr.span()),
-                    "only the last extent of a vector may be scalable",
-                );
-                return self.tcx.mk(TyKind::Bottom);
-            }
-            scalable = bracketed.is_some();
-            let expr = bracketed.as_ref().unwrap_or(expr);
             let dim = self.eval_extent(expr);
             if dim == 0 || dim > crate::semi::ty::MAX_SIMD_LANES {
                 self.error(
@@ -749,6 +760,15 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return self.tcx.mk(TyKind::Bottom);
         }
         self.tcx.mk_simd(elem, &dims, scalable)
+    }
+
+    /// Report `[n]` in an array or a tensor, and recover as extent 1.
+    fn scalable_extent_outside_simd(&mut self, count: &surface::Expr) -> Dim {
+        self.error(
+            Some(count.span()),
+            "only the last extent of a vector may be scalable",
+        );
+        Dim::Known(1)
     }
 
     /// Evaluate one array or tensor extent expression as a `u64` constant
@@ -1497,12 +1517,12 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
 pub(super) const ANY_EXTENTS_OUTSIDE_BUILTIN_IMPL: &str = "the extents can be left out with `..` \
      only in the target of a builtin impl for vectors: `impl Add for Simd<[T; ..]>`";
 
-/// Collect source dimension holes recursively, including those hidden in
-/// function types, structural products, and applications of named type formers.
-fn inferred_dimension_spans(ty: &surface::Type, out: &mut Vec<surface::Span>) {
+/// Collect each `_` recursively, including those hidden in function types,
+/// structural products, and applications of named type formers.
+fn inferred_spans(ty: &surface::Type, out: &mut Vec<surface::Span>) {
     match ty.kind() {
         TypeKind::TypeArray(elem, extents) => {
-            inferred_dimension_spans(&elem, out);
+            inferred_spans(&elem, out);
             out.extend(extents.iter().filter_map(|extent| match extent {
                 surface::ArrayExtent::Infer(span) => Some(*span),
                 _ => None,
@@ -1510,21 +1530,22 @@ fn inferred_dimension_spans(ty: &surface::Type, out: &mut Vec<surface::Span>) {
         }
         TypeKind::TypeTuple(fields) => {
             for field in fields {
-                inferred_dimension_spans(&field, out);
+                inferred_spans(&field, out);
             }
         }
         TypeKind::TypeExpr(_, args) => {
             for arg in args {
-                inferred_dimension_spans(&arg, out);
+                inferred_spans(&arg, out);
             }
         }
         TypeKind::TypeArrow(args, ret) => {
             for arg in args {
-                inferred_dimension_spans(&arg, out);
+                inferred_spans(&arg, out);
             }
-            inferred_dimension_spans(&ret, out);
+            inferred_spans(&ret, out);
         }
-        TypeKind::TypeArrayAny(elem) => inferred_dimension_spans(&elem, out),
+        TypeKind::TypeArrayAny(elem) => inferred_spans(&elem, out),
+        TypeKind::TypeInfer => out.push(ty.span()),
         TypeKind::TypeIntegral(_)
         | TypeKind::TypeFp(_)
         | TypeKind::TypeBool
@@ -1664,7 +1685,8 @@ mod dimension_annotation_tests {
 
     #[test]
     fn declaration_holes_are_found_inside_all_type_constructors() {
-        let source = "fn f(x: (Tensor<[f32; _, ?]>, ([i32; _],) -> DevArray<[f32; 4, _]>)) {}";
+        let source =
+            "fn f(x: (Tensor<[f32; _, ?]>, ([i32; _],) -> DevArray<[f32; 4, _], _>, L<L<_>>)) {}";
         let parsed = reussir_syntax::parse(source);
         assert!(parsed.ok(), "{:?}", parsed.errors);
         let program = surface::program(&parsed.root);
@@ -1672,8 +1694,8 @@ mod dimension_annotation_tests {
             panic!("expected function");
         };
         let mut holes = Vec::new();
-        inferred_dimension_spans(&function.params[0].1, &mut holes);
-        assert_eq!(holes.len(), 3);
+        inferred_spans(&function.params[0].1, &mut holes);
+        assert_eq!(holes.len(), 5);
         for span in holes {
             assert_eq!(&source[span.start as usize..span.end as usize], "_");
         }
@@ -1689,7 +1711,7 @@ mod dimension_annotation_tests {
             panic!("expected function");
         };
         let mut holes = Vec::new();
-        inferred_dimension_spans(&function.params[0].1, &mut holes);
+        inferred_spans(&function.params[0].1, &mut holes);
         assert!(holes.is_empty());
     }
 }
