@@ -1,0 +1,196 @@
+//! Namespaces, and the errors for a name with two meanings in one of them.
+//!
+//! A name is in the module namespace before `::`, in the type namespace as a
+//! record, a trait or a primitive type, and in the value namespace as a
+//! function. Two items can share a name if no namespace contains both.
+//!
+//! *agentic-note*: design-namespaces
+
+use bitflags::bitflags;
+use reussir_syntax::diagnostics::Related;
+use reussir_syntax::kind::TokenKey;
+use reussir_syntax::source::FileId;
+use rustc_hash::FxHashMap;
+
+use crate::semi::ctxt::Elaborator;
+use crate::semi::resolve::DefKind;
+use crate::surface::{RecordKind, Span};
+
+bitflags! {
+    /// The namespaces that contain the name of an item.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct Namespaces: u8 {
+        const MODULE = 1;
+        const TYPE = 1 << 1;
+    }
+}
+
+impl Namespaces {
+    /// The name of one namespace of the set, for a message.
+    pub(super) fn describe(self) -> &'static str {
+        match self {
+            _ if self.contains(Self::TYPE) => "type",
+            _ => "module",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ItemKind {
+    Module,
+    Struct,
+    Enum,
+    Trait,
+}
+
+impl From<RecordKind> for ItemKind {
+    fn from(kind: RecordKind) -> Self {
+        match kind {
+            RecordKind::StructKind => Self::Struct,
+            RecordKind::EnumKind => Self::Enum,
+        }
+    }
+}
+
+impl ItemKind {
+    pub(super) fn namespaces(self) -> Namespaces {
+        match self {
+            Self::Module => Namespaces::MODULE,
+            Self::Struct | Self::Enum | Self::Trait => Namespaces::MODULE | Namespaces::TYPE,
+        }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Module => "module",
+            Self::Struct => "struct",
+            Self::Enum => "enum",
+            Self::Trait => "trait",
+        }
+    }
+
+    /// The table that declares the item. A module has none.
+    fn def_kind(self) -> Option<DefKind> {
+        match self {
+            Self::Module => None,
+            Self::Struct | Self::Enum => Some(DefKind::Record),
+            Self::Trait => Some(DefKind::Trait),
+        }
+    }
+}
+
+/// An item and the place of its definition.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Item {
+    pub kind: ItemKind,
+    pub file: FileId,
+    pub span: Option<Span>,
+}
+
+impl Item {
+    /// The place of the item, for an error about its name.
+    pub(super) fn place(&self, name: &str) -> Option<Related> {
+        self.span.map(|span| Related {
+            file: self.file,
+            span: (span.start, span.end),
+            message: format!("the {} `{name}` is defined here", self.kind.describe()),
+        })
+    }
+
+    /// Whether the two items, which have the same path, are different items in
+    /// one namespace. Two items of one table are not a clash here: the table
+    /// rejects the second one when it is declared.
+    fn clashes_with(&self, other: &Item) -> bool {
+        self.kind.def_kind() != other.kind.def_kind()
+            && (self.kind.namespaces()).intersects(other.kind.namespaces())
+    }
+}
+
+/// An item that a source file defines.
+#[derive(Clone, Debug)]
+pub(super) struct Definition {
+    pub name: TokenKey,
+    /// The module that contains the item, and then its name.
+    pub path: Vec<TokenKey>,
+    pub item: Item,
+}
+
+impl Elaborator<'_, '_> {
+    /// Report each definition with a name that has a different meaning in one
+    /// of its namespaces. Runs before the items are declared, so the tables
+    /// hold only the items of earlier inputs of a session.
+    pub(super) fn check_definitions(&mut self, definitions: &[Definition]) {
+        let mut names: FxHashMap<&[TokenKey], Vec<Item>> = FxHashMap::default();
+        for Definition { name, path, item } in definitions {
+            let same_name = names.entry(path).or_default();
+            self.set_current_file(item.file);
+            self.check_special_name(*name, item);
+            // An item without a span comes from the compiler, and a program
+            // can use its name.
+            let earlier = self.declared_items(path).filter(|i| i.span.is_some());
+            let mut others = earlier.chain(same_name.iter().copied());
+            let other = others.find(|other| item.clashes_with(other));
+            drop(others);
+            if let Some(other) = other {
+                self.error_name_clash(*name, item, &other);
+            }
+            same_name.push(*item);
+        }
+    }
+
+    /// The items in the tables with the absolute path `path`.
+    pub(super) fn declared_items(&self, path: &[TokenKey]) -> impl Iterator<Item = Item> + use<> {
+        let record = self.defs.lookup_record(path);
+        let record = record.and_then(|def| self.records.get(&def));
+        let record = record.map(|r| (r.kind.into(), r.file, r.span));
+        let trait_ = self.defs.lookup_trait(path);
+        let trait_ = trait_.and_then(|def| self.traits.trait_by_def(def));
+        let trait_ = trait_.map(|id| self.traits.trait_def(id));
+        let trait_ = trait_.map(|t| (ItemKind::Trait, t.file, t.span));
+        let items = [record, trait_].into_iter().flatten();
+        items.map(|(kind, file, span)| Item { kind, file, span })
+    }
+
+    /// Report an item in the module namespace with a name that refers to a
+    /// module in each file.
+    fn check_special_name(&mut self, name: TokenKey, item: &Item) {
+        if !item.kind.namespaces().contains(Namespaces::MODULE) {
+            return;
+        }
+        let Some(meaning) = self.special_name(name) else {
+            return;
+        };
+        let name = self.sym(name);
+        let kind = item.kind.describe();
+        self.error(
+            item.span,
+            format!("`{name}` is the name of {meaning} and cannot be the name of this {kind}"),
+        );
+    }
+
+    /// The module that `name` refers to in each file, for a message: `root`,
+    /// `super`, and the names of the dependencies have this meaning.
+    pub(super) fn special_name(&self, name: TokenKey) -> Option<&'static str> {
+        match self.sym(name) {
+            "root" => Some("the root module"),
+            "super" => Some("the parent module"),
+            "core" => Some("a dependency"),
+            _ => self.extern_heads.contains(&name).then_some("a dependency"),
+        }
+    }
+
+    fn error_name_clash(&mut self, name: TokenKey, item: &Item, other: &Item) {
+        let name = self.sym(name);
+        let (kind, other_kind) = (item.kind.describe(), other.kind.describe());
+        let spaces = item.kind.namespaces() & other.kind.namespaces();
+        self.error_with_related(
+            item.span,
+            format!(
+                "the name `{name}` is defined more than once\n\
+                 note: the {other_kind} and the {kind} are both in the {} namespace",
+                spaces.describe(),
+            ),
+            other.place(name).into_iter().collect(),
+        );
+    }
+}

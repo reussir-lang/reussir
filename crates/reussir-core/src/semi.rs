@@ -33,6 +33,7 @@ pub mod externs;
 pub mod feature_use;
 pub mod fulfill;
 pub mod hir;
+pub mod names;
 pub mod pattern;
 pub mod repl;
 pub mod resolve;

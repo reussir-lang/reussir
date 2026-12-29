@@ -1,0 +1,12 @@
+// A function can share its name with a module, and it can have the name `root`.
+
+mod m;
+
+// CHECK: fn #app::m() -> i64
+// CHECK-NEXT: #app::m::one()
+fn m() -> i64 { m::one() }
+// CHECK: fn #app::root() -> i64
+fn root() -> i64 { 2 }
+
+// CHECK: pub fn #app::sum() -> i64
+pub fn sum() -> i64 { m() + root() }
