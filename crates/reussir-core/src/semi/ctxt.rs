@@ -2392,7 +2392,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let names = self.check_definitions(&definitions);
         let modules = files.iter().map(|(_, module, _)| module.as_slice());
         self.resolve_imports(&names, modules.collect());
-        self.check_imports(first_import);
+        self.check_imports(first_import, &names);
         // The comparison tower must exist before any bound resolves. A batch
         // that declares one of its traits — `core` compiling itself —
         // suppresses the fallback wholesale: its own `#[lang]` declarations

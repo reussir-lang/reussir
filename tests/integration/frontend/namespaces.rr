@@ -17,3 +17,8 @@
 // RUN:   | %FileCheck %S/namespaces/imports_errors.rr
 // RUN: %rrc %S/namespaces/import_patterns.rr --package-name app --emit hir --no-source-locations -o - \
 // RUN:   | %FileCheck %S/namespaces/import_patterns.rr
+
+// RUN: %rrc %S/namespaces/import_definitions.rr --package-name app --emit hir --no-source-locations -o - \
+// RUN:   | %FileCheck %S/namespaces/import_definitions.rr
+// RUN: %not %rrc %S/namespaces/import_definitions_errors.rr --package-name app --emit hir -o - 2>&1 \
+// RUN:   | %FileCheck %S/namespaces/import_definitions_errors.rr

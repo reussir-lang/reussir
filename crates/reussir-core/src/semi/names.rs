@@ -108,7 +108,7 @@ impl ItemKind {
     }
 
     /// The item as a name of the namespaces `spaces`, for a message.
-    fn describe_in(self, spaces: Namespaces) -> &'static str {
+    pub(super) fn describe_in(self, spaces: Namespaces) -> &'static str {
         match self {
             Self::Struct { .. } if spaces == Namespaces::VALUE => "constructor of the struct",
             _ => self.describe(),
