@@ -7,22 +7,39 @@ enum [value] Color { Red, green }
 struct [value] Marker;
 struct [value] meters(i64);
 
-// CHECK: let destructuring requires an irrefutable pattern
+// CHECK: a `let` pattern must agree with each value, but `Color::Red` does not; use `match` to select a value
 // CHECK: let (Red, count) = value
 fn variant(value: (Color, i64)) -> i64 { let (Red, count) = value; count }
 
 // The spelling of the name is not important.
-// CHECK: let destructuring requires an irrefutable pattern
+// CHECK: a `let` pattern must agree with each value, but `Color::green` does not; use `match` to select a value
 // CHECK: let green = value
 fn alone(value: Color) -> i64 { let green = value; 1 }
 
-// CHECK: let destructuring requires an irrefutable pattern
+// CHECK: a `let` pattern must agree with each value, but `true` does not; use `match` to select a value
 // CHECK: let (true, count) = value
 fn boolean(value: (bool, i64)) -> i64 { let (true, count) = value; count }
 
-// CHECK: let destructuring requires an irrefutable pattern
+// CHECK: a `let` pattern must agree with each value, but `-1` does not; use `match` to select a value
 // CHECK: let -1 = value
 fn integer(value: i64) -> i64 { let -1 = value; 2 }
+
+// CHECK: but `'x'` does not
+fn character(value: char) -> i64 { let 'x' = value; 2 }
+
+// CHECK: but `"text"` does not
+fn string(value: str) -> i64 { let "text" = value; 2 }
+
+// CHECK: but `Nullable::NonNull` does not
+fn nullable(value: Nullable<Name>) -> i64 { let Nullable::NonNull(name) = value; 2 }
+
+// The error names the part that selects, also in the only variant of an
+// enumeration.
+struct Name { text: str }
+enum [value] Paint { Coat(Color, i64) }
+// CHECK: but `Color::green` does not
+// CHECK: let (Paint::Coat(Color::green, layers), _) = value
+fn nested(value: (Paint, i64)) -> i64 { let (Paint::Coat(Color::green, layers), _) = value; layers }
 
 // The name of a constructor is not a new variable for a different type.
 // CHECK: cannot match constructor against `i64`

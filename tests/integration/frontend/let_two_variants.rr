@@ -1,0 +1,54 @@
+// `_`, `..` and variables do not select, so a `let` can use them for an
+// enumeration with more than one variant, at each depth.
+// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %s -o %t.o
+
+enum [value] Color { Red, Green }
+enum List { Nil, Cons(i64, List) }
+struct Painted { color: Color, items: List, count: i64 }
+enum Box { Full(Color, List, i64) }
+
+// CHECK-LABEL: fn #top(
+// CHECK-NOT: match
+fn top(color: Color, items: List) -> List {
+    let _ = color;
+    let _ = items;
+    let same = color;
+    let rest = items;
+    rest
+}
+
+// CHECK-LABEL: fn #tuple(
+// CHECK-NOT: match
+fn tuple(value: (Color, List, i64)) -> (Color, List) {
+    let (_, _, count) = value;
+    let (.., last) = value;
+    let (color, items, _) = value;
+    (color, items)
+}
+
+// CHECK-LABEL: fn #structure(
+// CHECK-NOT: match
+fn structure(value: Painted) -> (Color, i64) {
+    let Painted { items: _, .. } = value;
+    let Painted { color, count, .. } = value;
+    (color, count)
+}
+
+// CHECK-LABEL: fn #link(
+// CHECK-NOT: match
+fn link(value: (Nullable<Painted>, i64)) -> i64 {
+    let (painted, count) = value;
+    let (_, again) = value;
+    count + again
+}
+
+// CHECK-LABEL: fn #variant(
+// CHECK: match v{{[0-9]+}} : #Box {
+// CHECK-NOT: match
+fn variant(value: Box) -> (Color, List) {
+    let Box::Full(..) = value;
+    let Box::Full(_, _, _) = value;
+    let Box::Full(color, items, _) = value;
+    (color, items)
+}
