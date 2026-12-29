@@ -1,0 +1,33 @@
+// Two imports of different items cannot give one name in the same namespace.
+
+mod shapes;
+
+import root::shapes::square as make;
+// CHECK: the name `make` is defined more than once
+// CHECK: import root::shapes::square as make;
+// CHECK: an earlier import of `make` is here
+// CHECK: the two imports refer to different items in the value namespace
+import root::shapes::half as make;
+
+import root::shapes::Square as Shape;
+// CHECK: the name `Shape` is defined more than once
+// CHECK: the two imports refer to different items in the type namespace
+import root::shapes::Color as Shape;
+
+import root::shapes;
+// CHECK: the name `shapes` is defined more than once
+// CHECK: the two imports refer to different items in the module namespace
+import root::shapes::Square as shapes;
+
+// A constructor without braces is a value.
+import root::shapes::half as Length;
+// CHECK: the name `Length` is defined more than once
+// CHECK: the two imports refer to different items in the value namespace
+import root::shapes::Meters as Length;
+
+// CHECK: `root` is the name of the root module and cannot be the name of this import
+import root::shapes as root;
+// CHECK: `super` is the name of the parent module and cannot be the name of this import
+import root::shapes::Square as super;
+// CHECK: `core` is the name of a dependency and cannot be the name of this import
+import root::shapes::Color as core;

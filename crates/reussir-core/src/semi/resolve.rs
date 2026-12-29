@@ -21,6 +21,7 @@
 
 use reussir_syntax::kind::{Resolver, TokenKey};
 use rustc_hash::FxHashMap;
+use smallvec::{SmallVec, smallvec};
 
 use crate::semi::ty::DefId;
 
@@ -180,12 +181,8 @@ impl DefTable {
         scope: &FxHashMap<Box<[TokenKey]>, DefId>,
         name: TokenKey,
     ) -> Option<DefId> {
-        let mut path = self.module.clone();
-        path.push(name);
-        if let Some(&id) = scope.get(path.as_slice()) {
-            return Some(id);
-        }
-        scope.get([name].as_slice()).copied()
+        candidates(&self.module, &[PathSeg::Name(name)])
+            .find_map(|path| scope.get(path.as_slice()).copied())
     }
 
     /// Resolve a *qualified* type reference (see [`Self::resolve_qualified`]).
@@ -203,70 +200,21 @@ impl DefTable {
         self.resolve_qualified(&self.traits, segs, name)
     }
 
-    /// Resolve `segs::name` against the current module:
-    ///
-    /// * A path led by `root::` resolves against the package root (the first
-    ///   segment of the current module); one led by `super::`s pops that many
-    ///   trailing segments off the current module. The keyword run must be a
-    ///   prefix; popping past the root fails.
-    /// * Any other path is tried **absolute**, then **relative to the current
-    ///   module**, then **relative to the package root** — first hit wins.
+    /// Resolve `segs::name` against the current module; see [`candidates`].
     fn resolve_qualified(
         &self,
         scope: &FxHashMap<Box<[TokenKey]>, DefId>,
         segs: &[PathSeg],
         name: TokenKey,
     ) -> Option<DefId> {
-        let plain = |segs: &[PathSeg]| -> Option<Vec<TokenKey>> {
-            segs.iter()
-                .map(|s| match s {
-                    PathSeg::Name(k) => Some(*k),
-                    // `root`/`super` past the leading position do not nest.
-                    PathSeg::Root | PathSeg::Super => None,
-                })
-                .collect()
-        };
-        match segs {
-            [PathSeg::Root, rest @ ..] => {
-                let rest = plain(rest)?;
-                let mut path: Vec<TokenKey> = self.module.first().copied().into_iter().collect();
-                path.extend(rest);
-                path.push(name);
-                scope.get(path.as_slice()).copied()
-            }
-            [PathSeg::Super, ..] => {
-                let supers = segs.iter().take_while(|s| **s == PathSeg::Super).count();
-                let rest = plain(&segs[supers..])?;
-                // Each `super` pops one level; popping past the package root
-                // is unresolvable.
-                if supers > self.module.len() {
-                    return None;
-                }
-                let mut path = self.module[..self.module.len() - supers].to_vec();
-                path.extend(rest);
-                path.push(name);
-                scope.get(path.as_slice()).copied()
-            }
-            _ => {
-                let segs = plain(segs)?;
-                let mut absolute = segs.clone();
-                absolute.push(name);
-                if let Some(&id) = scope.get(absolute.as_slice()) {
-                    return Some(id);
-                }
-                let mut in_module = self.module.clone();
-                in_module.extend_from_slice(&segs);
-                in_module.push(name);
-                if let Some(&id) = scope.get(in_module.as_slice()) {
-                    return Some(id);
-                }
-                let root = self.module.first().copied()?;
-                let mut in_root = vec![root];
-                in_root.extend_from_slice(&segs);
-                in_root.push(name);
-                scope.get(in_root.as_slice()).copied()
-            }
-        }
+        let path = [segs, &[PathSeg::Name(name)]].concat();
+        candidates(&self.module, &path).find_map(|path| scope.get(path.as_slice()).copied())
+    }
+
+    /// The module path of each item, with the paths of its parent modules.
+    pub fn modules(&self) -> impl Iterator<Item = &[TokenKey]> + '_ {
+        let paths = self.defs.iter().map(|info| info.path.0.as_slice());
+        paths.flat_map(|path| (1..path.len()).map(|len| &path[..len]))
     }
 
     /// Every record name (the item's own, unqualified name) in the type
@@ -329,6 +277,44 @@ impl DefTable {
     pub fn path(&self, def: DefId) -> &QualifiedPath {
         &self.defs[def.0 as usize].path
     }
+}
+
+/// The absolute paths that `path` can mean in `module`, in the order of the
+/// lookup. The first one that names an item wins.
+///
+/// * A path led by `root::` starts at the package root (the first segment of
+///   the module); one led by `super::`s pops that many trailing segments off
+///   the module. The keyword run must be a prefix; popping past the root
+///   fails.
+/// * A bare name is tried in the module, then at the crate root.
+/// * Any other path is tried **absolute**, then **relative to the module**,
+///   then **relative to the package root**.
+pub(super) fn candidates(
+    module: &[TokenKey],
+    path: &[PathSeg],
+) -> impl Iterator<Item = Vec<TokenKey>> {
+    let root = &module[..module.len().min(1)];
+    let (starts, rest): (SmallVec<[&[TokenKey]; 3]>, _) = match path {
+        [PathSeg::Root, rest @ ..] => (smallvec![root], rest),
+        [PathSeg::Super, ..] => {
+            let supers = path.iter().take_while(|s| **s == PathSeg::Super).count();
+            let parent = module.len().checked_sub(supers).map(|len| &module[..len]);
+            (parent.into_iter().collect(), &path[supers..])
+        }
+        [_] => (smallvec![module, &[][..]], path),
+        _ => (smallvec![&[][..], module, root], path),
+    };
+    starts.into_iter().filter_map(move |start| {
+        let mut path = start.to_vec();
+        for seg in rest {
+            match seg {
+                PathSeg::Name(name) => path.push(*name),
+                // `root`/`super` past the leading position do not nest.
+                PathSeg::Root | PathSeg::Super => return None,
+            }
+        }
+        Some(path)
+    })
 }
 
 #[cfg(test)]

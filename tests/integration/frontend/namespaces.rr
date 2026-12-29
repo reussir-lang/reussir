@@ -10,3 +10,10 @@
 // RUN:   | %FileCheck %S/namespaces/constructors.rr
 // RUN: %not %rrc %S/namespaces/constructors_errors.rr --package-name app --emit hir -o - 2>&1 \
 // RUN:   | %FileCheck %S/namespaces/constructors_errors.rr
+
+// RUN: %rrc %S/namespaces/imports.rr --package-name app --emit hir --no-source-locations -o - \
+// RUN:   | %FileCheck %S/namespaces/imports.rr
+// RUN: %not %rrc %S/namespaces/imports_errors.rr --package-name app --emit hir -o - 2>&1 \
+// RUN:   | %FileCheck %S/namespaces/imports_errors.rr
+// RUN: %rrc %S/namespaces/import_patterns.rr --package-name app --emit hir --no-source-locations -o - \
+// RUN:   | %FileCheck %S/namespaces/import_patterns.rr

@@ -1,0 +1,50 @@
+// An imported name alone in a pattern is a constructor only if the import gives
+// a constructor without braces. The rule is the same in `let` and in `match`.
+
+mod shapes;
+
+enum [value] Light { Green, Red }
+enum [value] Only { One }
+struct [value] Marker;
+
+import root::Light::Red as stop;
+import root::Only::One as single;
+import root::Marker as mark;
+
+// CHECK-LABEL: fn #app::constructors(
+// CHECK-NOT: (single) =
+// CHECK-NOT: (mark) =
+// CHECK: (n) =
+fn constructors(value: (Only, Marker, i64)) -> i64 {
+    let (single, mark, n) = value;
+    let single = value.0;
+    let mark = value.1;
+    n
+}
+
+// CHECK-LABEL: fn #app::select(
+// CHECK: #0 => {
+// CHECK-NEXT: => 2 : i64
+// CHECK: #1 => {
+// CHECK-NEXT: => 1 : i64
+fn select(light: Light) -> i64 { match light { stop => 1, Green => 2 } }
+
+// The import gives only a function, so the pattern is the variant.
+import root::shapes::square as Circle;
+enum [value] Shape { Empty, Circle }
+
+// CHECK-LABEL: fn #app::variant(
+// CHECK: #0 => {
+// CHECK-NEXT: => 2 : i64
+// CHECK: #1 => {
+// CHECK-NEXT: #app::shapes::square(1
+fn variant(shape: Shape) -> i64 { match shape { Circle => Circle(1).side, Empty => 2 } }
+
+// The imports give a struct with braces and a function, so the pattern is a new
+// variable.
+import root::shapes::Square as tile;
+import root::shapes::square as tile;
+
+// CHECK-LABEL: fn #app::variable(
+// CHECK: (tile) =
+fn variable(n: i64) -> i64 { let tile = n; match tile { tile => tile } }

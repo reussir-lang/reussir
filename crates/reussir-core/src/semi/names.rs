@@ -47,6 +47,9 @@ pub(super) enum ItemKind {
         braces: bool,
     },
     Enum,
+    Variant {
+        braces: bool,
+    },
     Trait,
     Function,
 }
@@ -74,6 +77,12 @@ impl From<&RecordFields<'_>> for ItemKind {
 }
 
 impl ItemKind {
+    pub(super) fn variant<N>(form: &surface::CtorForm<N>) -> Self {
+        Self::Variant {
+            braces: matches!(form, surface::CtorForm::Named(_)),
+        }
+    }
+
     pub(super) fn namespaces(self) -> Namespaces {
         match self {
             Self::Module => Namespaces::MODULE,
@@ -81,6 +90,8 @@ impl ItemKind {
             Self::Struct { braces: true } | Self::Enum | Self::Trait => {
                 Namespaces::MODULE | Namespaces::TYPE
             }
+            Self::Variant { braces: false } => Namespaces::TYPE | Namespaces::VALUE,
+            Self::Variant { braces: true } => Namespaces::TYPE,
             Self::Function => Namespaces::VALUE,
         }
     }
@@ -90,6 +101,7 @@ impl ItemKind {
             Self::Module => "module",
             Self::Struct { .. } => "struct",
             Self::Enum => "enum",
+            Self::Variant { .. } => "variant",
             Self::Trait => "trait",
             Self::Function => "function",
         }
@@ -103,10 +115,10 @@ impl ItemKind {
         }
     }
 
-    /// The table that declares the item. A module has none.
+    /// The table that declares the item. A module and a variant have none.
     fn def_kind(self) -> Option<DefKind> {
         match self {
-            Self::Module => None,
+            Self::Module | Self::Variant { .. } => None,
             Self::Struct { .. } | Self::Enum => Some(DefKind::Record),
             Self::Trait => Some(DefKind::Trait),
             Self::Function => Some(DefKind::Function),
@@ -150,14 +162,23 @@ pub(super) struct Definition {
     pub item: Item,
 }
 
+/// The items of a run by their absolute paths.
+pub(super) type Names<'d> = FxHashMap<&'d [TokenKey], Vec<Item>>;
+
 impl Elaborator<'_, '_> {
     /// Report each definition with a name that has a different meaning in one
     /// of its namespaces. Runs before the items are declared, so the tables
     /// hold only the items of earlier inputs of a session.
-    pub(super) fn check_definitions(&mut self, definitions: &[Definition]) {
-        let mut names: FxHashMap<&[TokenKey], Vec<Item>> = FxHashMap::default();
+    /// Returns the items by their paths.
+    pub(super) fn check_definitions<'d>(&mut self, definitions: &'d [Definition]) -> Names<'d> {
+        let mut names = Names::default();
         for Definition { name, path, item } in definitions {
             let same_name = names.entry(path).or_default();
+            // The name of a variant is in its enum, not in a module.
+            if matches!(item.kind, ItemKind::Variant { .. }) {
+                same_name.push(*item);
+                continue;
+            }
             self.set_current_file(item.file);
             self.check_special_name(*name, item);
             // An item without a span comes from the compiler, and a program
@@ -171,6 +192,7 @@ impl Elaborator<'_, '_> {
             }
             same_name.push(*item);
         }
+        names
     }
 
     /// The items in the tables with the absolute path `path`.
@@ -185,8 +207,19 @@ impl Elaborator<'_, '_> {
         let function = self.defs.lookup_function(path);
         let function = function.and_then(|def| self.functions.get(&def));
         let function = function.map(|f| (ItemKind::Function, f.file, f.span));
-        let items = [record, trait_, function].into_iter().flatten();
+        let items = [record, trait_, function, self.declared_variant(path)];
+        let items = items.into_iter().flatten();
         items.map(|(kind, file, span)| Item { kind, file, span })
+    }
+
+    fn declared_variant(&self, path: &[TokenKey]) -> Option<(ItemKind, FileId, Option<Span>)> {
+        let (name, parent) = path.split_last()?;
+        let record = self.records.get(&self.defs.lookup_record(parent)?)?;
+        let Some(RecordFields::Variants(variants)) = &record.fields else {
+            return None;
+        };
+        let variant = variants.iter().find(|v| v.name == *name)?;
+        Some((ItemKind::variant(&variant.form), record.file, record.span))
     }
 
     /// Report an item in the module namespace with a name that refers to a

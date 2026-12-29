@@ -22,6 +22,7 @@ use crate::utils::string::StringUniqifier;
 use super::fulfill::FulfillCtxt;
 use super::hir;
 use super::hir::{ExprId, Function, InlineMode, VarId};
+use super::imports::ImportBinding;
 use super::names::{Definition, Item, ItemKind};
 
 /// The capability a record declares by default. (Per-use [`crate::semi::ty::Flexivity`]
@@ -89,16 +90,6 @@ enum FfiSpec {
     /// `#[ffi(rust = "path")]` — an opaque record aliasing the Rust type
     /// at `path` (a `#[repr(transparent)]` wrapper over `reussir_rt`'s `Rc`).
     Opaque(String),
-}
-
-/// One `import` binding: within `file`, reference paths headed by `name`
-/// expand through `path` (see [`Elaborator::expand_path`] and
-/// *agentic-note*: design-import).
-#[derive(Clone, Debug)]
-pub struct ImportBinding {
-    pub file: FileId,
-    pub name: TokenKey,
-    pub path: surface::Path,
 }
 
 /// Render `reports` to stderr with source-caret context and return whether any
@@ -591,8 +582,8 @@ pub struct Elaborator<'a, 'tcx> {
     pub ffi_imports: FxHashMap<DefId, FfiImport>,
     /// File-scoped `import` path bindings, in declaration order (see
     /// *agentic-note*: design-import). Append-only so checkpoint/rollback
-    /// restores it by truncation; lookups scan backwards filtered by the
-    /// current file — files hold a handful of bindings at most.
+    /// restores it by truncation; lookups scan it filtered by the current
+    /// file — files hold a handful of bindings at most.
     pub imports: Vec<ImportBinding>,
     pub generics: Vec<GenericInfo>,
     pub strings: StringUniqifier,
@@ -659,6 +650,8 @@ pub struct Elaborator<'a, 'tcx> {
     /// trait's implicit `Self` generic (interned once at construction; the
     /// scan passes have no interner).
     pub(super) self_name: TokenKey,
+    /// `root`, the first name of a path from the root module.
+    pub(super) root_name: TokenKey,
     /// The prelude's name → lang-item table (`PartialEq` … `Ordering`),
     /// interned at construction like `self_name`. Bare-name resolution
     /// falls back through it ([`Elaborator::prelude_lookup`]), so items
@@ -727,6 +720,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let fallback = Builtins::register(&mut traits, &mut defs, &mut handle, tcx);
         let lang = crate::semi::lang::LangItems::new(fallback);
         let self_name = interner.intern("Self");
+        let root_name = interner.intern("root");
         let prelude_names = {
             use crate::semi::lang::LangItem;
             [
@@ -786,6 +780,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             self_alias: None,
             self_assoc_tys: Vec::new(),
             self_name,
+            root_name,
             prelude_names,
             cmp_method_names,
             tuple_temp_name: interner.intern("_tuple"),
@@ -1221,99 +1216,22 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         path
     }
 
-    /// Declare one `import` binding for `file`. Rejects the reserved path
-    /// heads (`core`, `root`, `super`) and a duplicate name within the same
-    /// file.
-    pub(super) fn declare_import(&mut self, decl: &surface::ImportDecl, file: FileId) {
-        let name = decl.name.value;
-        let shown = self.sym(name);
-        if matches!(shown, "core" | "root" | "super") {
-            self.error(
-                Some(decl.name.span()),
-                format!("`{shown}` is a reserved path head and cannot be bound by an import"),
-            );
-            return;
-        }
-        // Extern package heads are reserved the same way: a binding shadowing
-        // one would silently reroute every `dep::…` reference in the file.
-        if self.extern_heads.contains(&name) {
-            self.error(
-                Some(decl.name.span()),
-                format!("`{shown}` names a loaded extern package and cannot be bound by an import"),
-            );
-            return;
-        }
-        if self
-            .imports
-            .iter()
-            .any(|b| b.file == file && b.name == name)
-        {
-            self.error(
-                Some(decl.name.span()),
-                format!("`{shown}` is already bound by an earlier import in this file"),
-            );
-            return;
-        }
-        self.imports.push(ImportBinding {
-            file,
-            name,
-            path: decl.path.clone(),
-        });
-    }
-
-    /// Expand a reference path through the current file's `import` bindings:
-    /// a bound *first segment* is replaced by the binding's target path; a
-    /// bound *bare name* is replaced by the target outright. Expansion
-    /// iterates so a binding may target another binding; a self-referential chain
-    /// abandons expansion entirely (returns `None`), so the reference fails
-    /// resolution with the ordinary diagnostic on the path *as written*.
-    /// Returns `None` when nothing applies, so callers keep borrowing the
-    /// original path in the common case.
-    pub(super) fn expand_path(&self, path: &surface::Path) -> Option<surface::Path> {
-        let binding = |name: TokenKey| {
-            self.imports
-                .iter()
-                .rev()
-                .find(|b| b.file == self.current_file && b.name == name)
-                .map(|b| &b.path)
-        };
-        let mut expanded: Option<surface::Path> = None;
-        let mut visited: smallvec::SmallVec<[TokenKey; 4]> = smallvec::SmallVec::new();
-        loop {
-            let p = expanded.as_ref().unwrap_or(path);
-            let head = p.segments.first().copied().unwrap_or(p.basename);
-            let Some(target) = binding(head) else { break };
-            if visited.contains(&head) {
-                return None;
-            }
-            visited.push(head);
-            expanded = Some(if p.segments.is_empty() {
-                target.clone()
-            } else {
-                let mut segments = target.segments.clone();
-                segments.push(target.basename);
-                segments.extend(p.segments[1..].iter().copied());
-                surface::Path {
-                    basename: p.basename,
-                    segments,
-                }
-            });
-        }
-        expanded
-    }
-
     /// Classify a reference path's qualifier segments: the `root`/`super`
     /// module keywords (by their interned text) or ordinary names.
     pub(super) fn classify_segs(&self, path: &surface::Path) -> Vec<crate::semi::resolve::PathSeg> {
-        use crate::semi::resolve::PathSeg;
         path.segments
             .iter()
-            .map(|&k| match self.sym(k) {
-                "root" => PathSeg::Root,
-                "super" => PathSeg::Super,
-                _ => PathSeg::Name(k),
-            })
+            .map(|&k| self.classify_seg(k))
             .collect()
+    }
+
+    pub(super) fn classify_seg(&self, name: TokenKey) -> crate::semi::resolve::PathSeg {
+        use crate::semi::resolve::PathSeg;
+        match self.sym(name) {
+            "root" => PathSeg::Root,
+            "super" => PathSeg::Super,
+            _ => PathSeg::Name(name),
+        }
     }
 
     /// Render a reference path as the user wrote it (`a::b::name`).
@@ -1395,7 +1313,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
 
     /// Resolve a value (function) reference; see [`Self::resolve_record_ref`].
     pub(super) fn resolve_function_ref(&self, path: &surface::Path) -> Option<DefId> {
-        let expanded = self.expand_path(path);
+        let expanded = self.expand_function_path(path);
         let path = expanded.as_ref().unwrap_or(path);
         if self.extern_head(path).is_some() {
             return self.resolve_extern(path, DefKind::Function);
@@ -1504,7 +1422,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// failure, so the caller keeps its ordinary not-found report and a
     /// private hit stays distinguishable from a missing one.
     pub(super) fn extern_private_msg(&self, path: &surface::Path, kind: DefKind) -> Option<String> {
-        let expanded = self.expand_path(path);
+        let expanded = match kind {
+            DefKind::Function => self.expand_function_path(path),
+            DefKind::Record | DefKind::Trait => self.expand_path(path),
+        };
         let path = expanded.as_ref().unwrap_or(path);
         let head = self.extern_head(path)?;
         let def = self.lookup_extern(path, kind)?;
@@ -2334,6 +2255,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let mut impls = Vec::new();
         let mut trait_decls = Vec::new();
         let mut definitions = Vec::new();
+        let first_import = self.imports.len();
         for (file, module, program) in files {
             for stmt in *program {
                 let scope = Scope {
@@ -2367,8 +2289,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 {
                     self.error(span, "`#[launch]` requires a placement marker struct");
                 }
-                let mut define = |kind, name| {
+                let mut define = |kind, record: Option<TokenKey>, name| {
                     let mut path = module.clone();
+                    path.extend(record);
                     path.push(name);
                     let file = *file;
                     let item = Item { kind, file, span };
@@ -2376,7 +2299,13 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 };
                 match stmt.kind() {
                     surface::StmtKind::Record(mut rec) => {
-                        define((&rec.fields).into(), rec.name);
+                        define((&rec.fields).into(), None, rec.name);
+                        if let surface::RecordFields::Variants(variants) = &rec.fields {
+                            for variant in variants.iter().map(|v| &v.value) {
+                                let kind = ItemKind::variant(&variant.form);
+                                define(kind, Some(rec.name), variant.name);
+                            }
+                        }
                         rec.placement = self.placement_attr(&attrs, &rec);
                         rec.launch = self.launch_attr(&attrs, &rec);
                         self.validate_transform_anchor(&attrs, None);
@@ -2389,7 +2318,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                         records.push((rec, span, scope, ffi, lang));
                     }
                     surface::StmtKind::Function(func) => {
-                        define(ItemKind::Function, func.name);
+                        define(ItemKind::Function, None, func.name);
                         let anchor =
                             self.validate_transform_anchor(&attrs, Some(func.body.is_some()));
                         let is_import = self.validate_ffi_function(&func, ffi, span);
@@ -2417,13 +2346,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     // `mod` declarations drive package *discovery* (the driver
                     // maps them to files before elaboration); here they only
                     // give a name.
-                    surface::StmtKind::Mod(_, name) => define(ItemKind::Module, name),
-                    // Bindings register during this scan — before any
-                    // resolution — so they apply file-wide regardless of
-                    // declaration order.
+                    surface::StmtKind::Mod(_, name) => define(ItemKind::Module, None, name),
                     surface::StmtKind::Import(decls) => {
                         for decl in &decls {
-                            self.declare_import(decl, *file);
+                            self.declare_import(decl, *file, module);
                         }
                     }
                     surface::StmtKind::Transform(script) => {
@@ -2435,7 +2361,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     }
                     surface::StmtKind::Impl(ib) => impls.push((ib, span, scope)),
                     surface::StmtKind::Trait(td) => {
-                        define(ItemKind::Trait, td.name);
+                        define(ItemKind::Trait, None, td.name);
                         self.validate_transform_anchor(&attrs, None);
                         self.reject_ffi_attr(ffi, span);
                         let lang = self.lang_attr(&attrs, span);
@@ -2463,7 +2389,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 }
             }
         }
-        self.check_definitions(&definitions);
+        let names = self.check_definitions(&definitions);
+        let modules = files.iter().map(|(_, module, _)| module.as_slice());
+        self.resolve_imports(&names, modules.collect());
+        self.check_imports(first_import);
         // The comparison tower must exist before any bound resolves. A batch
         // that declares one of its traits — `core` compiling itself —
         // suppresses the fallback wholesale: its own `#[lang]` declarations
