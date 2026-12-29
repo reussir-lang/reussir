@@ -465,6 +465,14 @@ pub struct VarDef<'tcx> {
 pub struct VarEnv<'tcx> {
     defs: Vec<VarDef<'tcx>>,
     scope: Vec<(TokenKey, VarId)>,
+    in_patterns: Vec<PatternVar>,
+}
+
+/// A variable that a pattern makes, for `Elaborator::check_pattern_names`.
+pub(super) struct PatternVar {
+    pub id: VarId,
+    /// The short form `{ x }` of a field makes the variable.
+    pub short_field: bool,
 }
 
 impl<'tcx> VarEnv<'tcx> {
@@ -473,6 +481,23 @@ impl<'tcx> VarEnv<'tcx> {
         self.defs.push(VarDef { name, ty, span });
         self.scope.push((name, id));
         id
+    }
+
+    /// Allocate a variable that a pattern makes.
+    pub(super) fn fresh_in_pattern(
+        &mut self,
+        name: TokenKey,
+        ty: Ty<'tcx>,
+        span: Option<Span>,
+        short_field: bool,
+    ) -> VarId {
+        let id = self.fresh(name, ty, span);
+        self.in_patterns.push(PatternVar { id, short_field });
+        id
+    }
+
+    pub(super) fn take_in_patterns(&mut self) -> Vec<PatternVar> {
+        std::mem::take(&mut self.in_patterns)
     }
 
     /// Allocate a compiler temporary without introducing a source-visible name.
@@ -517,6 +542,7 @@ impl<'tcx> VarEnv<'tcx> {
     fn reset(&mut self) {
         self.defs.clear();
         self.scope.clear();
+        self.in_patterns.clear();
     }
 }
 

@@ -76,7 +76,7 @@ use crate::utils::string::StringToken;
 
 use super::check::{Constructor, free_vars};
 use super::constructor::{CtorUse, tuple_indices};
-use super::ctxt::{Elaborator, RecordFields};
+use super::ctxt::{Elaborator, PatternVar, RecordFields, VarDef};
 use super::hir::{DecisionTree, Expr, ExprKind, IntRange, PatVarRef, SwitchCases, VarId};
 
 /// A head constructor: what a (refutable) pattern tests for at an occurrence.
@@ -521,6 +521,46 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
     }
 
+    /// Check the names of the new variables when inference is complete. The
+    /// lookup of a name uses the type that is known at the pattern, and the
+    /// short form of a field does not look up its name. In these two cases, a
+    /// variable with the name of a constructor would silently agree with each
+    /// value.
+    pub(super) fn check_pattern_names(&mut self) {
+        for PatternVar { id, short_field } in self.vars.take_in_patterns() {
+            let VarDef { name, ty, span } = self.vars.def(id).clone();
+            let shown = self.sym(name);
+            if self.names_constructor(name, ty) {
+                let message = if short_field {
+                    format!(
+                        "the short form of a field makes a new variable, but `{shown}` is a \
+                         constructor; write `{shown}: name` to give the variable a different name"
+                    )
+                } else {
+                    let ty = self.infer.resolve(ty);
+                    format!(
+                        "`{shown}` is a variant of `{}`, but the type of the value is not \
+                         known at this pattern; give the value a type before the pattern",
+                        self.ty_display(ty)
+                    )
+                };
+                self.error(span, message);
+            } else if !short_field
+                && shown
+                    .trim_start_matches('_')
+                    .starts_with(char::is_uppercase)
+            {
+                self.warn(
+                    span,
+                    format!(
+                        "`{shown}` is a new variable, because there is no constructor with this \
+                         name; start the name of a variable with a lowercase letter"
+                    ),
+                );
+            }
+        }
+    }
+
     /// A let binding projects each variable from a single evaluation of the
     /// value. Returns the variables of the pattern.
     pub(super) fn bind_let_pattern(
@@ -635,8 +675,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 self.check_ctor_pat(&surface::CtorPat::from(*name), span, ty)
             }
             PatternKind::Ident(name) | PatternKind::Bind(name) => {
-                let var = self.vars.fresh(*name, ty, span);
-                Pat::Bind(var)
+                let short_field = matches!(kind, PatternKind::Bind(_));
+                Pat::Bind(self.vars.fresh_in_pattern(*name, ty, span, short_field))
             }
             PatternKind::Const(c) => self.check_const_pat(c, span, ty),
             PatternKind::Ctor(ctor) => self.check_ctor_pat(ctor, span, ty),
