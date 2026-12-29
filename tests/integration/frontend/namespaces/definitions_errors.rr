@@ -1,0 +1,33 @@
+// A trait and a record are both in the type namespace. A module, a trait and a
+// record are all in the module namespace.
+
+mod m;
+
+// CHECK: the name `m` is defined more than once
+// CHECK: mod m;
+// CHECK: the module `m` is defined here
+// CHECK: the module and the struct are both in the module namespace
+struct m { x: i64 }
+
+trait Shape { }
+
+// CHECK: the name `Shape` is defined more than once
+// CHECK: trait Shape { }
+// CHECK: the trait `Shape` is defined here
+// CHECK: the trait and the enum are both in the type namespace
+enum Shape { Circle }
+
+struct Area { x: i64 }
+
+// CHECK: the name `Area` is defined more than once
+// CHECK: struct Area { x: i64 }
+// CHECK: the struct `Area` is defined here
+// CHECK: the struct and the trait are both in the type namespace
+trait Area { }
+
+// CHECK: `root` is the name of the root module and cannot be the name of this struct
+struct root { x: i64 }
+// CHECK: `super` is the name of the parent module and cannot be the name of this trait
+trait super { }
+// CHECK: `core` is the name of a dependency and cannot be the name of this enum
+enum core { A }

@@ -3515,6 +3515,7 @@ name = "reussir-core"
 version = "0.1.0"
 dependencies = [
  "atuin-nucleo-matcher",
+ "bitflags 2.13.0",
  "blake3",
  "ena",
  "fixedbitset 0.5.7",

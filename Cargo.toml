@@ -72,6 +72,8 @@ fixedbitset = "0.5.7"
 # Small-size-optimized vectors: arity-bounded surface-AST lists (path segments,
 # argument/type-parameter lists) stay inline and skip heap allocation.
 smallvec = "1.15"
+# Typed sets of flags, such as the namespaces that contain a name.
+bitflags = "2.13"
 # Fenwick (binary-indexed) tree: O(log n) point-update + prefix-count, used to
 # keep the v0 Punycode encoder's per-occurrence "code points placed to the left"
 # query sub-linear, so Bootstring encoding is O(n log n) rather than O(n²).
