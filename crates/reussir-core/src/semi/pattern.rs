@@ -66,6 +66,8 @@
 //! `bindings` therefore tell code generation where in the scrutinee to read each
 //! bound variable.
 
+use reussir_syntax::kind::TokenKey;
+
 use crate::literal::Integer;
 use crate::semi::infer::Instantiation;
 use crate::semi::ty::{BigIntTy, Flexivity, Ty, TyKind};
@@ -147,6 +149,15 @@ enum Pat<'tcx> {
 impl Pat<'_> {
     fn is_ctor(&self) -> bool {
         matches!(self, Pat::Ctor { .. })
+    }
+
+    /// Append the variables that this pattern makes.
+    fn variables(&self, out: &mut Vec<VarId>) {
+        match self {
+            Pat::Wild => {}
+            Pat::Bind(var) => out.push(*var),
+            Pat::Ctor { fields, .. } => fields.iter().for_each(|f| f.variables(out)),
+        }
     }
 }
 
@@ -371,7 +382,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 let def = self.vars.def(v).clone();
                 self.vars.fresh(def.name, scrut_ty, def.span)
             });
-            let p = self.check_pattern(pat, scrut_ty, "match");
+            let (p, _) = self.check_pattern(&pat.kind(), Some(pat.span()), scrut_ty, "match");
             let guard = pat.guard().map(|g| {
                 let bool_ty = self.tcx.mk_bool();
                 self.check_expr(&g, bool_ty)
@@ -442,15 +453,20 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
 
     // ----- pattern type-checking -----
 
+    /// Check a full pattern and return its variables too.
     fn check_pattern(
         &mut self,
-        pattern: &surface::Pattern,
+        pattern: &PatternKind,
+        span: Option<Span>,
         ty: Ty<'tcx>,
         context: &str,
-    ) -> Pat<'tcx> {
-        let span = Some(pattern.span());
+    ) -> (Pat<'tcx>, Vec<VarId>) {
+        let pat = self.check_pat(pattern, span, ty);
+        let mut variables = Vec::new();
+        pat.variables(&mut variables);
         let mut seen = rustc_hash::FxHashSet::default();
-        for name in pattern.binding_names() {
+        for &var in &variables {
+            let name = self.vars.def(var).name;
             if !seen.insert(name) {
                 self.error(
                     span,
@@ -461,20 +477,63 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 );
             }
         }
-        self.check_pat(&pattern.kind(), span, ty)
+        (pat, variables)
     }
 
-    /// A let binding projects each variable from a single evaluation of the value.
+    /// Whether `name` alone in a pattern for a value of the type `ty` is a
+    /// constructor: a variant of `ty`, or else a constructor in the value names
+    /// of the module. Each other name is a new variable.
+    pub(super) fn names_constructor(&mut self, name: TokenKey, ty: Ty<'tcx>) -> bool {
+        self.has_variant(ty, name) || self.is_value_constructor(name)
+    }
+
+    fn has_variant(&mut self, ty: Ty<'tcx>, name: TokenKey) -> bool {
+        let ty = self.peel_arc(ty);
+        if matches!(ty.kind(), TyKind::Nullable(_)) {
+            return matches!(self.sym(name), "NonNull" | "Null");
+        }
+        let Some((def, _)) = self.ctor_enum(ty) else {
+            return false;
+        };
+        let fields = self.records.get(&def).and_then(|r| r.fields.as_ref());
+        matches!(fields, Some(RecordFields::Variants(vs)) if vs.iter().any(|v| v.name == name))
+    }
+
+    /// Whether `name` alone is a structure or an imported variant whose
+    /// definition has no braces. A definition with braces is only a type name.
+    fn is_value_constructor(&self, name: TokenKey) -> bool {
+        let path = surface::Path::from(name);
+        let expanded = self.expand_path(&path);
+        let fields = |def| self.records.get(def).and_then(|r| r.fields.as_ref());
+        match self.lookup_ctor(expanded.as_ref().unwrap_or(&path)) {
+            Some(Constructor::Struct(def)) => matches!(
+                fields(&def),
+                Some(RecordFields::Unit | RecordFields::Unnamed(_))
+            ),
+            Some(Constructor::Variant(def, variant)) => matches!(
+                fields(&def),
+                Some(RecordFields::Variants(vs)) if vs
+                    .iter()
+                    .any(|v| v.name == variant && !matches!(v.form, CtorForm::Named(_)))
+            ),
+            Some(Constructor::Nullable | Constructor::Arc(_)) => true,
+            None => false,
+        }
+    }
+
+    /// A let binding projects each variable from a single evaluation of the
+    /// value. Returns the variables of the pattern.
     pub(super) fn bind_let_pattern(
         &mut self,
-        pattern: &surface::Pattern,
+        pattern: &PatternKind,
+        span: Option<Span>,
         root: VarId,
         ty: Ty<'tcx>,
         out: &mut Vec<Expr<'tcx>>,
-    ) {
-        let pat = self.check_pattern(pattern, ty, "destructuring");
-        let span = Some(pattern.span());
+    ) -> Vec<VarId> {
+        let (pat, variables) = self.check_pattern(pattern, span, ty, "destructuring");
         self.bind_product(&pat, root, &mut Vec::new(), span, out);
+        variables
     }
 
     fn bind_product(
@@ -572,7 +631,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     fields,
                 }
             }
-            PatternKind::Bind(name) => {
+            PatternKind::Ident(name) if self.names_constructor(*name, ty) => {
+                self.check_ctor_pat(&surface::CtorPat::from(*name), span, ty)
+            }
+            PatternKind::Ident(name) | PatternKind::Bind(name) => {
                 let var = self.vars.fresh(*name, ty, span);
                 Pat::Bind(var)
             }
@@ -639,7 +701,16 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     ) -> Pat<'tcx> {
         // Patterns on Arc use the inner record's constructors.
         let (ty, arced) = self.peel_arc_with_flag(ty);
-        let expanded = self.expand_path(&ctor.path);
+        // For a name alone, a variant of the enumeration has priority over an
+        // import with this name.
+        let own_variant = ctor.is_name_alone()
+            && !matches!(ty.kind(), TyKind::Nullable(_))
+            && self.has_variant(ty, ctor.path.basename);
+        let expanded = if own_variant {
+            None
+        } else {
+            self.expand_path(&ctor.path)
+        };
         let path = expanded.as_ref().unwrap_or(&ctor.path);
         let resolved = self.lookup_ctor(path);
         if matches!(resolved, Some(Constructor::Nullable)) {

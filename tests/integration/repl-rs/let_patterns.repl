@@ -1,0 +1,31 @@
+// REQUIRES: rrepl
+// RUN: %rrepl -i %s -lerror 2>&1 | %FileCheck %s
+
+// A `let` at the prompt reads its pattern as a `let` in a function does.
+struct [value] Marker;
+// CHECK: Definition added.
+
+let (Marker, count) = (Marker, 3)
+// CHECK: (count) = (3,) : (i64,)
+
+// A constructor alone makes no variable.
+let Marker = Marker
+// CHECK: () = () : ()
+
+let (true, count) = (false, 1)
+// CHECK: let destructuring requires an irrefutable pattern
+
+enum [value] Color { Red, green }
+// CHECK: Definition added.
+
+let green = Color::green
+// CHECK: let destructuring requires an irrefutable pattern
+
+let (X, green) = (Color::green, 5)
+// CHECK: (X, green) = (Color::green, 5) : (Color, i64)
+
+let Count = 4
+// CHECK: Count = 4 : i64
+
+count + green + Count
+// CHECK: 12 : i64

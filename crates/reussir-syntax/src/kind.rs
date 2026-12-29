@@ -213,7 +213,8 @@ pub enum SyntaxKind {
     Pattern,
     PatGuard,
     WildcardPat,
-    BindPat,
+    /// A name alone: a constructor or a new variable.
+    IdentPat,
     CtorPat,
     ConstPat,
     PatArgList,

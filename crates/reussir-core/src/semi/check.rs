@@ -464,7 +464,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 self.infer_while(bindings, condition, body, span)
             }
             surface::ExprKind::LetPattern(pat, ty, value) => {
-                self.infer_let_pattern(pat, ty.as_ref(), value, span)
+                self.infer_let_pattern(pat, ty.as_ref(), value, span).0
             }
             surface::ExprKind::If(c, t, f) => self.infer_if(c, t, f.as_ref(), span),
             surface::ExprKind::Let(name, ty, value) => {
@@ -809,7 +809,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
 
     /// (LET) `Γ ⊢ let name:ann = v ⇒ (Let{…} : Unit)`: with an annotation `(A, flex)`,
     /// `v ⇐ eval_flex(A)` and `Tv = eval_flex(A)`; without one, `v ⇒ Tv`. Binds
-    /// `name : Tv` into Γ for the rest of the enclosing sequence.
+    /// `name : Tv` into Γ for the rest of the enclosing sequence. If `name` is a
+    /// constructor for `Tv`, it is a pattern and binds nothing.
     fn infer_let(
         &mut self,
         name: &surface::Spanned<reussir_syntax::kind::TokenKey>,
@@ -829,6 +830,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             }
         };
         let name_span = Some(name.span());
+        if self.names_constructor(name.value, var_ty) {
+            let pattern = surface::PatternKind::Ident(name.value);
+            return self.destructure(&pattern, name_span, value, span).0;
+        }
         let var = self.vars.fresh(name.value, var_ty, name_span);
         let unit = self.tcx.mk_unit();
         self.mk_expr(
@@ -997,13 +1002,25 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         annotation: Option<&(surface::Type, bool)>,
         value: &surface::Expr,
         span: Option<Span>,
-    ) -> Expr<'tcx> {
+    ) -> (Expr<'tcx>, Vec<VarId>) {
         let value = if let Some((ty, flex)) = annotation {
             let ty = self.eval_type_flex(ty, *flex);
             self.check_expr(value, ty)
         } else {
             self.infer_expr(value)
         };
+        self.destructure(&pattern.kind(), Some(pattern.span()), value, span)
+    }
+
+    /// Bind the variables of `pattern` to the parts of `value`. Returns the
+    /// variables too.
+    pub(super) fn destructure(
+        &mut self,
+        pattern: &surface::PatternKind,
+        pattern_span: Option<Span>,
+        value: Expr<'tcx>,
+        span: Option<Span>,
+    ) -> (Expr<'tcx>, Vec<VarId>) {
         let ty = self.infer.resolve(value.ty);
         let name = self.tuple_temp_name;
         let root = self.vars.fresh_anonymous(name, ty);
@@ -1019,8 +1036,13 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             span,
         );
         let mut out = vec![bind];
-        self.bind_let_pattern(pattern, root, ty, &mut out);
-        self.mk_expr(ExprKind::Seq(out), unit, span)
+        let variables = self.bind_let_pattern(pattern, pattern_span, root, ty, &mut out);
+        // The text of a block with one expression is the expression alone.
+        let bind = match out.len() {
+            1 => out.remove(0),
+            _ => self.mk_expr(ExprKind::Seq(out), unit, span),
+        };
+        (bind, variables)
     }
 
     /// Binary operators synthesize:
