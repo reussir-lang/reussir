@@ -62,6 +62,13 @@ namespace reussir {
 inline constexpr llvm::StringRef kMustTailCallAttr = "reussir.musttail";
 inline constexpr llvm::StringRef kSanitizeAttr = "reussir.sanitize";
 
+// The marks of a `#[cold]` function on its `func.func`. FuncToLLVM moves
+// `llvm.cold` to the `llvm.func`, but it drops the `LLVM::CConvAttr` in
+// `llvm.CConv`: `reussir-convert-to-llvm` sets the convention of the function
+// and of its calls, if the target supports it.
+inline constexpr llvm::StringRef kColdAttr = "llvm.cold";
+inline constexpr llvm::StringRef kCConvAttr = "llvm.CConv";
+
 // Whether `op` is a manual count change (`unsafe` on `rc.inc`/`rc.dec`, or on
 // the `rc.fetch`/`rc.fetch_sub` of an expanded manual release). Ownership
 // optimizations must neither remove it nor pair it with a different count

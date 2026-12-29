@@ -235,6 +235,7 @@ BareName: &'input str = {
     "transform" => "transform",
     "transform_anchor" => "transform_anchor",
     "inline" => "inline",
+    "cold" => "cold",
     "import" => "import",
     "ffi" => "ffi",
     "texture" => "texture",
@@ -255,12 +256,13 @@ DebugName: Cow<'input, str> = {
 };
 
 Func: raw::Func =
-    <kernel:KernelAttr?> <a:("#" "[" "transform_anchor" "]")?> <inline:InlineAttr?> <p:"pub"?> <r:"regional"?>
+    <kernel:KernelAttr?> <a:("#" "[" "transform_anchor" "]")?> <inline:InlineAttr?> <cold:("#" "[" "cold" "]")?> <p:"pub"?> <r:"regional"?>
     "fn" "@" <symbol:Sym>
     "(" <params:Comma<Param>> ")" "->" <ret:Ty> <loc:ItemLoc?> <body:Body>
     => raw::Func {
         transform_anchor: a.is_some(),
         inline,
+        cold: cold.is_some(),
         kernel: kernel.is_some(),
         is_pub: p.is_some(),
         regional: r.is_some(),
@@ -640,6 +642,7 @@ extern {
         "transform" => Token::Transform,
         "transform_anchor" => Token::TransformAnchor,
         "inline" => Token::Inline,
+        "cold" => Token::Cold,
         "interface" => Token::Interface,
         "package" => Token::Package,
         "producer" => Token::Producer,

@@ -646,6 +646,8 @@ pub struct Function<'tcx> {
     pub is_kernel: bool,
     /// The mode of the `#[inline]` attribute, if the function has it.
     pub inline: Option<InlineMode>,
+    /// The function has the `#[cold]` attribute.
+    pub cold: bool,
     pub body: Option<Expr<'tcx>>,
     pub span: Option<Span>,
     /// The file the function is declared in; its spans (and its body's) index

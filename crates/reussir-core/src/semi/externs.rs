@@ -497,6 +497,7 @@ impl<'tcx> Elaborator<'_, 'tcx> {
                 is_regional: func.is_regional,
                 is_kernel: func.is_kernel,
                 inline: func.inline,
+                cold: func.cold,
                 body: func.body.as_ref().map(|b| remap.expr(b)),
                 span: func.span,
                 file: file_of(func.file),
@@ -519,6 +520,7 @@ impl<'tcx> Elaborator<'_, 'tcx> {
                 is_regional: function.is_regional,
                 is_kernel: function.is_kernel,
                 inline: function.inline,
+                cold: function.cold,
                 span: function.span,
                 file: function.file,
             });

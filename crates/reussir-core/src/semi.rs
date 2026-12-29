@@ -867,6 +867,28 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_cold_attributes() {
+        let reports = reports_of(
+            "#[cold(always)] fn with_arg() {}\n\
+             #[cold] fn declaration();\n\
+             trait T { #[cold] fn method(self: Self); }\n\
+             #[cold] #[cold] fn duplicate() {}\n\
+             #[cold] struct S {}\n\
+             #[cold] trait U {}",
+        );
+        let messages: Vec<&str> = reports.iter().map(|r| r.message.as_str()).collect();
+        for (expected, count) in [
+            ("takes no arguments", 1),
+            ("requires a function body", 2),
+            ("duplicate `#[cold]`", 1),
+            ("only valid on a function", 2),
+        ] {
+            let found = messages.iter().filter(|message| message.contains(expected));
+            assert_eq!(found.count(), count, "{expected:?}: {messages:#?}");
+        }
+    }
+
+    #[test]
     fn accepts_inline_modes() {
         let reports = reports_of(
             "#[inline] fn plain() {}\n\

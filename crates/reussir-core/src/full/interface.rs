@@ -397,7 +397,7 @@ mod tests {
             fn unreachable_helper(x: i64) -> i64 { x + 4 }
             pub fn api<T : Num>(x: T) -> i64 { mid(x) + bar(1) }
             pub fn ground(x: i64) -> i64 { from_ground(x) }
-            fn step(x: i64) -> i64 { x + 6 }
+            #[cold] fn step(x: i64) -> i64 { x + 6 }
             #[inline] pub fn small(x: i64) -> i64 { step(x) }
         ";
         with_tcx(|tcx| {
@@ -460,6 +460,11 @@ mod tests {
             );
             assert!(
                 text.contains("#[inline(normal)] pub fn #small(v0 (x): i64) -> i64 {"),
+                "{text}"
+            );
+            // A caller must know the convention of a prototype.
+            assert!(
+                text.contains("#[cold] fn #step(v0 (x): i64) -> i64;"),
                 "{text}"
             );
             assert!(!text.contains("unreachable_helper"), "{text}");

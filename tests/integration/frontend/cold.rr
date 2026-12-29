@@ -1,0 +1,95 @@
+// Calls of a `#[cold]` function are rare. On x86-64, but not on Windows, the
+// function has the calling convention `preserve_most`, thus a call changes few
+// registers of the caller. The definition, the declarations and all calls must
+// have the same convention.
+
+// The interface has the attribute on a prototype.
+// RUN: %rrc --package-root %S/cold_dep --package-name dep --emit rri -o %t.rri
+// RUN: %FileCheck %s --check-prefix=RRI < %t.rri
+// RRI-DAG: {{^}}#[cold] pub fn #dep::spread({{.*}};
+// RRI-DAG: {{^}}#[cold] pub fn #dep::scale<{{.*}} {
+// RRI-DAG: {{^}}pub fn #dep::plain({{.*}};
+
+// RUN: %rrc --package-root %S/cold_dep --package-name dep --target-triple x86_64-unknown-linux-gnu --emit llvm-ir -O none -o %t.dep.ll
+// RUN: %FileCheck %s --check-prefix=OWNER < %t.dep.ll
+// OWNER: define preserve_mostcc {{.*}} @_RNvC3dep6spread(i64 %{{[0-9]+}}) [[COLD:#[0-9]+]]
+// OWNER: attributes [[COLD]] = { {{.*}}cold
+
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --target-triple x86_64-unknown-linux-gnu --emit llvm-ir -O none -o %t.app.ll
+// RUN: %FileCheck %s --check-prefix=CALLER < %t.app.ll
+// RUN: %FileCheck %s --check-prefix=CONVENTION < %t.app.ll
+// CALLER-DAG: declare preserve_mostcc {{.*}} @_RNvC3dep6spread(i64) [[COLD:#[0-9]+]]
+// CALLER-DAG: define {{.*}}preserve_mostcc i64 @_RINvC3dep5scaleyE({{.*}} [[COLD]]
+// CALLER-DAG: define preserve_mostcc i64 @_RNvC3app3sum({{.*}} [[COLD]]
+// CALLER-DAG: define preserve_mostcc ptr @_RNvC3app5count({{.*}} [[COLD]]
+// CALLER-DAG: attributes [[COLD]] = { {{.*}}cold
+// CALLER-DAG: declare i64 @_RNvC3dep5plain(i64)
+
+// Each call has the convention, also the one in the trampoline, which has the C
+// convention.
+// CONVENTION-NOT: call {{(i64|ptr|\{.*\}|%.*)}} @_R{{(NvC3dep6spread|INvC3dep5scaleyE|NvC3app3sum|NvC3app5count)}}
+// CONVENTION: define i64 @cold_sum_ffi(i64 %{{[0-9]+}}, i64 %{{[0-9]+}})
+// CONVENTION: call preserve_mostcc i64 @_RNvC3app3sum(
+// CONVENTION-NOT: call {{(i64|ptr|\{.*\}|%.*)}} @_R{{(NvC3dep6spread|INvC3dep5scaleyE|NvC3app3sum|NvC3app5count)}}
+
+// LLVM does not compile the convention correctly for AArch64. The functions
+// have no specified convention there, and they stay cold.
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --target-triple aarch64-unknown-linux-gnu --emit llvm-ir -O none -o %t.aarch64.ll
+// RUN: %FileCheck %s --check-prefix=AARCH64 --implicit-check-not=preserve_mostcc < %t.aarch64.ll
+// AARCH64-DAG: declare {{.*}} @_RNvC3dep6spread({{.*}}) [[COLD:#[0-9]+]]
+// AARCH64-DAG: define i64 @_RNvC3app3sum({{.*}} [[COLD]]
+// AARCH64-DAG: attributes [[COLD]] = { {{.*}}cold
+
+// The textual MIR has the attribute, and gives the same code.
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit mir -o %t.mir
+// RUN: %FileCheck %s --check-prefix=MIR < %t.mir
+// MIR-DAG: #[cold] pub fn @_RNvC3dep6spread({{.*}};
+// MIR-DAG: #[cold] pub fn @_RNvC3app3sum({{.*}} {
+// RUN: %rrc %t.mir --target-triple x86_64-unknown-linux-gnu --emit llvm-ir -O none -o %t.mir.ll
+// RUN: %FileCheck %s --check-prefix=CALLER < %t.mir.ll
+
+// The program is correct in one unit and in many units.
+// RUN: %rrc --package-root %S/cold_dep --package-name dep -O none --relocation-mode pic -o %t.dep.o
+// RUN: %rrc %s --package-name app --extern dep=%t.rri -O none --relocation-mode pic -o %t.o
+// RUN: %cc %t.dep.o %t.o %S/cold.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.exe
+// RUN: %rrc --package-root %S/cold_dep --package-name dep -O aggressive --relocation-mode pic -o %t.dep.opt.o
+// RUN: %rrc %s --package-name app --extern dep=%t.rri -O aggressive --codegen-units 4 --relocation-mode pic -o %t.opt.o
+// RUN: %cc %t.dep.opt.o %t.opt.0.o %t.opt.1.o %t.opt.2.o %t.opt.3.o %S/cold.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe
+
+pub enum List { Nil, Cons(u64, List) }
+
+// A tail recursion through a constructor.
+#[cold]
+pub fn count(n: u64) -> List {
+    if n == 0 { List::Nil } else { List::Cons(n, count(n - 1)) }
+}
+
+fn total(list: List, sum: u64) -> u64 {
+    match list {
+        List::Nil => sum,
+        List::Cons(x, rest) => total(rest, sum + x)
+    }
+}
+
+#[cold]
+pub fn sum(x: u64, y: u64) -> u64 {
+    let quad = dep::spread(x);
+    quad.a + quad.b + quad.c + quad.d + dep::scale<u64>(y, 3) + total(count(y), 0)
+}
+
+// The values of the loop stay in registers across the calls.
+pub fn mixed(n: u64) -> u64 {
+    let (_, a, b, c) = while [left = n, a = 1, b = 2, c = 3] (left > 0) {
+        if left % 7 == 0 {
+            (left - 1, a + sum(left, b % 5), b, c)
+        } else {
+            (left - 1, a * 3 + c, b ^ a, dep::plain(c) + left)
+        }
+    };
+    (a ^ b) + c
+}
+
+extern "C" trampoline "cold_sum_ffi" = sum;
+extern "C" trampoline "cold_mixed_ffi" = mixed;

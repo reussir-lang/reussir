@@ -14,9 +14,11 @@
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::sync::Once;
 
+use llvm_sys::LLVMCallConv;
 use llvm_sys::core::{
     LLVMContextCreate, LLVMContextDispose, LLVMCreateMemoryBufferWithMemoryRangeCopy,
-    LLVMDisposeMessage, LLVMDisposeModule,
+    LLVMDisposeMessage, LLVMDisposeModule, LLVMGetFirstFunction, LLVMGetFunctionCallConv,
+    LLVMGetNextFunction,
 };
 use llvm_sys::error::{LLVMDisposeErrorMessage, LLVMErrorRef, LLVMGetErrorMessage};
 #[allow(deprecated)]
@@ -68,6 +70,24 @@ unsafe extern "C" {
 /// error when it does not.
 fn has_tpde() -> bool {
     reussir_backend::features::enabled("tpde")
+}
+
+/// Whether TPDE has the calling convention of each function that `module`
+/// defines or declares. It rejects a call with a different convention, but it
+/// compiles a definition as a C function without an error.
+unsafe fn tpde_supports_conventions(module: LLVMModuleRef) -> bool {
+    unsafe {
+        let first = LLVMGetFirstFunction(module);
+        std::iter::successors((!first.is_null()).then_some(first), |&function| {
+            let next = LLVMGetNextFunction(function);
+            (!next.is_null()).then_some(next)
+        })
+        .all(|function| {
+            let convention = LLVMGetFunctionCallConv(function);
+            convention == LLVMCallConv::LLVMCCallConv as u32
+                || convention == LLVMCallConv::LLVMFastCallConv as u32
+        })
+    }
 }
 
 // LLJIT codegen requires the native target to be initialized, exactly once.
@@ -337,7 +357,8 @@ impl OrcJit {
     ///
     /// For [`OptLevel::Tpde`] the module is compiled to an object file by TPDE
     /// and added directly; otherwise the Reussir LLVM pass pipeline runs and the
-    /// IR module is handed to the default `LLJIT` compiler.
+    /// IR module is handed to the default `LLJIT` compiler. LLVM also compiles a
+    /// module with a function that TPDE cannot compile, without optimization.
     ///
     /// TODO(polyffi): this path does not gather/link polymorphic FFI. The module
     /// arrives already lowered, but `reussir_backend::llvm::LlvmLowering::prepare`
@@ -383,7 +404,7 @@ impl OrcJit {
             };
             tracing::trace!("translated MLIR module to LLVM IR");
 
-            if opt == OptLevel::Tpde {
+            if opt == OptLevel::Tpde && tpde_supports_conventions(llvm_module) {
                 // TPDE compiles the IR to an object directly; the IR module and
                 // its context are not handed to the JIT, so we free them here.
                 let result = self.add_tpde_object(llvm_module, tracker);

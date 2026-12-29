@@ -21,6 +21,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Reussir/IR/Coverage.h"
+#include "Reussir/IR/ReussirOps.h"
 #include "Reussir/Transformation/Passes.h"
 
 #include <utility>
@@ -137,6 +138,10 @@ struct DefaultInlinerPass
           if (!sameCoverageScope(
                   callOp.getOperation(),
                   call.targetNode->getCallableRegion()->getParentOp()))
+            return false;
+          // Keep rare code out of the caller. LLVM can still inline it.
+          if (call.targetNode->getCallableRegion()->getParentOp()->hasAttr(
+                  kColdAttr))
             return false;
           if (!calleeIsSmall(call.targetNode->getCallableRegion(),
                              maxCalleeOps))

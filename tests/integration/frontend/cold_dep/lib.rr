@@ -1,0 +1,11 @@
+// The dependency behind cold.rr.
+
+pub struct [value] Quad { pub a: u64, pub b: u64, pub c: u64, pub d: u64 }
+
+#[cold]
+pub fn spread(x: u64) -> Quad { Quad { a: x, b: x * 2, c: x * 3, d: x * 4 } }
+
+#[cold]
+pub fn scale<T: Num>(x: T, by: T) -> T { x * by }
+
+pub fn plain(x: u64) -> u64 { x + 1 }

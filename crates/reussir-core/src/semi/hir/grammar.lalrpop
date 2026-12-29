@@ -185,7 +185,7 @@ FfiPreludeDecl: raw::FfiPrelude =
     };
 
 Func: raw::Func =
-    <kernel:KernelAttr?> <lang:LangAttr?> <a:("#" "[" "transform_anchor" "]")?> <inline:InlineAttr?> <requires:RequiresAttr?>
+    <kernel:KernelAttr?> <lang:LangAttr?> <a:("#" "[" "transform_anchor" "]")?> <inline:InlineAttr?> <cold:("#" "[" "cold" "]")?> <requires:RequiresAttr?>
     <p:"pub"?> <r:"regional"?>
     "fn" "#" <path:QPath> <generics:Generics?>
     "(" <params:Comma<Param>> ")" "->" <ret:Ty> <loc:ItemLoc?> <body:Body>
@@ -193,6 +193,7 @@ Func: raw::Func =
         lang,
         transform_anchor: a.is_some(),
         inline,
+        cold: cold.is_some(),
         requires: requires.unwrap_or_default(),
         kernel: kernel.is_some(),
         is_pub: p.is_some(),
@@ -423,6 +424,7 @@ Name: &'input str = {
     "transform" => "transform",
     "transform_anchor" => "transform_anchor",
     "inline" => "inline",
+    "cold" => "cold",
     "import" => "import",
     "ffi" => "ffi",
     "texture" => "texture",
@@ -829,6 +831,7 @@ extern {
         "const" => Token::Const,
         "transform_anchor" => Token::TransformAnchor,
         "inline" => Token::Inline,
+        "cold" => Token::Cold,
         "interface" => Token::Interface,
         "package" => Token::Package,
         "producer" => Token::Producer,

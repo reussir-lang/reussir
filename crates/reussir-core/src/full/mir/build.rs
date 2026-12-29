@@ -348,6 +348,7 @@ impl<'tcx> Builder<'_, 'tcx> {
             symbol,
             transform_anchor: f.transform_anchor,
             inline: f.inline,
+            cold: f.cold,
             visibility: if f.is_pub {
                 crate::surface::Visibility::Public
             } else {
@@ -1470,6 +1471,14 @@ mod tests {
         roundtrip_with_locations(
             "#[inline] pub fn next(inline: i32) -> i32 { inline + 1 }\n\
              #[inline(substitution)] pub fn last(substitution: i32) -> i32 { substitution - 1 }",
+        );
+    }
+
+    #[test]
+    fn roundtrips_cold_functions() {
+        roundtrip_with_locations(
+            "#[cold] pub fn next(cold: i32) -> i32 { cold + 1 }\n\
+             #[cold] #[inline] pub fn last(x: i32) -> i32 { x - 1 }",
         );
     }
 
