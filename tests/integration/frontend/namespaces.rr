@@ -6,3 +6,7 @@
 // RUN:   | %FileCheck %S/namespaces/definitions.rr
 // RUN: %not %rrc %S/namespaces/definitions_errors.rr --package-name app --emit hir -o - 2>&1 \
 // RUN:   | %FileCheck %S/namespaces/definitions_errors.rr
+// RUN: %rrc %S/namespaces/constructors.rr --package-name app --emit hir --no-source-locations -o - \
+// RUN:   | %FileCheck %S/namespaces/constructors.rr
+// RUN: %not %rrc %S/namespaces/constructors_errors.rr --package-name app --emit hir -o - 2>&1 \
+// RUN:   | %FileCheck %S/namespaces/constructors_errors.rr
