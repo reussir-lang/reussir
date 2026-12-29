@@ -626,6 +626,35 @@ mod tests {
         assert!(!parse("fn f(x: Opt<i32>) { match x { Opt::Some::(n) => n } }").ok());
     }
 
+    /// The spelling of a name alone does not select its form, in `let` as in
+    /// `match`. Only `true` and `false` are literals.
+    #[test]
+    fn a_name_alone_has_the_same_form_in_let_and_match() {
+        for (name, tag) in [
+            ("x", "IdentPat"),
+            ("X", "IdentPat"),
+            ("éa", "IdentPat"),
+            ("Éa", "IdentPat"),
+            ("true", "ConstPat"),
+            ("false", "ConstPat"),
+        ] {
+            let tag = format!(r#""tag":"{tag}""#);
+            for source in [
+                format!("fn f(p: P) {{ let ({name}, _) = p; }}"),
+                format!("fn f(p: P) {{ match p {{ ({name}, _) => 1 }} }}"),
+            ] {
+                let json = json_of(&source).to_string();
+                assert!(json.contains(&tag), "{source}: {json}");
+            }
+            // A name alone has the plain form of `let`.
+            let json = json_of(&format!("fn f(v: V) {{ let {name} = v; }}")).to_string();
+            let plain = tag.contains("IdentPat");
+            assert_eq!(json.contains("LetPattern"), !plain, "{json}");
+        }
+        json_of("fn f() { let -1 = 1; let _: i32 = 2; let X: i32 = 3; }");
+        assert!(!parse("fn f() { let = 1; }").ok());
+    }
+
     #[test]
     fn rejects_misplaced_rest_and_positional_braces() {
         for source in [

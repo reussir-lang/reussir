@@ -977,14 +977,6 @@ impl Parser<'_> {
     }
 
     pub(crate) fn pattern_kind(&mut self) {
-        self.pattern_kind_in(false);
-    }
-
-    pub(crate) fn binding_pattern(&mut self) {
-        self.pattern_kind_in(true);
-    }
-
-    fn pattern_kind_in(&mut self, binding: bool) {
         stacker::maybe_grow(STACK_RED_ZONE, STACK_GROW, || match self.current() {
             LParen => {
                 let m = self.start();
@@ -996,7 +988,7 @@ impl Parser<'_> {
                     if self.at(DotDot) {
                         self.pat_rest(&mut rest);
                     } else {
-                        self.pattern_kind_in(binding);
+                        self.pattern_kind();
                     }
                     count += 1;
                     if !self.at(Comma) {
@@ -1015,14 +1007,6 @@ impl Parser<'_> {
                     },
                 );
             }
-            k if binding
-                && k.is_ident_like()
-                && !matches!(self.nth(1), PathSep | LParen | LBrace | LAngle) =>
-            {
-                let m = self.start();
-                self.path();
-                m.complete(self, BindPat);
-            }
             Underscore => {
                 let m = self.start();
                 self.bump();
@@ -1039,7 +1023,7 @@ impl Parser<'_> {
                 self.bump();
                 m.complete(self, ConstPat);
             }
-            k if k.is_ident_like() => self.path_or_bind_pattern(),
+            k if k.is_ident_like() => self.path_or_ident_pattern(),
             _ => {
                 self.error(format!(
                     "expected a pattern, found {}",
@@ -1049,17 +1033,11 @@ impl Parser<'_> {
         })
     }
 
-    /// After a path, `{...}` and `(...)` open constructor patterns. A bare
-    /// path is a constructor when it is qualified or starts with an
-    /// uppercase letter, and a fresh binding otherwise.
-    fn path_or_bind_pattern(&mut self) {
+    /// After a path, `{...}` and `(...)` open constructor patterns. The checker
+    /// looks up a name alone to find if it is a constructor or a new variable.
+    fn path_or_ident_pattern(&mut self) {
         let m = self.start();
-        let single_segment = self.nth(1) != PathSep;
-        let first_char_upper = self
-            .current_text()
-            .chars()
-            .next()
-            .is_some_and(char::is_uppercase);
+        let name_alone = self.nth(1) != PathSep;
         let has_ty_args = self.value_path();
         if self.at(LBrace) {
             self.ctor_pat_args(LBrace, RBrace);
@@ -1067,8 +1045,8 @@ impl Parser<'_> {
         } else if self.at(LParen) {
             self.ctor_pat_args(LParen, RParen);
             m.complete(self, CtorPat);
-        } else if single_segment && !first_char_upper && !has_ty_args {
-            m.complete(self, BindPat);
+        } else if name_alone && !has_ty_args {
+            m.complete(self, IdentPat);
         } else {
             m.complete(self, CtorPat);
         }

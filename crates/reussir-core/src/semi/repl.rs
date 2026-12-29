@@ -24,6 +24,7 @@
 //! exists anywhere. A unit result skips the box (nothing to show or free).
 
 use reussir_syntax::kind::TokenKey;
+use rustc_hash::FxHashMap;
 
 use crate::semi::ctxt::{
     Checkpoint, DefaultCap, Elaborator, FuncProto, Record, RecordFields, Report, Severity,
@@ -31,7 +32,7 @@ use crate::semi::ctxt::{
 };
 use crate::semi::hir::{Expr, ExprKind, Function, VarId};
 use crate::semi::ty::{DefId, Flexivity, Ty, TyKind};
-use crate::surface::{self, Visibility};
+use crate::surface::{self, Span, Visibility};
 
 /// A persistent name projected from an owned REPL result box.
 pub struct ReplBinding<'tcx> {
@@ -50,6 +51,8 @@ pub struct ReplExprRequest<'a, 'tcx> {
     pub dec_name: TokenKey,
     /// The exported C symbol (conventionally the wrapper name's text).
     pub export: &'a str,
+    /// The name of a top-level `let` whose pattern is a name alone.
+    pub binder: Option<&'a surface::Spanned<TokenKey>>,
     /// A `let` ascription to check the expression against, if any.
     pub ascription: Option<&'a (surface::Type, bool)>,
     /// The session's live global bindings (name, *value* type), in the
@@ -61,6 +64,17 @@ pub struct ReplExprRequest<'a, 'tcx> {
     pub repl_box: DefId,
 }
 
+/// An accepted REPL expression.
+#[derive(Debug)]
+pub struct ReplExpr<'tcx> {
+    /// The resolved (ground) type.
+    pub ty: Ty<'tcx>,
+    /// If a `let` divided the value, the new variables. The value is then the
+    /// tuple of their values.
+    pub destructured: Option<Vec<TokenKey>>,
+    pub warnings: Vec<Report>,
+}
+
 impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// Elaborate one REPL expression as the synthetic nullary function
     /// `name`, registering a C-ABI trampoline root that exports `export`
@@ -68,8 +82,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// into the shared session interner).
     ///
     /// Atomic: `Err` carries the input's reports with all state rolled back;
-    /// `Ok` carries the expression's resolved (ground) type plus any
-    /// warnings. Numeric inference holes are defaulted REPL-style
+    /// `Ok` carries the accepted expression. Numeric inference holes are
+    /// defaulted REPL-style
     /// ([`default_numeric_holes`](Elaborator::default_numeric_holes)); a hole
     /// that survives defaulting — e.g. a bare `Nullable::Null` — is rejected
     /// by the zonk-time ambiguity check with an annotation hint.
@@ -77,11 +91,12 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         &mut self,
         request: &ReplExprRequest<'_, 'tcx>,
         expr: &surface::Expr,
-    ) -> Result<(Ty<'tcx>, Vec<Report>), Vec<Report>> {
+    ) -> Result<ReplExpr<'tcx>, Vec<Report>> {
         let &ReplExprRequest {
             name,
             dec_name,
             export,
+            binder,
             ascription,
             bindings,
             destructure,
@@ -139,37 +154,25 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             })
             .collect();
 
-        let (body, ret) = if let Some(pattern) = destructure {
-            let binding = self.infer_let_pattern(pattern, ascription, expr, span);
-            let fields = pattern
-                .binding_names()
-                .into_iter()
-                .filter_map(|name| self.vars.lookup(name))
-                .collect::<Vec<_>>();
-            let fields = fields
-                .into_iter()
-                .map(|(var, ty)| Expr {
-                    kind: ExprKind::Var(var),
-                    ty,
-                    span,
-                    id: self.fresh_expr_id(),
-                })
-                .collect();
-            let result = self.checked_tuple(fields, span);
-            let ret = result.ty;
-            let body = Expr {
-                kind: ExprKind::Seq(vec![binding, result]),
-                ty: ret,
-                span,
-                id: self.fresh_expr_id(),
-            };
-            (body, ret)
+        let (body, ret, destructured) = if let Some(pattern) = destructure {
+            let (binding, variables) = self.infer_let_pattern(pattern, ascription, expr, span);
+            let names = pattern.binding_names();
+            self.repl_destructured(binding, variables, names, span)
         } else {
             let ret = match ascription {
                 Some((ty, flex)) => self.eval_type_flex(ty, *flex),
                 None => self.infer.new_hole_ty(),
             };
-            (self.check_expr(expr, ret), ret)
+            let body = self.check_expr(expr, ret);
+            match binder {
+                Some(name) if self.names_constructor(name.value, ret) => {
+                    let pattern = surface::PatternKind::Ident(name.value);
+                    let (binding, variables) =
+                        self.destructure(&pattern, Some(name.span()), body, span);
+                    self.repl_destructured(binding, variables, Vec::new(), span)
+                }
+                _ => (body, ret, None),
+            }
         };
         self.default_numeric_holes();
         self.resolve_obligations();
@@ -387,7 +390,11 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 file: self.current_file,
             });
         }
-        Ok((return_ty, new))
+        Ok(ReplExpr {
+            ty: return_ty,
+            destructured,
+            warnings: new,
+        })
     }
 
     /// Install the REPL's boxing prelude — `struct [shared] repl.Box<T>
@@ -430,6 +437,43 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             },
         );
         Some(def)
+    }
+
+    /// The result of a `let` that divides its value: the tuple of the new
+    /// variables, in the order of `names`.
+    fn repl_destructured(
+        &mut self,
+        binding: Expr<'tcx>,
+        variables: Vec<VarId>,
+        names: Vec<TokenKey>,
+        span: Option<Span>,
+    ) -> (Expr<'tcx>, Ty<'tcx>, Option<Vec<TokenKey>>) {
+        let mut variables: FxHashMap<TokenKey, VarId> = variables
+            .into_iter()
+            .map(|var| (self.vars.def(var).name, var))
+            .collect();
+        let (names, fields) = names
+            .into_iter()
+            .filter_map(|name| {
+                let var = variables.remove(&name)?;
+                let field = Expr {
+                    kind: ExprKind::Var(var),
+                    ty: self.vars.def(var).ty,
+                    span,
+                    id: self.fresh_expr_id(),
+                };
+                Some((name, field))
+            })
+            .unzip();
+        let result = self.checked_tuple(fields, span);
+        let ret = result.ty;
+        let body = Expr {
+            kind: ExprKind::Seq(vec![binding, result]),
+            ty: ret,
+            span,
+            id: self.fresh_expr_id(),
+        };
+        (body, ret, Some(names))
     }
 
     /// Split off the reports added since `cp`, then roll back.
@@ -486,6 +530,7 @@ mod tests {
                         name: key,
                         dec_name: dec_key,
                         export: &export,
+                        binder: None,
                         ascription: None,
                         destructure: None,
                         bindings: &[],
@@ -493,7 +538,7 @@ mod tests {
                     },
                     &expr,
                 )
-                .map(|(ty, _)| ty)
+                .map(|accepted| accepted.ty)
         }
     }
 
@@ -647,13 +692,14 @@ mod tests {
             let expr = surface::repl_expr(&p.parse.root);
             let key = s.interner.intern("repl.expr_1");
             let dec = s.interner.intern("repl.expr_1_dec");
-            let (ty, _) = s
+            let ty = s
                 .elab
                 .try_repl_expr(
                     &ReplExprRequest {
                         name: key,
                         dec_name: dec,
                         export: "repl.expr_1",
+                        binder: None,
                         ascription: None,
                         destructure: None,
                         bindings: &[super::ReplBinding {
@@ -666,7 +712,8 @@ mod tests {
                     },
                     &expr,
                 )
-                .expect("binding resolves");
+                .expect("binding resolves")
+                .ty;
             assert_eq!(ty, tcx.mk_int(IntTy::Signed(64)));
 
             // The wrapper's sole parameter is the binding's box.
@@ -691,6 +738,7 @@ mod tests {
                         name: key,
                         dec_name: dec,
                         export: "repl.expr_2",
+                        binder: None,
                         ascription: None,
                         destructure: None,
                         bindings: &[super::ReplBinding {

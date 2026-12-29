@@ -173,7 +173,6 @@ fn classify_reussir(token: &ResolvedToken) -> Option<(SemanticKind, u32)> {
             K::Param | K::LambdaParam if first_ident(parent, token) => Some(S::Parameter),
             K::NamedField if first_ident(parent, token) => Some(S::Property),
             K::Variant if first_ident(parent, token) => Some(S::EnumMember),
-            K::BindPat if path_basename(token) => Some(S::Variable),
             K::FnStmt if name_after(parent, token, |candidate| candidate.kind() == K::FnKw) => {
                 Some(
                     if parent
@@ -297,7 +296,10 @@ fn classify_path(token: &ResolvedToken) -> (SemanticKind, u32) {
         Some(K::FuncCallExpr | K::ExternTrampolineStmt) => (S::Function, 0),
         Some(K::CtorCallExpr | K::CtorPat) => (S::Type, 0),
         Some(K::ImportTree) => (S::Namespace, 0),
-        Some(K::BindPat) => (S::Variable, modifier::DECLARATION),
+        // Only the checker knows if a name alone is a constructor, so the
+        // highlight follows the usual spelling.
+        Some(K::IdentPat) if token.text().starts_with(char::is_uppercase) => (S::Type, 0),
+        Some(K::IdentPat) => (S::Variable, modifier::DECLARATION),
         Some(K::VarExpr) => (S::Variable, 0),
         _ if ancestors().any(|kind| kind == K::PathType) => (S::Type, 0),
         _ => (S::Variable, 0),
