@@ -2,6 +2,7 @@
 //!
 //! *agentic-note*: design-import
 
+use reussir_syntax::PRIM_TYPES;
 use reussir_syntax::diagnostics::Related;
 use reussir_syntax::kind::TokenKey;
 use reussir_syntax::source::FileId;
@@ -38,6 +39,10 @@ impl ImportBinding {
     fn target(&self, space: Namespaces) -> Option<&Path> {
         let mut targets = self.targets.iter();
         targets.find_map(|(spaces, path)| spaces.contains(space).then_some(path))
+    }
+
+    fn namespaces(&self) -> Namespaces {
+        self.targets.iter().map(|&(spaces, _)| spaces).collect()
     }
 
     /// The namespaces in which the two imports refer to different items.
@@ -162,9 +167,23 @@ impl Elaborator<'_, '_> {
     /// What the name of `import` means in each file, if the import gives it a
     /// different meaning.
     fn reserved_name(&self, import: &ImportBinding) -> Option<String> {
-        let meaning = self.special_name(import.name.value)?;
-        self.renames_module(import)
-            .then(|| format!("`{}` is the name of {meaning}", self.sym(import.name.value)))
+        let name = self.sym(import.name.value);
+        if let Some(meaning) = self.special_name(import.name.value)
+            && self.renames_module(import)
+        {
+            return Some(format!("`{name}` is the name of {meaning}"));
+        }
+        if !import.namespaces().contains(Namespaces::TYPE) {
+            return None;
+        }
+        // The parser reports a definition with such a name.
+        match name {
+            _ if PRIM_TYPES.contains(&name) => {
+                Some(format!("`{name}` is the name of a primitive type"))
+            }
+            "fp8" => Some("`fp8` is reserved for 8-bit floating-point types".into()),
+            _ => None,
+        }
     }
 
     /// Whether `import` gives the name of a module that each file knows to a
