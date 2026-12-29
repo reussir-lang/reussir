@@ -2376,7 +2376,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 };
                 match stmt.kind() {
                     surface::StmtKind::Record(mut rec) => {
-                        define(rec.kind.into(), rec.name);
+                        define((&rec.fields).into(), rec.name);
                         rec.placement = self.placement_attr(&attrs, &rec);
                         rec.launch = self.launch_attr(&attrs, &rec);
                         self.validate_transform_anchor(&attrs, None);
@@ -2389,6 +2389,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                         records.push((rec, span, scope, ffi, lang));
                     }
                     surface::StmtKind::Function(func) => {
+                        define(ItemKind::Function, func.name);
                         let anchor =
                             self.validate_transform_anchor(&attrs, Some(func.body.is_some()));
                         let is_import = self.validate_ffi_function(&func, ffi, span);

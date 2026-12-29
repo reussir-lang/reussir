@@ -1,0 +1,16 @@
+// The name of a struct with braces and the name of an enum are not values. A
+// function can thus have the same name.
+
+struct Point { x: i64 }
+// CHECK: fn #app::Point(v0 (x): i64) -> #app::Point
+fn Point(x: i64) -> Point { Point { x: x } }
+
+enum Shape { Circle(i64), Empty }
+// CHECK: fn #app::Shape(v0 (x): i64) -> #app::Shape
+fn Shape(x: i64) -> Shape { if x > 0 { Shape::Circle(x) } else { Shape::Empty } }
+
+// CHECK: pub fn #app::go() -> i64
+pub fn go() -> i64 {
+    let r = match Shape(2) { Shape::Circle(r) => r, Shape::Empty => 0 };
+    Point(1).x + r
+}

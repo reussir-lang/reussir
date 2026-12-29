@@ -2,7 +2,8 @@
 //!
 //! A name is in the module namespace before `::`, in the type namespace as a
 //! record, a trait or a primitive type, and in the value namespace as a
-//! function. Two items can share a name if no namespace contains both.
+//! function or as a constructor without braces. Two items can share a name if
+//! no namespace contains both.
 //!
 //! *agentic-note*: design-namespaces
 
@@ -12,9 +13,9 @@ use reussir_syntax::kind::TokenKey;
 use reussir_syntax::source::FileId;
 use rustc_hash::FxHashMap;
 
-use crate::semi::ctxt::Elaborator;
+use crate::semi::ctxt::{Elaborator, RecordFields};
 use crate::semi::resolve::DefKind;
-use crate::surface::{RecordKind, Span};
+use crate::surface::{self, Span};
 
 bitflags! {
     /// The namespaces that contain the name of an item.
@@ -22,6 +23,7 @@ bitflags! {
     pub struct Namespaces: u8 {
         const MODULE = 1;
         const TYPE = 1 << 1;
+        const VALUE = 1 << 2;
     }
 }
 
@@ -30,6 +32,7 @@ impl Namespaces {
     pub(super) fn describe(self) -> &'static str {
         match self {
             _ if self.contains(Self::TYPE) => "type",
+            _ if self.contains(Self::VALUE) => "value",
             _ => "module",
         }
     }
@@ -38,16 +41,34 @@ impl Namespaces {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum ItemKind {
     Module,
-    Struct,
+    /// `braces`: whether the definition has its fields in `{ }`. Without
+    /// them, the name of the struct is also the name of its constructor.
+    Struct {
+        braces: bool,
+    },
     Enum,
     Trait,
+    Function,
 }
 
-impl From<RecordKind> for ItemKind {
-    fn from(kind: RecordKind) -> Self {
-        match kind {
-            RecordKind::StructKind => Self::Struct,
-            RecordKind::EnumKind => Self::Enum,
+impl From<&surface::RecordFields> for ItemKind {
+    fn from(fields: &surface::RecordFields) -> Self {
+        use surface::RecordFields::*;
+        match fields {
+            Named(_) => Self::Struct { braces: true },
+            Unnamed(_) | Unit => Self::Struct { braces: false },
+            Variants(_) => Self::Enum,
+        }
+    }
+}
+
+impl From<&RecordFields<'_>> for ItemKind {
+    fn from(fields: &RecordFields<'_>) -> Self {
+        use RecordFields::*;
+        match fields {
+            Named(_) => Self::Struct { braces: true },
+            Unnamed(_) | Unit | Opaque => Self::Struct { braces: false },
+            Variants(_) => Self::Enum,
         }
     }
 }
@@ -56,16 +77,29 @@ impl ItemKind {
     pub(super) fn namespaces(self) -> Namespaces {
         match self {
             Self::Module => Namespaces::MODULE,
-            Self::Struct | Self::Enum | Self::Trait => Namespaces::MODULE | Namespaces::TYPE,
+            Self::Struct { braces: false } => Namespaces::all(),
+            Self::Struct { braces: true } | Self::Enum | Self::Trait => {
+                Namespaces::MODULE | Namespaces::TYPE
+            }
+            Self::Function => Namespaces::VALUE,
         }
     }
 
     fn describe(self) -> &'static str {
         match self {
             Self::Module => "module",
-            Self::Struct => "struct",
+            Self::Struct { .. } => "struct",
             Self::Enum => "enum",
             Self::Trait => "trait",
+            Self::Function => "function",
+        }
+    }
+
+    /// The item as a name of the namespaces `spaces`, for a message.
+    fn describe_in(self, spaces: Namespaces) -> &'static str {
+        match self {
+            Self::Struct { .. } if spaces == Namespaces::VALUE => "constructor of the struct",
+            _ => self.describe(),
         }
     }
 
@@ -73,8 +107,9 @@ impl ItemKind {
     fn def_kind(self) -> Option<DefKind> {
         match self {
             Self::Module => None,
-            Self::Struct | Self::Enum => Some(DefKind::Record),
+            Self::Struct { .. } | Self::Enum => Some(DefKind::Record),
             Self::Trait => Some(DefKind::Trait),
+            Self::Function => Some(DefKind::Function),
         }
     }
 }
@@ -142,12 +177,15 @@ impl Elaborator<'_, '_> {
     pub(super) fn declared_items(&self, path: &[TokenKey]) -> impl Iterator<Item = Item> + use<> {
         let record = self.defs.lookup_record(path);
         let record = record.and_then(|def| self.records.get(&def));
-        let record = record.map(|r| (r.kind.into(), r.file, r.span));
+        let record = record.and_then(|r| Some((r.fields.as_ref()?.into(), r.file, r.span)));
         let trait_ = self.defs.lookup_trait(path);
         let trait_ = trait_.and_then(|def| self.traits.trait_by_def(def));
         let trait_ = trait_.map(|id| self.traits.trait_def(id));
         let trait_ = trait_.map(|t| (ItemKind::Trait, t.file, t.span));
-        let items = [record, trait_].into_iter().flatten();
+        let function = self.defs.lookup_function(path);
+        let function = function.and_then(|def| self.functions.get(&def));
+        let function = function.map(|f| (ItemKind::Function, f.file, f.span));
+        let items = [record, trait_, function].into_iter().flatten();
         items.map(|(kind, file, span)| Item { kind, file, span })
     }
 
@@ -181,13 +219,14 @@ impl Elaborator<'_, '_> {
 
     fn error_name_clash(&mut self, name: TokenKey, item: &Item, other: &Item) {
         let name = self.sym(name);
-        let (kind, other_kind) = (item.kind.describe(), other.kind.describe());
         let spaces = item.kind.namespaces() & other.kind.namespaces();
         self.error_with_related(
             item.span,
             format!(
                 "the name `{name}` is defined more than once\n\
-                 note: the {other_kind} and the {kind} are both in the {} namespace",
+                 note: the {} and the {} are both in the {} namespace",
+                other.kind.describe_in(spaces),
+                item.kind.describe_in(spaces),
                 spaces.describe(),
             ),
             other.place(name).into_iter().collect(),

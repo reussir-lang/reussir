@@ -1,0 +1,23 @@
+// The constructor of a struct without braces is a value, as a function is.
+
+struct Meters(i64);
+
+// CHECK: the name `Meters` is defined more than once
+// CHECK: struct Meters(i64);
+// CHECK: the struct `Meters` is defined here
+// CHECK: the constructor of the struct and the function are both in the value namespace
+fn Meters(x: i64) -> i64 { x }
+
+fn Marker() -> i64 { 0 }
+
+// CHECK: the name `Marker` is defined more than once
+// CHECK: fn Marker() -> i64 { 0 }
+// CHECK: the function `Marker` is defined here
+// CHECK: the function and the constructor of the struct are both in the value namespace
+struct Marker;
+
+#[ffi(rust = "crate::Handle")]
+struct Handle;
+
+// CHECK: the name `Handle` is defined more than once
+fn Handle() -> i64 { 0 }
