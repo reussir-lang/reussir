@@ -4583,7 +4583,7 @@ pub struct Rect { pub w: i64 }",
             ),
             (
                 "enum E { A, B } fn f(x: E) { let E::A = x; }",
-                "irrefutable pattern",
+                "but `E::A` does not; use `match`",
             ),
             (
                 "struct A(i32); struct B(i32); fn f(x: A) { let B(_) = x; }",
