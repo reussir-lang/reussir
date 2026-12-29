@@ -33,6 +33,7 @@ pub mod externs;
 pub mod feature_use;
 pub mod fulfill;
 pub mod hir;
+pub mod imports;
 pub mod names;
 pub mod pattern;
 pub mod repl;
@@ -5186,9 +5187,9 @@ pub struct Rect { pub w: i64 }",
         for (src, expected) in [
             (
                 "import core::intrinsic::math;\nimport core::intrinsic::array as math;",
-                "already bound",
+                "the name `math` is defined more than once",
             ),
-            ("import foo as core;", "reserved path head"),
+            ("import foo as core;", "`core` is the name of a dependency"),
         ] {
             assert!(has_error(src, expected), "{src:?}: {:#?}", reports_of(src));
         }

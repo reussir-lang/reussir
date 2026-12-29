@@ -1539,8 +1539,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         // *here*, before the textual intrinsic check below: `arr::get(…)` with
         // `import core::intrinsic::array as arr;` must dispatch as the
         // intrinsic. Locals were checked first — a binding never shadows one.
+        let constructor = self.expand_path(&fc.name);
+        let constructor = constructor.unwrap_or_else(|| fc.name.clone());
         let expanded_fc;
-        let fc = match self.expand_path(&fc.name) {
+        let fc = match self.expand_function_path(&fc.name) {
             Some(name) => {
                 expanded_fc = surface::FuncCall {
                     name,
@@ -1555,11 +1557,11 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         // Check constructors before intrinsic dispatch for paths into `core`.
         let function = self.resolve_function_ref(&fc.name);
         if function.is_none()
-            && let Some(ctor) = self.lookup_ctor(&fc.name)
+            && let Some(ctor) = self.lookup_ctor(&constructor)
         {
             return self.infer_resolved_ctor(
                 ctor,
-                &fc.name,
+                &constructor,
                 &fc.ty_args,
                 CtorArgs::Tuple(&fc.args),
                 span,
@@ -1723,10 +1725,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         if !placement_ok {
             self.error(span, "launch configuration must be a placement marker type");
         }
-        let path = self
-            .expand_path(&fc.name)
-            .unwrap_or_else(|| fc.name.clone());
-        let Some(def) = self.resolve_function_ref(&path) else {
+        let Some(def) = self.resolve_function_ref(&fc.name) else {
             self.error(
                 span,
                 "launch target must name an accessible kernel function",
