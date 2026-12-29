@@ -370,6 +370,12 @@ def ReussirConvertToLLVMPass
     `{i64, ptr}` (16 bytes) while the stamped module layout sizes its token
     allocation at 8, corrupting the heap. Building the converter from the
     stamped string fixes both.
+
+    `llvm.CConv` on a function gives the calling convention of the function and
+    of its direct calls. The pass uses `preserve_most` only if
+    `llvm.target_triple` is an x86-64 target that is not Windows or UEFI. On
+    other targets, and without a triple, it does not specify a convention, and
+    LLVM can select one for an internal function.
   }];
   let dependentDialects = ["::mlir::LLVM::LLVMDialect"];
 }

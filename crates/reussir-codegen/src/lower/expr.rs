@@ -642,7 +642,8 @@ impl<'c, 'p, 'tcx> Lowerer<'c, 'p, 'tcx> {
         }
         // A call of a cold function changes few registers of the caller. The
         // convention must be the same in each module, so a declaration also
-        // has the attributes (*agentic-note*: design-X0SA).
+        // has the attributes. `reussir-convert-to-llvm` ignores the convention
+        // on targets that do not support it (*agentic-note*: design-X0SA).
         if func.cold {
             attributes.push((
                 Identifier::new(self.context, "llvm.cold"),

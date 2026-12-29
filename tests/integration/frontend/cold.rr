@@ -1,6 +1,7 @@
-// Calls of a `#[cold]` function are rare. The function has the calling
-// convention `preserve_most`, thus a call changes few registers of the caller.
-// The definition, the declarations and all calls must have the same convention.
+// Calls of a `#[cold]` function are rare. On x86-64, but not on Windows, the
+// function has the calling convention `preserve_most`, thus a call changes few
+// registers of the caller. The definition, the declarations and all calls must
+// have the same convention.
 
 // The interface has the attribute on a prototype.
 // RUN: %rrc --package-root %S/cold_dep --package-name dep --emit rri -o %t.rri
@@ -9,12 +10,12 @@
 // RRI-DAG: {{^}}#[cold] pub fn #dep::scale<{{.*}} {
 // RRI-DAG: {{^}}pub fn #dep::plain({{.*}};
 
-// RUN: %rrc --package-root %S/cold_dep --package-name dep --emit llvm-ir -O none -o %t.dep.ll
+// RUN: %rrc --package-root %S/cold_dep --package-name dep --target-triple x86_64-unknown-linux-gnu --emit llvm-ir -O none -o %t.dep.ll
 // RUN: %FileCheck %s --check-prefix=OWNER < %t.dep.ll
 // OWNER: define preserve_mostcc {{.*}} @_RNvC3dep6spread(i64 %{{[0-9]+}}) [[COLD:#[0-9]+]]
 // OWNER: attributes [[COLD]] = { {{.*}}cold
 
-// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit llvm-ir -O none -o %t.app.ll
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --target-triple x86_64-unknown-linux-gnu --emit llvm-ir -O none -o %t.app.ll
 // RUN: %FileCheck %s --check-prefix=CALLER < %t.app.ll
 // RUN: %FileCheck %s --check-prefix=CONVENTION < %t.app.ll
 // CALLER-DAG: declare preserve_mostcc {{.*}} @_RNvC3dep6spread(i64) [[COLD:#[0-9]+]]
@@ -31,12 +32,20 @@
 // CONVENTION: call preserve_mostcc i64 @_RNvC3app3sum(
 // CONVENTION-NOT: call {{(i64|ptr|\{.*\}|%.*)}} @_R{{(NvC3dep6spread|INvC3dep5scaleyE|NvC3app3sum|NvC3app5count)}}
 
+// LLVM does not compile the convention correctly for AArch64. The functions
+// have no specified convention there, and they stay cold.
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --target-triple aarch64-unknown-linux-gnu --emit llvm-ir -O none -o %t.aarch64.ll
+// RUN: %FileCheck %s --check-prefix=AARCH64 --implicit-check-not=preserve_mostcc < %t.aarch64.ll
+// AARCH64-DAG: declare {{.*}} @_RNvC3dep6spread({{.*}}) [[COLD:#[0-9]+]]
+// AARCH64-DAG: define i64 @_RNvC3app3sum({{.*}} [[COLD]]
+// AARCH64-DAG: attributes [[COLD]] = { {{.*}}cold
+
 // The textual MIR has the attribute, and gives the same code.
 // RUN: %rrc %s --package-name app --extern dep=%t.rri --emit mir -o %t.mir
 // RUN: %FileCheck %s --check-prefix=MIR < %t.mir
 // MIR-DAG: #[cold] pub fn @_RNvC3dep6spread({{.*}};
 // MIR-DAG: #[cold] pub fn @_RNvC3app3sum({{.*}} {
-// RUN: %rrc %t.mir --emit llvm-ir -O none -o %t.mir.ll
+// RUN: %rrc %t.mir --target-triple x86_64-unknown-linux-gnu --emit llvm-ir -O none -o %t.mir.ll
 // RUN: %FileCheck %s --check-prefix=CALLER < %t.mir.ll
 
 // The program is correct in one unit and in many units.

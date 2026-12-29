@@ -4500,13 +4500,37 @@ struct BasicOpsLoweringPass
 using ConventionMap =
     llvm::SmallDenseMap<mlir::StringAttr, mlir::LLVM::CConvAttr>;
 
-ConventionMap collectCallingConventions(mlir::ModuleOp moduleOp) {
+// Whether LLVM 23.1 compiles `preserve_most` correctly for the target. On other
+// targets, a call can lose the result or a register of the caller. Only the
+// target can decide this, because each module that calls the function must use
+// the same convention (*agentic-note*: design-X0SA-targets).
+bool supportsPreserveMost(mlir::ModuleOp moduleOp) {
+  auto name = moduleOp->getAttrOfType<mlir::StringAttr>(
+      mlir::LLVM::LLVMDialect::getTargetTripleAttrName());
+  if (!name)
+    return false;
+  const llvm::Triple triple(name.getValue());
+  return triple.isX86_64() && !triple.isOSWindowsOrUEFI();
+}
+
+// Remove the `llvm.CConv` marks and return the conventions that the target
+// supports. A function without an entry has no specified convention, thus LLVM
+// can select one for an internal function.
+ConventionMap takeCallingConventions(mlir::ModuleOp moduleOp) {
+  const bool hasPreserveMost = supportsPreserveMost(moduleOp);
   ConventionMap conventions;
-  for (auto function : moduleOp.getOps<mlir::FunctionOpInterface>())
-    if (auto convention =
-            function->getAttrOfType<mlir::LLVM::CConvAttr>(kCConvAttr))
-      conventions.try_emplace(mlir::SymbolTable::getSymbolName(function),
-                              convention);
+  for (auto function : moduleOp.getOps<mlir::FunctionOpInterface>()) {
+    auto convention =
+        function->getAttrOfType<mlir::LLVM::CConvAttr>(kCConvAttr);
+    if (!convention)
+      continue;
+    function->removeDiscardableAttr(kCConvAttr);
+    if (convention.getCallingConv() == mlir::LLVM::cconv::CConv::PreserveMost &&
+        !hasPreserveMost)
+      continue;
+    conventions.try_emplace(mlir::SymbolTable::getSymbolName(function),
+                            convention);
+  }
   return conventions;
 }
 
@@ -4517,10 +4541,8 @@ void setCallingConventions(mlir::ModuleOp moduleOp,
   if (conventions.empty())
     return;
   for (auto function : moduleOp.getOps<mlir::LLVM::LLVMFuncOp>())
-    if (auto convention = conventions.lookup(function.getSymNameAttr())) {
+    if (auto convention = conventions.lookup(function.getSymNameAttr()))
       function.setCConvAttr(convention);
-      function->removeDiscardableAttr(kCConvAttr);
-    }
   moduleOp.walk([&](mlir::LLVM::CallOp call) {
     if (mlir::FlatSymbolRefAttr callee = call.getCalleeAttr())
       if (auto convention = conventions.lookup(callee.getAttr()))
@@ -4548,8 +4570,8 @@ struct ConvertToLLVMPass
       for (unsigned i = 0, e = function.getNumArguments(); i < e; ++i)
         function.removeArgAttr(i, BorrowedAttr::name);
     });
-    // FuncToLLVM gives the C convention to each function and to each call.
-    const ConventionMap conventions = collectCallingConventions(moduleOp);
+    // FuncToLLVM does not keep the convention of a function.
+    const ConventionMap conventions = takeCallingConventions(moduleOp);
     mlir::LLVMTypeConverter converter(context,
                                       getReussirToLLVMOptions(moduleOp));
     mlir::SymbolTableCollection symbolTables;
