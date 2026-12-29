@@ -22,6 +22,7 @@ use crate::utils::string::StringUniqifier;
 use super::fulfill::FulfillCtxt;
 use super::hir;
 use super::hir::{ExprId, Function, InlineMode, VarId};
+use super::names::{Definition, Item, ItemKind};
 
 /// The capability a record declares by default. (Per-use [`crate::semi::ty::Flexivity`]
 /// flexivity is derived from this during coloring.)
@@ -2332,6 +2333,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let mut trampolines = Vec::new();
         let mut impls = Vec::new();
         let mut trait_decls = Vec::new();
+        let mut definitions = Vec::new();
         for (file, module, program) in files {
             for stmt in *program {
                 let scope = Scope {
@@ -2365,8 +2367,16 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 {
                     self.error(span, "`#[launch]` requires a placement marker struct");
                 }
+                let mut define = |kind, name| {
+                    let mut path = module.clone();
+                    path.push(name);
+                    let file = *file;
+                    let item = Item { kind, file, span };
+                    definitions.push(Definition { name, path, item });
+                };
                 match stmt.kind() {
                     surface::StmtKind::Record(mut rec) => {
+                        define(rec.kind.into(), rec.name);
                         rec.placement = self.placement_attr(&attrs, &rec);
                         rec.launch = self.launch_attr(&attrs, &rec);
                         self.validate_transform_anchor(&attrs, None);
@@ -2404,9 +2414,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                         trampolines.push((t, span, scope));
                     }
                     // `mod` declarations drive package *discovery* (the driver
-                    // maps them to files before elaboration); here they carry
-                    // no items.
-                    surface::StmtKind::Mod(..) => {}
+                    // maps them to files before elaboration); here they only
+                    // give a name.
+                    surface::StmtKind::Mod(_, name) => define(ItemKind::Module, name),
                     // Bindings register during this scan — before any
                     // resolution — so they apply file-wide regardless of
                     // declaration order.
@@ -2424,6 +2434,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     }
                     surface::StmtKind::Impl(ib) => impls.push((ib, span, scope)),
                     surface::StmtKind::Trait(td) => {
+                        define(ItemKind::Trait, td.name);
                         self.validate_transform_anchor(&attrs, None);
                         self.reject_ffi_attr(ffi, span);
                         let lang = self.lang_attr(&attrs, span);
@@ -2451,6 +2462,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 }
             }
         }
+        self.check_definitions(&definitions);
         // The comparison tower must exist before any bound resolves. A batch
         // that declares one of its traits — `core` compiling itself —
         // suppresses the fallback wholesale: its own `#[lang]` declarations

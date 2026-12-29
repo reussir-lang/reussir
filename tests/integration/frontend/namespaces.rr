@@ -1,0 +1,8 @@
+// A name can refer to only one item in a namespace. The files in `namespaces/`
+// contain the checks: `*_errors.rr` for the clashes, and the others for names
+// that two items can share.
+
+// RUN: %rrc %S/namespaces/definitions.rr --package-name app --emit hir --no-source-locations -o - \
+// RUN:   | %FileCheck %S/namespaces/definitions.rr
+// RUN: %not %rrc %S/namespaces/definitions_errors.rr --package-name app --emit hir -o - 2>&1 \
+// RUN:   | %FileCheck %S/namespaces/definitions_errors.rr
