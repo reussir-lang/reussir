@@ -9,7 +9,7 @@
 // of the name has no effect.
 
 import root::Shape::square as quad;
-import root::Signal::Go as Stop;
+import root::Answer::Yes as Stop;
 import root::Answer::Wait;
 import root::Marker as Go;
 
@@ -74,8 +74,7 @@ fn variables(value: (i64, i64, i64, i64, i64)) -> i64 {
 }
 
 // A variant of the type of the value has priority over an import with the same
-// name: a different variant of this type, a variant of a different type, and a
-// structure.
+// name: a variant of a different type, and a structure.
 // CHECK-LABEL: fn #priority(
 // CHECK: #0 => {
 // CHECK-NEXT: => 1 : i64

@@ -30,3 +30,19 @@ import root::shapes::area as Length;
 // CHECK: the name `Length` is defined more than once
 // CHECK: the import and the constructor of the struct are both in the value namespace
 struct Length(i64);
+
+// An import cannot give a variant the name of a different variant of its enum.
+import root::Light::Go as Stop;
+// CHECK: the name `Stop` is defined more than once
+// CHECK: import root::Light::Go as Stop;
+// CHECK: the variant `Stop` is defined here
+// CHECK: the import gives this name to `Light::Go`, but the enum `Light` has a variant `Stop`
+enum Light { Stop, Go }
+
+import root::shapes::Color::Red as Mixed;
+// CHECK: the name `Mixed` is defined more than once
+// CHECK: the import gives this name to `Color::Red`, but the enum `Color` has a variant `Mixed`
+
+// The import stays after the error, so a use of its name is not a second error.
+// CHECK-NOT: unknown
+fn light() -> Light { Stop }
