@@ -43,6 +43,8 @@ pprint.workspace = true
 postcard.workspace = true
 serde.workspace = true
 stacker.workspace = true
+# The hash of a path in the index of a binary interface.
+xxhash-rust.workspace = true
 # Arbitrary-precision numeric literals (`literal` module): values stay exact
 # through surface/HIR/MIR; the one rounding to the target format is in codegen.
 malachite-base.workspace = true

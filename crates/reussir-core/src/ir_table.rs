@@ -81,12 +81,19 @@ pub struct Path {
 /// One value for each segment of a path.
 pub type Segments<T> = SmallVec<[T; 8]>;
 
-/// The tables of one dump. `T` is its raw type.
+/// The tables of one dump. `T` is its raw type. The serialized form is only the
+/// strings, because a file has the others as [`ProgramTables`].
+///
+/// [`ProgramTables`]: crate::ir_binary::table::ProgramTables
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(bound = "")]
 pub struct Tables<T> {
+    #[serde(skip)]
     pub names: Vec<String>,
+    #[serde(skip)]
     pub paths: Vec<Path>,
     /// An entry refers only to entries before it.
+    #[serde(skip)]
     pub tys: Vec<T>,
     pub strings: Vec<StringLiteral>,
 }

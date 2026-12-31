@@ -17,6 +17,7 @@ use crate::utils::string::StringToken;
 // `pprint` serializer ([`print`]), the owned grammar AST ([`raw`]) the lalrpop
 // [`grammar`] builds, and the re-intern pass ([`build`]).
 pub mod build;
+pub mod interface;
 pub mod print;
 pub mod raw;
 

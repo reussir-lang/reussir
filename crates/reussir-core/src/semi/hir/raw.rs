@@ -23,6 +23,8 @@ use crate::semi::hir::InlineMode;
 
 /// The whole HIR program: enough to resume into monomorphization — the record
 /// declarations and trampoline roots mono needs, plus the elaborated functions.
+/// The serialized form does not have the items, because a file has them in tables
+/// ([`super::interface`]).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Program {
     pub tables: Tables<Ty>,
@@ -34,14 +36,19 @@ pub struct Program {
     #[serde(skip)]
     pub header: Option<InterfaceHeader>,
     pub files: Vec<FileEntry>,
-    pub records: Vec<Record>,
     pub trampolines: Vec<Tramp>,
     pub transforms: Vec<Transform>,
     pub ffi_preludes: Vec<FfiPrelude>,
+    #[serde(skip)]
+    pub records: Vec<Record>,
+    #[serde(skip)]
     pub funcs: Vec<Func>,
     /// The bodies of the functions.
+    #[serde(skip)]
     pub bodies: Vec<FuncBody>,
+    #[serde(skip)]
     pub traits: Vec<TraitItem>,
+    #[serde(skip)]
     pub impls: Vec<ImplItem>,
 }
 
