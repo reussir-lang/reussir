@@ -185,6 +185,7 @@ pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
             };
             for_each_expr(body, &mut |e| {
                 tys.insert(e.ty);
+                tys.extend(e.kind.ty_args());
                 match &e.kind {
                     ExprKind::GlobalStr(s) => {
                         closure.strings.insert(*s);
