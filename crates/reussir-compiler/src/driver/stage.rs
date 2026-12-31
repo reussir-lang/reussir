@@ -196,6 +196,11 @@ impl FallbackVscale {
     }
 }
 
+/// Whether the name of an output file asks for a compressed file.
+pub(crate) fn is_compressed_name(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "zst")
+}
+
 impl Stage {
     /// Whether this stage can be *read* as an input (it has a parser). The two
     /// derived MLIR/assembly forms and the object file are outputs only.
@@ -211,8 +216,17 @@ impl Stage {
         matches!(self, Stage::Hir | Stage::Rri | Stage::Mir)
     }
 
-    /// The stage a file extension denotes, if any.
+    /// The stage a file extension denotes, if any. Only a serialized stage can
+    /// have `.zst` after its own extension.
     pub(crate) fn from_extension(path: &Path) -> Option<Stage> {
+        if is_compressed_name(path) {
+            let stage = Stage::from_simple_extension(&path.with_extension(""))?;
+            return stage.is_serialized().then_some(stage);
+        }
+        Stage::from_simple_extension(path)
+    }
+
+    fn from_simple_extension(path: &Path) -> Option<Stage> {
         Some(match path.extension().and_then(|e| e.to_str())? {
             "rr" => Stage::Rr,
             "hir" => Stage::Hir,

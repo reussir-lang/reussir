@@ -48,6 +48,8 @@ tempfile = "3"
 # so `-v`/`RUST_LOG` surface them (to stderr, never stdout).
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+# Reads and writes compressed IR files.
+zstd.workspace = true
 
 [dev-dependencies]
 # Auto-cleaned scratch directories for the driver integration tests.
