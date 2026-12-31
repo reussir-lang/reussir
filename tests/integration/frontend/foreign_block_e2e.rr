@@ -8,7 +8,7 @@
 // RUN: %t.exe
 
 // The HIR text holds the decoded block.
-// RUN: %rrc %s --emit hir -o %t.hir
+// RUN: %rrc %s --emit hir --ir-format text -o %t.hir
 // RUN: %FileCheck %s < %t.hir
 // CHECK: fn #{{.*}}last_x() -> i64
 // CHECK-SAME: Point { x: 2 }])

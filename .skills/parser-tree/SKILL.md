@@ -32,6 +32,6 @@ The output is a single JSON document encoding the spanned AST, e.g.:
 ```
 
 For a human-readable view of the *elaborated* program instead of the raw parse
-tree, prefer `rrc --emit hir` (see the `elaboration` skill). The detailed
-structural assertions the parser needs are covered by `reussir-syntax`'s own
-Rust unit tests (`cmake --build build --target rrc-test` runs the crate suites).
+tree, prefer `rrc --emit hir --ir-format text` (see the `elaboration` skill).
+The detailed structural assertions the parser needs are covered by
+`reussir-syntax`'s own Rust unit tests (`cmake --build build --target rrc-test` runs the crate suites).

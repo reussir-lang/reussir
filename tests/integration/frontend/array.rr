@@ -2,7 +2,7 @@
 // type and the `core::intrinsic::array` family — special vararg intrinsics —
 // as elaborated into the HIR `array#…` forms.
 
-// RUN: %rrc %s --emit hir -o - | %FileCheck %s
+// RUN: %rrc %s --emit hir --ir-format text -o - | %FileCheck %s
 
 import core::intrinsic::array;
 

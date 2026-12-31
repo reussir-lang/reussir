@@ -3,7 +3,7 @@
 // atomic kind of the box. An `Arc` record is also an element of a plain
 // array; its slot spells the atomic link.
 
-// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
 // RUN: %rrc %s --emit mlir -o - | %FileCheck %s --check-prefix=MLIR
 
 import core::intrinsic::array;

@@ -3,9 +3,9 @@
 // code generation emits the existing aborting dialect operation followed by a
 // poison value solely to keep the surrounding SSA structurally well-formed.
 
-// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
 // RUN: %rrc %s --emit hir --no-source-locations -o %t.hir
-// RUN: %rrc %t.hir --from hir --emit mir --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
+// RUN: %rrc %t.hir --from hir --emit mir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
 // RUN: %rrc %s --emit mlir --no-source-locations -o - | %FileCheck %s --check-prefix=MLIR
 // RUN: %rrc %s --emit mlir-llvm --no-source-locations -O none -o - | %FileCheck %s --check-prefix=LLVM
 // RUN: %rrc %s -o %t.o

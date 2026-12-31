@@ -4,7 +4,7 @@
 
 // RUN: %rrc --package-root %S/extern_own_items/shape --package-name shape --emit rri -o %t.shape.rri
 // RUN: %rrc --package-root %S/extern_own_items/geom --package-name geom --extern shape=%t.shape.rri \
-// RUN:   --emit rri -o %t.geom.rri
+// RUN:   --emit rri --ir-format text -o %t.geom.rri
 // RUN: %FileCheck %s --check-prefix=OWN < %t.geom.rri
 // RUN: %FileCheck %s --check-prefix=FOREIGN < %t.geom.rri
 
@@ -23,9 +23,9 @@
 
 // The order of the interfaces has no effect.
 // RUN: %rrc %s --package-name app --extern shape=%t.shape.rri --extern geom=%t.geom.rri \
-// RUN:   --emit mir --no-source-locations -o %t.mir
+// RUN:   --emit mir --ir-format text --no-source-locations -o %t.mir
 // RUN: %rrc %s --package-name app --extern geom=%t.geom.rri --extern shape=%t.shape.rri \
-// RUN:   --emit mir --no-source-locations -o %t.reverse.mir
+// RUN:   --emit mir --ir-format text --no-source-locations -o %t.reverse.mir
 // RUN: diff %t.mir %t.reverse.mir
 // RUN: %FileCheck %s --check-prefix=MIR < %t.mir
 

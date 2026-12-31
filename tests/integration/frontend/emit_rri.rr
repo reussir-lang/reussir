@@ -6,8 +6,8 @@
 // crosses. The file table is package-root-relative and functions print in
 // path order, so the artifact is byte-stable across checkouts.
 
-// RUN: %rrc --package-root %S/emit_rri --package-name demo --emit rri -o - | %FileCheck %s
-// RUN: %rrc --package-root %S/emit_rri --package-name demo --emit rri -o - | %FileCheck %s --check-prefix=ABSENT
+// RUN: %rrc --package-root %S/emit_rri --package-name demo --emit rri --ir-format text -o - | %FileCheck %s
+// RUN: %rrc --package-root %S/emit_rri --package-name demo --emit rri --ir-format text -o - | %FileCheck %s --check-prefix=ABSENT
 
 // CHECK: interface 1 package "demo" producer "rrc
 // CHECK: 0 = "lib.rr";
@@ -41,8 +41,8 @@
 // ABSENT-NOT: baz
 
 // The emission is deterministic: two runs, one artifact.
-// RUN: %rrc --package-root %S/emit_rri --package-name demo --emit rri -o %t.a.rri
-// RUN: %rrc --package-root %S/emit_rri --package-name demo --emit rri -o %t.b.rri
+// RUN: %rrc --package-root %S/emit_rri --package-name demo --emit rri --ir-format text -o %t.a.rri
+// RUN: %rrc --package-root %S/emit_rri --package-name demo --emit rri --ir-format text -o %t.b.rri
 // RUN: diff %t.a.rri %t.b.rri
 
 // An interface describes a package; a bare file has no authoritative name

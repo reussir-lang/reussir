@@ -2,8 +2,8 @@
 // reference-counted. At the type level it must survive both textual frontend
 // IRs unchanged (construction and lowering land in follow-up changes).
 
-// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
-// RUN: %rrc %s --emit mir --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
+// RUN: %rrc %s --emit mir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
 // RUN: %rrc %s --emit mlir --no-source-locations -o - | %FileCheck %s --check-prefix=MLIR
 // RUN: %rrc %s --emit mlir-llvm --no-source-locations -Onone -o - | %FileCheck %s --check-prefix=LLVM
 

@@ -1,9 +1,9 @@
 // REQUIRES: openxla
-// RUN: %rrc %S/Inputs/kernel_dep.rr --package-name dep --emit rri -o %t.rri
+// RUN: %rrc %S/Inputs/kernel_dep.rr --package-name dep --emit rri --ir-format text -o %t.rri
 // RUN: %FileCheck %s --check-prefix=RRI < %t.rri
-// RUN: %rrc %s --package-name consumer --extern dep=%t.rri --emit mir --no-source-locations -o %t.mir
+// RUN: %rrc %s --package-name consumer --extern dep=%t.rri --emit mir --ir-format text --no-source-locations -o %t.mir
 // RUN: %FileCheck %s --check-prefix=MIR < %t.mir
-// RUN: %rrc %t.mir --emit mir --no-source-locations -o %t.round.mir
+// RUN: %rrc %t.mir --emit mir --ir-format text --no-source-locations -o %t.round.mir
 // RUN: diff %t.mir %t.round.mir
 // RUN: echo 'fn deferred<T>() { let x = dep::produce<T>(); } pub fn bad() { deferred<i32>(); }' > %t.bad.rr
 // RUN: %not %rrc %t.bad.rr --package-name consumer --extern dep=%t.rri --emit mir -o - 2>&1 | %FileCheck %s --check-prefix=BAD

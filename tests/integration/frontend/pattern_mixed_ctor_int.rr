@@ -1,5 +1,5 @@
-// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s
-// RUN: %rrc %s --emit mir --no-source-locations -o - | %FileCheck %s --check-prefix=FULL
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %s --emit mir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=FULL
 
 enum Result {
     Ok(i32),

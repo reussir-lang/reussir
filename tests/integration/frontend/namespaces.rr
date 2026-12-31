@@ -2,28 +2,28 @@
 // contain the checks: `*_errors.rr` for the clashes, and the others for names
 // that two items can share.
 
-// RUN: %rrc %S/namespaces/definitions.rr --package-name app --emit hir --no-source-locations -o - \
+// RUN: %rrc %S/namespaces/definitions.rr --package-name app --emit hir --ir-format text --no-source-locations -o - \
 // RUN:   | %FileCheck %S/namespaces/definitions.rr
 // RUN: %not %rrc %S/namespaces/definitions_errors.rr --package-name app --emit hir -o - 2>&1 \
 // RUN:   | %FileCheck %S/namespaces/definitions_errors.rr
-// RUN: %rrc %S/namespaces/constructors.rr --package-name app --emit hir --no-source-locations -o - \
+// RUN: %rrc %S/namespaces/constructors.rr --package-name app --emit hir --ir-format text --no-source-locations -o - \
 // RUN:   | %FileCheck %S/namespaces/constructors.rr
 // RUN: %not %rrc %S/namespaces/constructors_errors.rr --package-name app --emit hir -o - 2>&1 \
 // RUN:   | %FileCheck %S/namespaces/constructors_errors.rr
 
-// RUN: %rrc %S/namespaces/imports.rr --package-name app --emit hir --no-source-locations -o - \
+// RUN: %rrc %S/namespaces/imports.rr --package-name app --emit hir --ir-format text --no-source-locations -o - \
 // RUN:   | %FileCheck %S/namespaces/imports.rr
 // RUN: %not %rrc %S/namespaces/imports_errors.rr --package-name app --emit hir -o - 2>&1 \
 // RUN:   | %FileCheck %S/namespaces/imports_errors.rr
-// RUN: %rrc %S/namespaces/import_patterns.rr --package-name app --emit hir --no-source-locations -o - \
+// RUN: %rrc %S/namespaces/import_patterns.rr --package-name app --emit hir --ir-format text --no-source-locations -o - \
 // RUN:   | %FileCheck %S/namespaces/import_patterns.rr
 
-// RUN: %rrc %S/namespaces/import_definitions.rr --package-name app --emit hir --no-source-locations -o - \
+// RUN: %rrc %S/namespaces/import_definitions.rr --package-name app --emit hir --ir-format text --no-source-locations -o - \
 // RUN:   | %FileCheck %S/namespaces/import_definitions.rr
 // RUN: %not %rrc %S/namespaces/import_definitions_errors.rr --package-name app --emit hir -o - 2>&1 \
 // RUN:   | %FileCheck %S/namespaces/import_definitions_errors.rr
 
-// RUN: %rrc %S/namespaces/import_types.rr --package-name app --emit hir --no-source-locations -o - \
+// RUN: %rrc %S/namespaces/import_types.rr --package-name app --emit hir --ir-format text --no-source-locations -o - \
 // RUN:   | %FileCheck %S/namespaces/import_types.rr
 // RUN: %not %rrc %S/namespaces/import_types_errors.rr --package-name app --emit hir -o - 2>&1 \
 // RUN:   | %FileCheck %S/namespaces/import_types_errors.rr

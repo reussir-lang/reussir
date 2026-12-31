@@ -1,10 +1,10 @@
 // A name can start with `_`. The textual HIR and MIR and the symbol names
 // keep it.
 
-// RUN: %rrc %s --emit hir -o %t.hir
+// RUN: %rrc %s --emit hir --ir-format text -o %t.hir
 // RUN: %FileCheck %s --check-prefix=HIR < %t.hir
-// RUN: %rrc %t.hir --emit mir -o %t.mir
-// RUN: %rrc %s --emit mir -o - | diff %t.mir -
+// RUN: %rrc %t.hir --emit mir --ir-format text -o %t.mir
+// RUN: %rrc %s --emit mir --ir-format text -o - | diff %t.mir -
 // RUN: %rrc %t.mir --emit llvm-ir -Onone -o %t.ll
 // RUN: %FileCheck %s --check-prefix=LLVM < %t.ll
 

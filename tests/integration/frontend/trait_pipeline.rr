@@ -4,11 +4,11 @@
 // dump (the rebuilt trait tables select the same impls), and links into a
 // running executable with two hops of static dispatch and no dictionaries.
 
-// RUN: %rrc %s --emit hir --no-source-locations -o %t.a.hir
-// RUN: %rrc %t.a.hir --emit hir --no-source-locations -o %t.b.hir
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o %t.a.hir
+// RUN: %rrc %t.a.hir --emit hir --ir-format text --no-source-locations -o %t.b.hir
 // RUN: diff %t.a.hir %t.b.hir
-// RUN: %rrc %s --emit mir --no-source-locations -o %t.direct.mir
-// RUN: %rrc %t.a.hir --emit mir --no-source-locations -o %t.via.mir
+// RUN: %rrc %s --emit mir --ir-format text --no-source-locations -o %t.direct.mir
+// RUN: %rrc %t.a.hir --emit mir --ir-format text --no-source-locations -o %t.via.mir
 // RUN: diff %t.direct.mir %t.via.mir
 // RUN: %FileCheck %s --input-file=%t.a.hir
 

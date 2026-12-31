@@ -2,7 +2,7 @@
 // surrounding expression, and the amount is then checked against that
 // type's `Amount`.
 
-// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s
 
 // CHECK-LABEL: fn #added
 // CHECK: (1 : i64 << v0 : i64) : i64 + v1 : i64

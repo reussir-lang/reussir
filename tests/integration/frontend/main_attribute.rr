@@ -12,7 +12,7 @@
 // on Windows, where rustc's own discovery under a vcvars environment finds
 // Git-for-Windows' coreutils `link` on PATH instead; elsewhere it is empty.)
 
-// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s
 // RUN: %rrc %s -o %t.exe --emit executable --relocation-mode pic %rrc_linker
 // RUN: %t.exe
 
@@ -24,11 +24,11 @@
 // the stage chain re-entrant: the entry point survives into the HIR and MIR
 // dumps, so a build resumed from one of them is the build from source. Were
 // it tracked beside the IR instead, a resumed build would quietly lose it.
-// RUN: %rrc %s --emit hir --no-source-locations -o %t.a.hir
-// RUN: %rrc %t.a.hir --emit hir --no-source-locations -o %t.b.hir
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o %t.a.hir
+// RUN: %rrc %t.a.hir --emit hir --ir-format text --no-source-locations -o %t.b.hir
 // RUN: diff %t.a.hir %t.b.hir
-// RUN: %rrc %s --emit mir --no-source-locations -o %t.direct.mir
-// RUN: %rrc %t.a.hir --emit mir --no-source-locations -o %t.via.mir
+// RUN: %rrc %s --emit mir --ir-format text --no-source-locations -o %t.direct.mir
+// RUN: %rrc %t.a.hir --emit mir --ir-format text --no-source-locations -o %t.via.mir
 // RUN: diff %t.direct.mir %t.via.mir
 // RUN: %FileCheck %s --check-prefix=CHECK --input-file=%t.a.hir
 // RUN: %FileCheck %s --check-prefix=RESUMED --input-file=%t.direct.mir

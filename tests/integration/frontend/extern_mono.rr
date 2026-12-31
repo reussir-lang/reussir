@@ -9,7 +9,7 @@
 
 // The instance is a definition, the ground imports are declarations, and the
 // re-anchored dep source joins the consumer's file table.
-// RUN: %rrc %s --package-name app --extern dep=%t.rri --extern-src dep=%S/extern_mono_dep --emit mir -o - \
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --extern-src dep=%S/extern_mono_dep --emit mir --ir-format text -o - \
 // RUN:   | %FileCheck %s --check-prefix=MIR
 // MIR-DAG: = "{{.*}}extern_mono_dep{{/|\\\\}}lib.rr";
 // MIR-DAG: pub fn @_RINvC3dep5twicexE(v0 (x): i64) -> i64 in {{[0-9]+}} [{{[0-9]+}}..{{[0-9]+}}] {

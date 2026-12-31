@@ -1,11 +1,11 @@
-// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
-// RUN: %rrc %s --emit mir --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
+// RUN: %rrc %s --emit mir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
 // Roundtrip: emit HIR/MIR, re-parse it (`--from`), and re-emit — the `fixed`
 // marker must survive print -> parse -> print unchanged (HIR and MIR both).
 // RUN: %rrc %s --emit hir --no-source-locations -o %t.hir
-// RUN: %rrc %t.hir --from hir --emit hir --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
+// RUN: %rrc %t.hir --from hir --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
 // RUN: %rrc %s --emit mir --no-source-locations -o %t.mir
-// RUN: %rrc %t.mir --from mir --emit mir --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
+// RUN: %rrc %t.mir --from mir --emit mir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
 // RUN: %rrc %s -o %t.o
 
 // `#[repr(fixed)]` on an enum threads a `fixed` marker all the way through

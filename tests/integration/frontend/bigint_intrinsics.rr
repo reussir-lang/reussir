@@ -4,7 +4,7 @@
 // REQUIRES: rcgmp
 // RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri -o %t.core.rri
 // RUN: %rrc %s --package-name bigint --extern core=%t.core.rri --emit mlir -o - | %FileCheck %s
-// RUN: %rrc %s --package-name bigint --extern core=%t.core.rri --emit mir -o %t.mir
+// RUN: %rrc %s --package-name bigint --extern core=%t.core.rri --emit mir --ir-format text -o %t.mir
 // RUN: %FileCheck %s --check-prefix=MIR < %t.mir
 // RUN: %rrc %t.mir --emit mlir -o - | %FileCheck %s
 

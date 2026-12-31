@@ -6,7 +6,7 @@
 // an arm was never captured), and a nested lambda's parameters were not
 // subtracted.
 
-// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s
 
 enum E { A(i64), B }
 

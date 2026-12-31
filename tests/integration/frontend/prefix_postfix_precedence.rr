@@ -1,6 +1,6 @@
 // A call / access suffix chain binds more tightly than unary `!`: the method
 // returns `bool`, and that result is the operand of `!`.
-// RUN: %rrc %s --package-name precedence --emit hir --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %s --package-name precedence --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s
 
 pub enum Option<T> {
     Some(T),

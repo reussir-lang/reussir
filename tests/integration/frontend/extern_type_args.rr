@@ -1,9 +1,9 @@
 // An interface has each record that a shipped body names, also if the body
 // names it only as a type argument.
 
-// RUN: %rrc --package-root %S/extern_type_args_dep --package-name dep --emit rri -o %t.rri
+// RUN: %rrc --package-root %S/extern_type_args_dep --package-name dep --emit rri --ir-format text -o %t.rri
 // RUN: %FileCheck %s --check-prefix=RRI < %t.rri
-// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit mir --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit mir --ir-format text --no-source-locations -o - | %FileCheck %s
 // RUN: %rrc %s --package-name app --extern dep=%t.rri --emit obj -o %t.o
 
 // RRI: {{^}}[shared] struct #dep::Item {{.*}}{ "n": i64 };

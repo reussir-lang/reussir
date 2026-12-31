@@ -74,9 +74,9 @@ pub(crate) struct Cli {
     #[arg(long = "scan-deps")]
     pub(crate) scan_deps: bool,
 
-    /// Output file (`-` writes a text dump — `hir`/`mir`/`mlir`/`mlir-llvm` — to
-    /// stdout). The target stage is inferred from its extension unless `--emit`
-    /// is given. Required except with `--scan-deps`.
+    /// Output file (`-` writes a `hir`, `rri`, `mir`, `mlir` or `mlir-llvm`
+    /// output to stdout). The target stage is inferred from its extension
+    /// unless `--emit` is given. Required except with `--scan-deps`.
     #[arg(short = 'o', long)]
     pub(crate) output: Option<PathBuf>,
 
@@ -86,12 +86,12 @@ pub(crate) struct Cli {
     #[arg(short = 't', long = "emit")]
     pub(crate) emit: Option<Stage>,
 
-    /// How to write a `hir`, `rri` or `mir` output: `text` (the default) or
-    /// `binary`, which is smaller and loads faster. An input or an `--extern`
-    /// can have either form; the content shows which one. A binary `rri` loads
-    /// only in the compiler that wrote it.
-    #[arg(long = "ir-format", value_enum, default_value_t = IrFormat::Text)]
-    pub(crate) ir_format: IrFormat,
+    /// How to write a `hir`, `rri` or `mir` output: `binary` (the default),
+    /// which is small and loads fast, or `text`, to read or compare the
+    /// content. An input or an `--extern` can have either form; the content
+    /// shows which one. A binary `rri` loads only in the compiler that wrote it.
+    #[arg(long = "ir-format", value_enum)]
+    pub(crate) ir_format: Option<IrFormat>,
 
     /// Build with link-time optimization: `none` (the default) emits finished
     /// native objects, while `thin` and `fat` emit LLVM bitcode built by the
@@ -361,7 +361,7 @@ pub(crate) struct Cli {
     pub(crate) codegen_units: u32,
 
     /// Omit source locations (the file table and `[start..end]` spans) from
-    /// `hir`/`mir` text dumps. The default dump is lossless — it round-trips
+    /// `hir`/`mir` outputs. The default output is lossless — it round-trips
     /// spans and file attribution — but structural readers (FileCheck tests,
     /// quick inspection) may prefer the bare program.
     #[arg(long = "no-source-locations")]

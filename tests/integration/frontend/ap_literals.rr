@@ -6,7 +6,7 @@
 // shows up as `ret i64 -1` -- i.e. all 64 bits really arrived. (Output is
 // sorted by symbol, hence the DAG checks.)
 
-// RUN: %rrc %s --emit mir -o - | %FileCheck %s --check-prefix=MIR
+// RUN: %rrc %s --emit mir --ir-format text -o - | %FileCheck %s --check-prefix=MIR
 // RUN: %rrc %s --emit llvm-ir -o %t.ll
 // RUN: %FileCheck %s --check-prefix=LL < %t.ll
 

@@ -2,7 +2,7 @@
 // bindings that expand before resolution, so the abbreviated spellings
 // elaborate to exactly the same HIR as the fully-qualified ones.
 
-// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s
 // RUN: %rrc %s -o %t.o
 
 // `import` binds the path's last segment; `import … as …` binds the given

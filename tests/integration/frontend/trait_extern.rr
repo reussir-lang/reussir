@@ -7,7 +7,7 @@
 // monomorphization instantiates the dependency's generic impl method at a
 // consumer-local type.
 
-// RUN: %rrc --package-root %S/trait_extern_dep --package-name dep --emit rri -o %t.rri
+// RUN: %rrc --package-root %S/trait_extern_dep --package-name dep --emit rri --ir-format text -o %t.rri
 // RUN: %FileCheck %s --check-prefix=RRI < %t.rri
 
 // RRI: interface 1 package "dep"
@@ -22,7 +22,7 @@
 // (1) The consumer HIR — ground receivers commit to the impl method at check
 // time; a bare-generic receiver stays a `TraitCall`; the local impl of the
 // extern trait registers beside the loaded ones.
-// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit hir --no-source-locations -o - \
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit hir --ir-format text --no-source-locations -o - \
 // RUN:   | %FileCheck %s --check-prefix=HIR
 
 // HIR-DAG: impl #dep::Show::<#app::Q> { #app::dep::Show::Q::show }
@@ -37,7 +37,7 @@
 // method stays a bodyless declaration resolved by the dependency's
 // artifact at link time.
 // RUN: %rrc %s --package-name app --extern dep=%t.rri --extern-src dep=%S/trait_extern_dep \
-// RUN:   --emit mir --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
+// RUN:   --emit mir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
 
 // MIR-DAG: pub fn @_RINvNvNvNvC3dep3dep4Show3Box4showNvC3app1QE(v0 (self): #dep::Box::<#app::Q>) -> i64 {
 // MIR-DAG: pub fn @_RNvNvNvNvC3dep3dep4Show1P4show(v0 (self): #dep::P) -> i64;
