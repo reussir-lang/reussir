@@ -14,12 +14,24 @@ use reussir_backend::melior::ir::operation::{
 use reussir_backend::pipeline::{self, LoweringOptions, OptLevel};
 use reussir_backend_sys as sys;
 
-use crate::{RelocMode, SanCovOptions, TargetMachine, TargetSpec, emit_to_file_with_sancov};
+use crate::{
+    RelocMode, SanCovOptions, TargetMachine, TargetSpec, emit_to_file_with_sancov, ir_file,
+};
 
 use super::Produced;
-use super::cli::{Cli, parse_transform_scripts, resolve_drop_order, write_text};
+use super::cli::{Cli, parse_transform_scripts, resolve_drop_order, write_output};
 use super::link::{ScratchMembers, link_product, polyffi_paths};
-use super::stage::Stage;
+use super::stage::{IrFormat, Stage};
+
+/// The contents of the output file of a serialized stage.
+fn serialize(text: String, stage: Stage, format: IrFormat) -> Result<Vec<u8>, String> {
+    match (format, stage) {
+        (IrFormat::Text, _) => Ok(text.into_bytes()),
+        (IrFormat::Binary, Stage::Mir) => ir_file::mir_to_binary(&text),
+        (IrFormat::Binary, _) => ir_file::hir_to_binary(&text),
+    }
+    .map_err(|e| format!("cannot write `{stage}` in binary form: {e}"))
+}
 
 /// The shared back leg from a produced text/module: write a text dump, or run
 /// the MLIR lowering pipeline and emit the requested artifact.
@@ -38,7 +50,7 @@ pub(crate) fn backend(
 ) -> Result<bool, String> {
     let (modules, partitioned, exports) = match produced {
         Produced::Text(text) => {
-            write_text(output, &text)?;
+            write_output(output, &serialize(text, target, cli.ir_format)?)?;
             return Ok(true);
         }
         Produced::Units(units, exports) => (units, true, exports),
@@ -160,7 +172,7 @@ pub(crate) fn backend_module<'c>(
         } else {
             module.as_operation().to_string()
         };
-        write_text(output, &text)?;
+        write_output(output, text.as_bytes())?;
         return Ok(true);
     }
 
@@ -228,7 +240,7 @@ pub(crate) fn backend_module<'c>(
     // translated out of MLIR. (`prepared`'s `Drop` releases the gathered FFI.)
     if target == Stage::MlirLlvm {
         drop(prepared);
-        write_text(output, &module.as_operation().to_string())?;
+        write_output(output, module.as_operation().to_string().as_bytes())?;
         return Ok(true);
     }
 

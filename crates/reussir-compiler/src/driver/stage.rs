@@ -27,8 +27,9 @@ pub(crate) enum Stage {
     /// The package interface (`.rri`): the HIR reduced to the export closure
     /// behind a versioned header — what a foreign package needs to
     /// type-check against this one and monomorphize its generics locally.
-    /// Emit-only, and only from a package: a plain dump carries no
-    /// authoritative package name for the header. See *agentic-note*: design-rri.
+    /// Emitted only from a package: a plain dump carries no authoritative
+    /// package name for the header. As an input, it can only change between
+    /// its text and its binary form. See *agentic-note*: design-rri.
     Rri,
     /// Monomorphized ground MIR (`.mir`).
     Mir,
@@ -50,6 +51,15 @@ pub(crate) enum Stage {
     /// A linked executable (`.exe` on Windows), entered through the program's
     /// `#[main]` function.
     Executable,
+}
+
+/// How the serialized stages (`hir`, `rri`, `mir`) are written.
+#[derive(Clone, Copy, PartialEq, Eq, palc::ValueEnum)]
+pub(crate) enum IrFormat {
+    /// Text that a person can read and that each compiler can compare.
+    Text,
+    /// The binary form of the same content.
+    Binary,
 }
 
 /// Whether the emitted code is packaged for link-time optimization, and how.
@@ -191,8 +201,13 @@ impl Stage {
     pub(crate) fn is_input(self) -> bool {
         matches!(
             self,
-            Stage::Rr | Stage::Hir | Stage::Mir | Stage::Mlir | Stage::LlvmIr
+            Stage::Rr | Stage::Hir | Stage::Rri | Stage::Mir | Stage::Mlir | Stage::LlvmIr
         )
+    }
+
+    /// Whether the files of this stage have a text and a binary form.
+    pub(crate) fn is_serialized(self) -> bool {
+        matches!(self, Stage::Hir | Stage::Rri | Stage::Mir)
     }
 
     /// The stage a file extension denotes, if any.

@@ -13,6 +13,7 @@
 
 pub mod driver;
 pub mod externs;
+pub mod ir_file;
 pub mod package;
 
 use std::ffi::{CString, c_char};
