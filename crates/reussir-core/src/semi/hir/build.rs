@@ -1898,6 +1898,28 @@ trait #Map<$4 (Self)> { fn map<$5 (A)>($4, $5) -> Cell<$5>; fn other<$6 (B)>($4,
     }
 
     #[test]
+    fn roundtrips_names_with_the_spelling_of_a_token() {
+        for name in ["v1", "v01", "v99999999999", "i1", "i08", "u99999", "bf16"] {
+            roundtrip(&format!(
+                r#"
+                pub enum E {{ {name}(i64) }}
+                pub trait {name} {{ type {name}; fn {name}(self: Self) -> i64; }}
+                impl {name} for E {{
+                    type {name} = i64;
+                    fn {name}(self: Self) -> i64 {{ match self {{ E::{name}(x) => x }} }}
+                }}
+                pub fn {name}<T : {name}>({name}: T) -> i64 {{ {name}.{name}() }}
+                pub fn run(x: i64) -> i64 {{ {name}(E::{name}(x)) }}
+                "#
+            ));
+        }
+        with_tcx(|tcx| {
+            let input = "fn #f(v99999999999 (x): i64) -> i64;";
+            assert!(parse_program(tcx, input).is_err());
+        });
+    }
+
+    #[test]
     fn roundtrips_structural_tuples_and_destructuring() {
         roundtrip(
             r#"

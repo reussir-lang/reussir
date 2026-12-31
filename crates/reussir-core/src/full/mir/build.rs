@@ -1004,8 +1004,21 @@ mod tests {
             "ConstSeq",
             "Nat",
             "Int",
+            // Not builtin names, but the lexer has tokens for them.
+            "v1",
+            "v01",
+            "v99999999999",
+            "i1",
+            "u08",
+            "i99999",
+            "f16",
+            "bf16",
         ] {
-            for path in [format!("app::{name}"), name.to_string()] {
+            for path in [
+                format!("app::{name}"),
+                format!("{name}::S"),
+                name.to_string(),
+            ] {
                 with_tcx(|tcx| {
                     let input = format!(
                         "record @rec : value struct #{path} {{ \"n\": i32 }}; fn @identity(v0 (x): #{path}) -> #{path} {{ v0 : #{path} }}"
@@ -1013,6 +1026,7 @@ mod tests {
                     let parsed = parse_program(tcx, &input).expect("nominal builtin name");
                     let printed =
                         Printer::new(&parsed.defs, &parsed.names).program(&parsed.program);
+                    assert!(printed.contains(&format!("#{path}")), "{printed}");
                     let reparsed = parse_program(tcx, &printed).expect("reparse nominal name");
                     assert_eq!(
                         printed,
