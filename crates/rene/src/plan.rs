@@ -392,6 +392,20 @@ pub(crate) fn topological(graph: &Graph) -> Vec<String> {
     order
 }
 
+/// The transitive dependency set of one package, name-sorted.
+pub(crate) fn cone(graph: &Graph, name: &str) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    let mut open = vec![name];
+    while let Some(name) = open.pop() {
+        for dep in &graph.nodes[name].dependencies {
+            if set.insert(dep.clone()) {
+                open.push(dep);
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
 /// Every package's transitive dependency set, name-sorted. Passed whole to
 /// each compile: a dependency's interface may ship generic bodies that reach
 /// its own dependencies, so the consumer needs the full downward cone in
