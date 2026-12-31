@@ -4,8 +4,9 @@
 //! fresh [`DefId`], and functions/types carry generics (`$n`) but no inference
 //! holes (a fully elaborated HIR has none).
 //!
-//! The types come first, each one time and in the order of the type table. The
-//! names of the table get their keys and [`DefId`]s on first use.
+//! Each entry of the tables becomes a value of the compiler at its first use. A
+//! type with a type parameter is made again for each item, because the table has
+//! only the position of the parameter in the list of the item.
 //!
 //! Value-sound modulo arena re-interning, exactly as on the MIR side: every
 //! node's type is read from the printed annotation. Crucially the IR's cross
@@ -17,10 +18,11 @@
 use reussir_syntax::kind::{InternKey, Resolver, TokenKey};
 use reussir_syntax::source::FileId;
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 use crate::intrinsic::{ArrayFn, TensorFn};
 use crate::ir_lex::lex;
-use crate::ir_table::{NameId, PerName, TableBuilder, Tables, TokenId, TyId};
+use crate::ir_table::{NameId, PathId, PerEntry, Segments, TableBuilder, Tables, TokenId, TyId};
 use crate::semi::const_eval::ConstValue;
 use crate::semi::ctxt::{
     DefaultCap, FfiImport, FfiPrelude, Record, RecordFields, TrampolineRoot, TransformScript,
@@ -395,7 +397,7 @@ pub fn parse_program<'tcx>(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Parsed<'tcx
 pub fn parse_raw(text: &str) -> Result<raw::Program, String> {
     let mut tables = TableBuilder::default();
     let (header, drop_order, items) = hir_ir::ProgramParser::new()
-        .parse(&mut tables, lex(text))
+        .parse(&mut tables, &mut Vec::new(), lex(text))
         .map_err(|e| format!("{e:?}"))?;
     let tables = tables.finish()?;
     Ok(raw::Program::from_items(header, drop_order, items, tables))
@@ -451,24 +453,33 @@ pub fn build_program<'tcx>(tcx: &TyCtxt<'tcx>, raw: &raw::Program) -> Result<Par
         tcx,
         tables: &raw.tables,
         error: None,
-        tys: Vec::with_capacity(raw.tables.tys.len()),
-        keys: PerName::new(&raw.tables),
-        functions: PerName::new(&raw.tables),
-        records: PerName::new(&raw.tables),
-        traits: PerName::new(&raw.tables),
+        bodies: &raw.bodies,
+        tys: vec![None; raw.tables.tys.len()],
+        open_tys: Vec::new(),
+        ty_limit: raw.tables.tys.len(),
+        scope: Vec::new(),
+        next_generic_id: 0,
+        keys: PerEntry::new(raw.tables.names.len()),
+        functions: PerEntry::new(raw.tables.paths.len()),
+        records: PerEntry::new(raw.tables.paths.len()),
+        traits: PerEntry::new(raw.tables.paths.len()),
         names: Names::default(),
         defs: DefTable::new(),
         generic_bounds: FxHashMap::default(),
         next_expr_id: 0,
         has_locations: !files.is_empty(),
     };
-    for ty in &raw.tables.tys {
-        let ty = b.new_ty(ty);
-        b.tys.push(ty);
-    }
     // Records first so their `DefId`s exist before function bodies reference them.
-    let records: FxHashMap<DefId, Record<'tcx>> = raw.records.iter().map(|r| b.record(r)).collect();
-    let traits: Vec<TraitText<'tcx>> = raw.traits.iter().map(|t| b.trait_text(t)).collect();
+    let records: FxHashMap<DefId, Record<'tcx>> = raw
+        .records
+        .iter()
+        .map(|r| b.item(&r.generics, |b, ids| b.record(r, ids)))
+        .collect();
+    let traits: Vec<TraitText<'tcx>> = raw
+        .traits
+        .iter()
+        .map(|t| b.item(&t.generics, |b, ids| b.trait_text(t, ids)))
+        .collect();
     // Lang markers: resolve names against this compiler's item set — an
     // unknown name means the dump came from a newer compiler.
     let mut lang: FxHashMap<DefId, crate::semi::lang::LangItem> = FxHashMap::default();
@@ -496,8 +507,16 @@ pub fn build_program<'tcx>(tcx: &TyCtxt<'tcx>, raw: &raw::Program) -> Result<Par
             mark(b.function_def(f.path), marker)?;
         }
     }
-    let impls: Vec<ImplText<'tcx>> = raw.impls.iter().map(|i| b.impl_text(i)).collect();
-    let funcs: Vec<Function<'tcx>> = raw.funcs.iter().map(|f| b.func(f)).collect();
+    let impls: Vec<ImplText<'tcx>> = raw
+        .impls
+        .iter()
+        .map(|i| b.item(&i.generics, |b, ids| b.impl_text(i, ids)))
+        .collect();
+    let funcs: Vec<Function<'tcx>> = raw
+        .funcs
+        .iter()
+        .map(|f| b.item(&f.generics, |b, ids| b.func(f, ids)))
+        .collect();
     let transform_anchors = raw
         .funcs
         .iter()
@@ -520,7 +539,7 @@ pub fn build_program<'tcx>(tcx: &TyCtxt<'tcx>, raw: &raw::Program) -> Result<Par
         .funcs
         .iter()
         .zip(&funcs)
-        .filter_map(|(raw, func)| match &raw.body {
+        .filter_map(|(raw, func)| match b.body(raw)? {
             raw::FuncBody::Ffi(body) => Some((
                 func.def,
                 FfiImport {
@@ -529,7 +548,7 @@ pub fn build_program<'tcx>(tcx: &TyCtxt<'tcx>, raw: &raw::Program) -> Result<Par
                     file: b.file_of(raw.file),
                 },
             )),
-            _ => None,
+            raw::FuncBody::Expr(_) => None,
         })
         .collect();
     let ffi_preludes: Vec<FfiPrelude> = raw
@@ -581,12 +600,21 @@ struct Builder<'a, 'tcx> {
     error: Option<String>,
     tcx: &'a TyCtxt<'tcx>,
     tables: &'a Tables<raw::Ty>,
-    /// The types of the table, by [`TyId`].
-    tys: Vec<Ty<'tcx>>,
-    keys: PerName<TokenKey>,
-    functions: PerName<DefId>,
-    records: PerName<DefId>,
-    traits: PerName<DefId>,
+    bodies: &'a [raw::FuncBody],
+    /// The types of the table that are made, by [`TyId`].
+    tys: Vec<Option<Ty<'tcx>>>,
+    /// The entries of `tys` that are valid only in the present scope.
+    open_tys: Vec<TyId>,
+    /// The type that the builder makes now can use only the entries before this.
+    ty_limit: usize,
+    /// The type parameters of the present item.
+    scope: Vec<GenericId>,
+    /// Monotonic counter for fresh [`GenericId`]s.
+    next_generic_id: u32,
+    keys: PerEntry<NameId, TokenKey>,
+    functions: PerEntry<PathId, DefId>,
+    records: PerEntry<PathId, DefId>,
+    traits: PerEntry<PathId, DefId>,
     names: Names,
     defs: DefTable,
     /// Bounds collected off every parsed binder (see [`Parsed::generic_bounds`]).
@@ -607,6 +635,53 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             self.fail(error);
             ""
         })
+    }
+
+    /// Make an item, or a method of a trait, with its type parameters in scope.
+    /// `make` gets their ids.
+    fn item<T>(
+        &mut self,
+        generics: &[raw::Generic],
+        make: impl FnOnce(&mut Self, &[GenericId]) -> T,
+    ) -> T {
+        let ids: SmallVec<[GenericId; 4]> = generics.iter().map(|g| self.generic(g)).collect();
+        let outer = self.scope.len();
+        self.scope.extend(ids.iter().copied());
+        let item = make(self, &ids);
+        self.scope.truncate(outer);
+        for id in self.open_tys.drain(..) {
+            self.tys[id.index()] = None;
+        }
+        item
+    }
+
+    fn body(&mut self, f: &raw::Func) -> Option<&'a raw::FuncBody> {
+        let raw::BodyId(id) = f.body?;
+        let body = self.bodies.get(id as usize);
+        if body.is_none() {
+            self.fail(format!("body {id} is not in the file"));
+        }
+        body
+    }
+
+    fn path_text(&mut self, id: PathId) -> String {
+        self.tables.path(id).unwrap_or_else(|error| {
+            self.fail(error);
+            String::new()
+        })
+    }
+
+    fn segments(&mut self, path: PathId) -> Segments<TokenKey> {
+        let mut segments = Segments::new();
+        let result = self.tables.visit_segments(path, |segment| {
+            segments.push(self.key(segment));
+            Ok(())
+        });
+        if let Err(error) = result {
+            self.fail(error);
+            segments.push(self.names.intern(""));
+        }
+        segments
     }
 
     fn key(&mut self, id: NameId) -> TokenKey {
@@ -648,12 +723,11 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
     /// same segments the original elaboration produced.
     fn item_def(
         &mut self,
-        path: NameId,
+        path: PathId,
         lookup: impl FnOnce(&DefTable, &[TokenKey]) -> Option<DefId>,
         declare: impl FnOnce(&mut DefTable, TokenKey) -> Option<DefId>,
     ) -> DefId {
-        let path = self.text(path);
-        let segs: Vec<_> = path.split("::").map(|s| self.names.intern(s)).collect();
+        let segs = self.segments(path);
         if let Some(id) = lookup(&self.defs, &segs) {
             return id;
         }
@@ -662,7 +736,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         declare(&mut self.defs, *name).expect("the path is not declared")
     }
 
-    fn function_def(&mut self, path: NameId) -> DefId {
+    fn function_def(&mut self, path: PathId) -> DefId {
         if let Some(def) = self.functions.get(path) {
             return def;
         }
@@ -672,7 +746,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
     }
 
     /// The `trait#path#idx(…)` call form and trait items share the id.
-    fn trait_item_def(&mut self, path: NameId) -> DefId {
+    fn trait_item_def(&mut self, path: PathId) -> DefId {
         if let Some(def) = self.traits.get(path) {
             return def;
         }
@@ -681,7 +755,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         def
     }
 
-    fn record_def(&mut self, path: NameId) -> DefId {
+    fn record_def(&mut self, path: PathId) -> DefId {
         if let Some(def) = self.records.get(path) {
             return def;
         }
@@ -690,47 +764,52 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         def
     }
 
-    fn collect_bounds(&mut self, g: &raw::Generic) {
+    fn generic(&mut self, g: &raw::Generic) -> GenericId {
+        let id = GenericId(self.next_generic_id);
+        self.next_generic_id += 1;
         if g.bounds.is_empty() {
-            return;
+            return id;
         }
         let bounds = g.bounds.iter().map(|&path| {
-            let segments = self.text(path).split("::").map(str::to_owned).collect();
+            let path = self.path_text(path);
+            let segments = path.split("::").map(str::to_owned).collect();
             Bound::Trait(BoundPath { segments })
         });
         let bounds = bounds.collect();
-        self.generic_bounds.insert(GenericId(g.id), bounds);
+        self.generic_bounds.insert(id, bounds);
+        id
     }
 
     /// Rebuild a generic binder list (`ty_params`) and its regional subset from
     /// the parsed `$n` / `regional $n` markers.
-    fn generics(&mut self, gs: &[raw::Generic]) -> (Vec<(TokenKey, GenericId)>, Vec<GenericId>) {
-        let ty_params = gs
-            .iter()
-            .map(|g| {
+    fn generics(
+        &mut self,
+        gs: &[raw::Generic],
+        ids: &[GenericId],
+    ) -> (Vec<(TokenKey, GenericId)>, Vec<GenericId>) {
+        let gs = || gs.iter().zip(ids.iter().copied());
+        let ty_params = gs()
+            .enumerate()
+            .map(|(position, (g, id))| {
                 let key = match g.name {
                     Some(name) => self.key(name),
-                    None => self.names.intern(&format!("${}", g.id)),
+                    None => self.names.intern(&format!("${position}")),
                 };
-                self.collect_bounds(g);
-                (key, GenericId(g.id))
+                (key, id)
             })
             .collect();
-        let regional = gs
-            .iter()
-            .filter(|g| g.regional)
-            .map(|g| GenericId(g.id))
-            .collect();
+        let regional = gs().filter(|(g, _)| g.regional).map(|(_, id)| id).collect();
         (ty_params, regional)
     }
 
     /// Rebuild the `Record` metadata mono reads, including the ground field
     /// layout. A struct rebuilds as [`RecordFields::Named`] when its fields carry
     /// names (debug info reads them) and [`RecordFields::Unnamed`] for a tuple.
-    fn record(&mut self, r: &raw::Record) -> (DefId, Record<'tcx>) {
+    fn record(&mut self, r: &raw::Record, ids: &[GenericId]) -> (DefId, Record<'tcx>) {
         let def = self.record_def(r.path);
-        let name = self.key(r.path);
-        let (ty_params, regional_generics) = self.generics(&r.generics);
+        let name = self.path_text(r.path);
+        let name = self.names.intern(&name);
+        let (ty_params, regional_generics) = self.generics(&r.generics, ids);
         let kind = match r.kind {
             raw::RecordKind::Struct => RecordKind::StructKind,
             raw::RecordKind::Enum => RecordKind::EnumKind,
@@ -816,19 +895,20 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         }
     }
 
-    fn func(&mut self, f: &raw::Func) -> Function<'tcx> {
+    fn func(&mut self, f: &raw::Func, ids: &[GenericId]) -> Function<'tcx> {
         let def = self.function_def(f.path);
-        let name = self.key(f.path);
-        let (generics, regional_generics) = self.generics(&f.generics);
+        let name = self.path_text(f.path);
+        let name = self.names.intern(&name);
+        let (generics, regional_generics) = self.generics(&f.generics, ids);
         let params: Vec<(TokenKey, VarId, Ty<'tcx>)> = f
             .params
             .iter()
             .map(|p| (self.key(p.name), VarId(p.var), self.ty(p.ty)))
             .collect();
         let return_ty = self.ty(f.ret);
-        let body = match &f.body {
-            raw::FuncBody::Expr(b) => Some(self.expr(b)),
-            raw::FuncBody::None | raw::FuncBody::Ffi(_) => None,
+        let body = match self.body(f) {
+            Some(raw::FuncBody::Expr(b)) => Some(self.expr(b)),
+            Some(raw::FuncBody::Ffi(_)) | None => None,
         };
         Function {
             def,
@@ -853,18 +933,18 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
     }
 
     /// Rebuild a text-view binder list, banking bounds like [`Self::generics`].
-    fn text_generics(&mut self, gs: &[raw::Generic]) -> Vec<(GenericId, Option<String>)> {
-        gs.iter()
-            .map(|g| {
-                self.collect_bounds(g);
-                let name = g.name.map(|name| self.text(name).to_owned());
-                (GenericId(g.id), name)
-            })
-            .collect()
+    fn text_generics(
+        &mut self,
+        gs: &[raw::Generic],
+        ids: &[GenericId],
+    ) -> Vec<(GenericId, Option<String>)> {
+        let names = gs
+            .iter()
+            .map(|g| g.name.map(|name| self.text(name).to_owned()));
+        ids.iter().copied().zip(names).collect()
     }
 
-    fn trait_text(&mut self, t: &raw::TraitItem) -> TraitText<'tcx> {
-        use crate::semi::traits::def::ReceiverForm;
+    fn trait_text(&mut self, t: &raw::TraitItem, ids: &[GenericId]) -> TraitText<'tcx> {
         // Declare the def so `#path` references (and the round-trip print)
         // resolve to the same id the call form uses.
         let def = self.trait_item_def(t.path);
@@ -872,12 +952,12 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             def,
             is_pub: t.is_pub,
             sealed: t.sealed,
-            path: self.text(t.path).to_owned(),
-            generics: self.text_generics(&t.generics),
+            path: self.path_text(t.path),
+            generics: self.text_generics(&t.generics, ids),
             supers: t
                 .supers
                 .iter()
-                .map(|(p, args)| (self.text(*p).to_owned(), self.tys(args)))
+                .map(|(p, args)| (self.path_text(*p), self.tys(args)))
                 .collect(),
             types: t
                 .types
@@ -901,32 +981,41 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             methods: t
                 .methods
                 .iter()
-                .map(|m| TraitMethodText {
-                    regional: m.regional,
-                    kernel: m.kernel,
-                    name: self.text(m.name).to_owned(),
-                    generics: self.text_generics(&m.generics),
-                    receiver: match m.receiver {
-                        raw::RecvForm::Value => Some(ReceiverForm::Value),
-                        raw::RecvForm::Arc => Some(ReceiverForm::Arc),
-                        raw::RecvForm::Flex => Some(ReceiverForm::Flex),
-                        raw::RecvForm::None => None,
-                    },
-                    params: self.tys(&m.params),
-                    ret: self.ty(m.ret),
-                    span: span_of(m.span),
-                })
+                .map(|m| self.item(&m.generics, |b, ids| b.trait_method(m, ids)))
                 .collect(),
             file: self.file_of(t.file),
             span: span_of(t.span),
         }
     }
 
-    fn impl_text(&mut self, i: &raw::ImplItem) -> ImplText<'tcx> {
+    fn trait_method(
+        &mut self,
+        m: &raw::TraitMethodItem,
+        ids: &[GenericId],
+    ) -> TraitMethodText<'tcx> {
+        use crate::semi::traits::def::ReceiverForm;
+        TraitMethodText {
+            regional: m.regional,
+            kernel: m.kernel,
+            name: self.text(m.name).to_owned(),
+            generics: self.text_generics(&m.generics, ids),
+            receiver: match m.receiver {
+                raw::RecvForm::Value => Some(ReceiverForm::Value),
+                raw::RecvForm::Arc => Some(ReceiverForm::Arc),
+                raw::RecvForm::Flex => Some(ReceiverForm::Flex),
+                raw::RecvForm::None => None,
+            },
+            params: self.tys(&m.params),
+            ret: self.ty(m.ret),
+            span: span_of(m.span),
+        }
+    }
+
+    fn impl_text(&mut self, i: &raw::ImplItem, ids: &[GenericId]) -> ImplText<'tcx> {
         ImplText {
             trait_def: self.trait_item_def(i.trait_path),
-            generics: self.text_generics(&i.generics),
-            trait_path: self.text(i.trait_path).to_owned(),
+            generics: self.text_generics(&i.generics, ids),
+            trait_path: self.path_text(i.trait_path),
             args: self.tys(&i.args),
             types: i
                 .types
@@ -938,11 +1027,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 .iter()
                 .map(|(name, value)| (self.text(*name).to_owned(), self.const_value(value)))
                 .collect(),
-            methods: i
-                .methods
-                .iter()
-                .map(|&path| self.text(path).to_owned())
-                .collect(),
+            methods: i.methods.iter().map(|&path| self.path_text(path)).collect(),
             file: self.file_of(i.file),
             span: span_of(i.span),
         }
@@ -968,17 +1053,28 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
     }
 
     fn ty(&mut self, id: TyId) -> Ty<'tcx> {
-        if let Some(&ty) = self.tys.get(id.index()) {
+        if let Some(&Some(ty)) = self.tys.get(id.index()) {
             return ty;
         }
-        self.fail(format!(
-            "type {} is not in the table or comes after its use",
-            id.index()
-        ));
-        self.tcx.mk_unit()
+        if id.index() >= self.ty_limit {
+            self.fail(format!(
+                "type {} is not in the table or comes after its use",
+                id.index()
+            ));
+            return self.tcx.mk_unit();
+        }
+        let limit = std::mem::replace(&mut self.ty_limit, id.index());
+        let entry = &self.tables.tys[id.index()];
+        let ty = self.new_ty(entry);
+        self.ty_limit = limit;
+        self.tys[id.index()] = Some(ty);
+        if ty.any(&mut |ty| matches!(ty.kind(), TyKind::Generic(_))) {
+            self.open_tys.push(id);
+        }
+        ty
     }
 
-    /// Make one entry of the type table from the entries before it.
+    /// Make one entry of the type table.
     fn new_ty(&mut self, t: &raw::Ty) -> Ty<'tcx> {
         match t {
             raw::Ty::Signed(w) => self.tcx.mk_int(IntTy::Signed(*w)),
@@ -994,7 +1090,15 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 self.tcx.mk_tuple(&fields)
             }
             raw::Ty::Bottom => self.tcx.mk(TyKind::Bottom),
-            raw::Ty::Generic(g) => self.tcx.mk_generic(GenericId(*g)),
+            raw::Ty::Generic(position) => match self.scope.get(*position as usize) {
+                Some(&generic) => self.tcx.mk_generic(generic),
+                None => {
+                    self.fail(format!(
+                        "type parameter {position} is not in the list of its item"
+                    ));
+                    self.tcx.mk_unit()
+                }
+            },
             raw::Ty::Assoc { path, args, name } => {
                 let trait_def = self.trait_item_def(*path);
                 let args = self.tys(args);
@@ -1508,6 +1612,8 @@ mod tests {
     use super::{build_program, parse_program, parse_raw};
     use crate::semi::elaborate;
     use crate::semi::hir::print::Printer;
+    use crate::semi::hir::raw;
+    use crate::semi::ty::{CellKind, GenericId};
     use crate::utils::string::StringToken;
     use crate::{surface, with_tcx};
 
@@ -1688,28 +1794,62 @@ mod tests {
 
     #[test]
     fn rejects_references_out_of_the_tables() {
+        let changes: [(fn(&mut raw::Program), &str); 7] = [
+            (|raw| raw.tables.names.clear(), "name 0 is not in the table"),
+            (|raw| raw.tables.paths.clear(), "path 0 is not in the table"),
+            (
+                |raw| raw.tables.strings.clear(),
+                "string literal 0 is not in the table",
+            ),
+            (|raw| raw.tables.tys.clear(), "type 1 is not in the table"),
+            // `Cell<..>` contains itself.
+            (
+                |raw| raw.tables.tys[0] = raw.tables.tys[1].clone(),
+                "type 0 is not in the table or comes after its use",
+            ),
+            (|raw| raw.funcs[0].generics.clear(), "type parameter 0"),
+            (|raw| raw.bodies.clear(), "body 0 is not in the file"),
+        ];
         with_tcx(|tcx| {
             let [a, b, c, d] = StringToken::from_text("text").words();
             let token = format!("str#{a}#{b}#{c}#{d}");
-            let func = format!("fn #f(v0 (x): Cell<i32>) -> str {{ {token} : str }}");
+            let func = format!("fn #f<$3 (T)>(v0 (x): Cell<$3>) -> str {{ {token} : str }}");
             assert!(parse_raw(&func).is_err_and(|e| e.contains("has no payload")));
             let raw = parse_raw(&format!("{token} = \"text\"; {func}")).expect("parse");
             assert!(build_program(tcx, &raw).is_ok());
-
-            let mut no_names = raw.clone();
-            no_names.tables.names.clear();
-            let mut no_types = raw.clone();
-            no_types.tables.tys.clear();
-            let mut no_strings = raw.clone();
-            no_strings.tables.strings.clear();
-            // `Cell<i32>` comes before `i32`.
-            let mut later_type = raw.clone();
-            later_type.tables.tys.swap(0, 1);
-            for raw in [no_names, no_types, no_strings, later_type] {
-                let error = build_program(tcx, &raw).err();
-                assert!(error.is_some_and(|e| e.contains("not in the table")));
+            for (change, expected) in changes {
+                let mut raw = raw.clone();
+                change(&mut raw);
+                let error = build_program(tcx, &raw).err().expect("incomplete tables");
+                assert!(error.contains(expected), "{error}");
             }
         });
+    }
+
+    /// The two functions use one entry of the type table.
+    #[test]
+    fn a_type_parameter_belongs_to_its_item() {
+        let text = "\
+fn #first<$3 (T)>(v0 (x): Cell<$3>) -> $3;
+fn #second<$8 (T)>(v0 (x): Cell<$8>) -> $8;
+trait #Map<$4 (Self)> { fn map<$5 (A)>($4, $5) -> Cell<$5>; fn other<$6 (B)>($4, $6) -> Cell<$6>; }";
+        with_tcx(|tcx| {
+            let raw = parse_raw(text).expect("parse");
+            assert_eq!(raw.tables.tys.len(), 4);
+            let program = build_program(tcx, &raw).expect("build");
+            let generic = |id| tcx.mk_generic(GenericId(id));
+            let cell = |id| tcx.mk_cell(generic(id), CellKind::Plain);
+            for (method, id) in program.traits[0].methods.iter().zip([1, 2]) {
+                assert_eq!(method.params, [generic(0), generic(id)]);
+                assert_eq!(method.ret, cell(id));
+            }
+            for (func, id) in program.funcs.iter().zip([3, 4]) {
+                assert_eq!((func.params[0].2, func.return_ty), (cell(id), generic(id)));
+            }
+        });
+        for text in ["fn #f() -> $3;", "fn #f<$3 (T)>() -> $3; fn #g() -> $3;"] {
+            assert!(parse_raw(text).is_err(), "{text}");
+        }
     }
 
     #[test]
@@ -2447,7 +2587,7 @@ mod tests {
             assert!(text.contains("struct #M<$0 (T): Num>"), "{text}");
             assert!(text.contains(": Integral + Sync>"), "{text}");
             // The unbounded generic prints bare.
-            assert!(text.contains("fn #g<$2 (T)>"), "{text}");
+            assert!(text.contains("fn #g<$0 (T)>"), "{text}");
 
             let parsed = parse_program(tcx, &text).expect("re-parse");
             let trait_bound = |name: &str| {

@@ -5,29 +5,40 @@
 //! them in a table and refer to it by its position.
 
 use std::hash::Hash;
+use std::marker::PhantomData;
 
 use indexmap::{IndexMap, IndexSet};
 use rustc_hash::FxBuildHasher;
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 
 use crate::utils::string::StringToken;
 
-/// The position of a name in [`Tables::names`]: a path, a symbol or an
-/// identifier.
+/// The position of a name in [`Tables::names`]: an identifier or a symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct NameId(u32);
+pub struct NameId(pub(crate) u32);
+
+/// The position of a qualified path in [`Tables::paths`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PathId(pub(crate) u32);
 
 /// The position of a type in [`Tables::tys`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct TyId(u32);
+pub struct TyId(pub(crate) u32);
 
 /// The position of a string literal in [`Tables::strings`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TokenId(u32);
 
-impl NameId {
-    pub fn index(self) -> usize {
-        self.0 as usize
+impl From<NameId> for usize {
+    fn from(id: NameId) -> usize {
+        id.0 as usize
+    }
+}
+
+impl From<PathId> for usize {
+    fn from(id: PathId) -> usize {
+        id.0 as usize
     }
 }
 
@@ -59,10 +70,22 @@ impl From<StringLiteral> for String {
     }
 }
 
+/// A qualified path: the path before its last segment, and that segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Path {
+    /// An entry before this one.
+    pub parent: Option<PathId>,
+    pub last: NameId,
+}
+
+/// One value for each segment of a path.
+pub type Segments<T> = SmallVec<[T; 8]>;
+
 /// The tables of one dump. `T` is its raw type.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tables<T> {
     pub names: Vec<String>,
+    pub paths: Vec<Path>,
     /// An entry refers only to entries before it.
     pub tys: Vec<T>,
     pub strings: Vec<StringLiteral>,
@@ -71,9 +94,47 @@ pub struct Tables<T> {
 impl<T> Tables<T> {
     pub fn name(&self, id: NameId) -> Result<&str, String> {
         self.names
-            .get(id.index())
+            .get(usize::from(id))
             .map(String::as_str)
             .ok_or_else(|| format!("name {} is not in the table", id.0))
+    }
+
+    /// Call `visit` with each segment of a path, from the first to the last.
+    pub fn visit_segments(
+        &self,
+        id: PathId,
+        mut visit: impl FnMut(NameId) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut segments = Segments::new();
+        let mut rest = Some(id);
+        while let Some(id) = rest {
+            let path = self
+                .paths
+                .get(usize::from(id))
+                .filter(|path| path.parent.is_none_or(|parent| parent.0 < id.0))
+                .ok_or_else(|| {
+                    format!("path {} is not in the table or comes after its use", id.0)
+                })?;
+            segments.push(path.last);
+            rest = path.parent;
+        }
+        segments
+            .iter()
+            .rev()
+            .try_for_each(|&segment| visit(segment))
+    }
+
+    /// The text of a path, with `::` between its segments.
+    pub fn path(&self, id: PathId) -> Result<String, String> {
+        let mut text = String::with_capacity(48);
+        self.visit_segments(id, |segment| {
+            if !text.is_empty() {
+                text.push_str("::");
+            }
+            text.push_str(self.name(segment)?);
+            Ok(())
+        })?;
+        Ok(text)
     }
 
     pub fn token(&self, id: TokenId) -> Result<StringToken, String> {
@@ -92,22 +153,23 @@ impl<T> Tables<T> {
     }
 }
 
-/// What a builder made from the names of a table. It makes each value at the
-/// first use of the name.
-pub struct PerName<T>(Vec<Option<T>>);
+/// What a builder made from the entries of a table with the position type `I`.
+/// It makes each value at the first use of the entry.
+pub struct PerEntry<I, T>(Vec<Option<T>>, PhantomData<I>);
 
-impl<T: Copy> PerName<T> {
-    pub fn new<U>(tables: &Tables<U>) -> Self {
-        Self(vec![None; tables.names.len()])
+impl<I: Into<usize>, T: Copy> PerEntry<I, T> {
+    /// `len` is the number of entries of the table.
+    pub fn new(len: usize) -> Self {
+        Self(vec![None; len], PhantomData)
     }
 
-    pub fn get(&self, name: NameId) -> Option<T> {
-        self.0.get(name.index()).copied().flatten()
+    pub fn get(&self, id: I) -> Option<T> {
+        self.0.get(id.into()).copied().flatten()
     }
 
-    /// Does nothing for a name that is not in the table.
-    pub fn set(&mut self, name: NameId, value: T) {
-        if let Some(slot) = self.0.get_mut(name.index()) {
+    /// Does nothing for a position that is not in the table.
+    pub fn set(&mut self, id: I, value: T) {
+        if let Some(slot) = self.0.get_mut(id.into()) {
             *slot = Some(value);
         }
     }
@@ -116,6 +178,7 @@ impl<T: Copy> PerName<T> {
 /// Collects [`Tables`] during a parse. An equal value gets the same position.
 pub struct TableBuilder<T> {
     names: IndexSet<String, FxBuildHasher>,
+    paths: IndexSet<Path, FxBuildHasher>,
     tys: IndexSet<T, FxBuildHasher>,
     strings: IndexMap<StringToken, Option<String>, FxBuildHasher>,
 }
@@ -124,6 +187,7 @@ impl<T> Default for TableBuilder<T> {
     fn default() -> Self {
         Self {
             names: IndexSet::default(),
+            paths: IndexSet::default(),
             tys: IndexSet::default(),
             strings: IndexMap::default(),
         }
@@ -139,17 +203,15 @@ impl<T: Hash + Eq> TableBuilder<T> {
         NameId(position(index))
     }
 
-    /// The name of a path, with its segments joined by `::`.
-    pub fn path(&mut self, first: &str, rest: &[&str]) -> NameId {
-        if rest.is_empty() {
-            return self.name(first);
-        }
-        let mut path = first.to_owned();
-        for segment in rest {
-            path.push_str("::");
-            path.push_str(segment);
-        }
-        self.name(&path)
+    pub fn path(&mut self, first: &str, rest: &[&str]) -> PathId {
+        let first = self.segment(None, first);
+        rest.iter()
+            .fold(first, |parent, segment| self.segment(Some(parent), segment))
+    }
+
+    fn segment(&mut self, parent: Option<PathId>, last: &str) -> PathId {
+        let last = self.name(last);
+        PathId(position(self.paths.insert_full(Path { parent, last }).0))
     }
 
     pub fn ty(&mut self, ty: T) -> TyId {
@@ -191,11 +253,12 @@ impl<T: Hash + Eq> TableBuilder<T> {
         Ok(Tables {
             strings: strings.collect::<Result<_, _>>()?,
             names: self.names.into_iter().collect(),
+            paths: self.paths.into_iter().collect(),
             tys: self.tys.into_iter().collect(),
         })
     }
 }
 
-fn position(index: usize) -> u32 {
+pub(crate) fn position(index: usize) -> u32 {
     u32::try_from(index).expect("a dump has less than 2^32 entries in a table")
 }

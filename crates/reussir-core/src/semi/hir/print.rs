@@ -15,6 +15,7 @@
 use pprint::{Doc, Printer as PpPrinter, hardline, indent, pprint};
 use reussir_syntax::kind::{Resolver, TokenKey};
 use reussir_syntax::source::SourceCache;
+use std::cell::RefCell;
 use std::fmt::Write as _;
 
 use crate::ir_lex::spell_name;
@@ -63,6 +64,9 @@ pub struct Printer<'a> {
     lang: Option<&'a rustc_hash::FxHashMap<DefId, crate::semi::lang::LangItem>>,
     interface: Option<InterfaceEmit<'a>>,
     drop_order: Option<crate::drop_order::DropOrder>,
+    /// The type parameters of the present item. The text shows a type parameter
+    /// as its position in this list.
+    scope: RefCell<Vec<GenericId>>,
 }
 
 /// The `.rri` interface mode of the printer: emit the versioned header first,
@@ -108,6 +112,7 @@ impl<'a> Printer<'a> {
             lang: None,
             interface: None,
             drop_order: None,
+            scope: RefCell::default(),
         }
     }
 
@@ -131,6 +136,7 @@ impl<'a> Printer<'a> {
             lang: None,
             interface: None,
             drop_order: None,
+            scope: RefCell::default(),
         }
     }
 
@@ -235,9 +241,18 @@ impl<'a> Printer<'a> {
         // Sort by qualified path (phase-canonical: identical across the original
         // elaboration and a reparse, unlike the session-local `DefId`).
         recs.sort_by_key(|r| self.path(r.def));
-        items.extend(recs.into_iter().map(|record| self.record(record)));
-        items.extend(self.trait_items.iter().map(|t| self.trait_item(t)));
-        items.extend(self.impl_items.iter().map(|i| self.impl_item(i)));
+        items.extend(recs.into_iter().map(|record| {
+            let generics = record.ty_params.iter().map(|(_, id)| *id);
+            self.item(generics, || self.record(record))
+        }));
+        items.extend(self.trait_items.iter().map(|t| {
+            let generics = t.generics.iter().map(|(id, _)| *id);
+            self.item(generics, || self.trait_item(t))
+        }));
+        items.extend(self.impl_items.iter().map(|i| {
+            let generics = i.generics.iter().map(|(id, _)| *id);
+            self.item(generics, || self.impl_item(i))
+        }));
         items.extend(
             trampolines
                 .iter()
@@ -260,7 +275,10 @@ impl<'a> Printer<'a> {
             fns.retain(|f| i.bodies.contains(&f.def) || i.protos.contains(&f.def));
             fns.sort_by_key(|f| self.path(f.def));
         }
-        items.extend(fns.into_iter().map(|function| self.function(function)));
+        items.extend(fns.into_iter().map(|function| {
+            let generics = function.generics.iter().map(|(_, id)| *id);
+            self.item(generics, || self.function(function))
+        }));
 
         let mut doc = Doc::Null;
         for (i, item) in items.into_iter().enumerate() {
@@ -296,6 +314,25 @@ impl<'a> Printer<'a> {
         }
     }
 
+    /// Print an item, or a method of a trait, with its type parameters in scope.
+    fn item(
+        &self,
+        generics: impl Iterator<Item = GenericId>,
+        print: impl FnOnce() -> Doc<'static>,
+    ) -> Doc<'static> {
+        let outer = self.scope.borrow().len();
+        self.scope.borrow_mut().extend(generics);
+        let item = print();
+        self.scope.borrow_mut().truncate(outer);
+        item
+    }
+
+    fn generic(&self, id: GenericId) -> String {
+        let position = self.scope.borrow().iter().position(|&g| g == id);
+        let position = position.expect("a type uses only the type parameters of its item");
+        format!("${position}")
+    }
+
     /// `<$0 (T), regional $1 (U)>` — a generic binder list, shared by
     /// records and functions; `regional` marks a generic in
     /// `regional_generics`. The source name rides along like a parameter's
@@ -325,8 +362,8 @@ impl<'a> Printer<'a> {
                     _ => String::new(),
                 };
                 text(format!(
-                    "{r}${} ({}){bounds}",
-                    g.0,
+                    "{r}{} ({}){bounds}",
+                    self.generic(*g),
                     spell_name(self.resolver.resolve(*name))
                 ))
             })
@@ -354,7 +391,7 @@ impl<'a> Printer<'a> {
                     }
                     _ => String::new(),
                 };
-                text(format!("${}{named}{bounds}", g.0))
+                text(format!("{}{named}{bounds}", self.generic(*g)))
             })
             .collect();
         text("<") + comma_sep(parts) + text(">")
@@ -408,25 +445,8 @@ impl<'a> Printer<'a> {
             .methods
             .iter()
             .map(|m| {
-                let kernel = if m.kernel { "#[kernel] " } else { "" };
-                let regional = if m.regional { "regional " } else { "" };
-                let recv = match m.receiver {
-                    Some(crate::semi::traits::def::ReceiverForm::Value) => "",
-                    Some(crate::semi::traits::def::ReceiverForm::Arc) => " Arc",
-                    Some(crate::semi::traits::def::ReceiverForm::Flex) => " flex",
-                    // An associated function: no receiver, tagged `!`.
-                    None => " !",
-                };
-                let params: Vec<Doc<'static>> = m.params.iter().map(|p| self.ty(*p)).collect();
-                text(format!("{kernel}{regional}fn {}", m.name))
-                    + self.text_binder(&m.generics)
-                    + text(recv)
-                    + text(" (")
-                    + comma_sep(params)
-                    + text(") -> ")
-                    + self.ty(m.ret)
-                    + self.span_doc(m.span)
-                    + text(";")
+                let generics = m.generics.iter().map(|(id, _)| *id);
+                self.item(generics, || self.trait_method(m))
             })
             .collect();
         let body = types
@@ -434,6 +454,28 @@ impl<'a> Printer<'a> {
             .chain(methods)
             .fold(Doc::Null, |body, m| body + hardline() + m);
         head + text(" {") + indent(body) + hardline() + text("}")
+    }
+
+    fn trait_method(&self, m: &super::TraitMethodText<'_>) -> Doc<'static> {
+        let kernel = if m.kernel { "#[kernel] " } else { "" };
+        let regional = if m.regional { "regional " } else { "" };
+        let recv = match m.receiver {
+            Some(crate::semi::traits::def::ReceiverForm::Value) => "",
+            Some(crate::semi::traits::def::ReceiverForm::Arc) => " Arc",
+            Some(crate::semi::traits::def::ReceiverForm::Flex) => " flex",
+            // An associated function: no receiver, tagged `!`.
+            None => " !",
+        };
+        let params: Vec<Doc<'static>> = m.params.iter().map(|p| self.ty(*p)).collect();
+        text(format!("{kernel}{regional}fn {}", m.name))
+            + self.text_binder(&m.generics)
+            + text(recv)
+            + text(" (")
+            + comma_sep(params)
+            + text(") -> ")
+            + self.ty(m.ret)
+            + self.span_doc(m.span)
+            + text(";")
     }
 
     fn impl_item(&self, i: &super::ImplText<'_>) -> Doc<'static> {
@@ -727,7 +769,7 @@ impl<'a> Printer<'a> {
                     + text(if fields.len() == 1 { ",)" } else { ")" })
             }
             TyKind::Bottom => text("!"),
-            TyKind::Generic(g) => text(format!("${}", g.0)),
+            TyKind::Generic(g) => text(self.generic(g)),
             TyKind::Assoc {
                 trait_def,
                 name,

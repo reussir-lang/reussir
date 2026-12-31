@@ -16,7 +16,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ir_binary;
-use crate::ir_table::{NameId, Tables, TokenId, TyId};
+use crate::ir_table::{NameId, PathId, Tables, TokenId, TyId};
 
 /// A byte-offset span, file-local (the file is carried at the item level).
 pub type Span = (u32, u32);
@@ -267,7 +267,7 @@ pub enum Ty {
     /// `[cap] path<args>` — a regional/value record type.
     Record {
         cap: Cap,
-        path: NameId,
+        path: PathId,
         args: Vec<TyId>,
     },
     Closure {
@@ -395,7 +395,7 @@ pub enum ConstValue {
         elems: Vec<ConstValue>,
     },
     Record {
-        path: NameId,
+        path: PathId,
         variant: Option<usize>,
         #[serde(with = "ir_binary::nested")]
         fields: Vec<ConstValue>,

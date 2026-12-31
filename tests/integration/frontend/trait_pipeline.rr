@@ -12,10 +12,10 @@
 // RUN: diff %t.direct.mir %t.via.mir
 // RUN: %FileCheck %s --input-file=%t.a.hir
 
-// CHECK-DAG: pub trait #Show<$1 (Self)> {
+// CHECK-DAG: pub trait #Show<$0 (Self)> {
 // CHECK-DAG: impl #Show::<#P> { #Show::P::show }
-// CHECK-DAG: impl<$3: Show> #Show::<#Box::<$3>> { #Show::Box::show }
-// CHECK-DAG: trait#Show::<$2>#0(v0 : $2) : i64
+// CHECK-DAG: impl<$0: Show> #Show::<#Box::<$0>> { #Show::Box::show }
+// CHECK-DAG: trait#Show::<$0>#0(v0 : $0) : i64
 
 // RUN: %rrc %s -o %t.exe --emit executable --relocation-mode pic %rrc_linker
 // RUN: %t.exe

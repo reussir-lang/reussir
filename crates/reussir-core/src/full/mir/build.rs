@@ -17,7 +17,7 @@ use rustc_hash::FxHashMap;
 
 use crate::full::mir::{self, grammar as ir, raw};
 use crate::ir_lex::lex;
-use crate::ir_table::{NameId, PerName, TableBuilder, Tables, TokenId, TyId};
+use crate::ir_table::{NameId, PathId, PerEntry, Segments, TableBuilder, Tables, TokenId, TyId};
 use crate::semi::const_eval::ConstValue;
 use crate::semi::ctxt::{DefaultCap, TransformScript};
 use crate::semi::hir::{ArithOp, CmpOp, IntRange, VarId};
@@ -125,9 +125,9 @@ pub fn build_program<'tcx>(tcx: &TyCtxt<'tcx>, raw: &raw::Program) -> Result<Par
         tables: &raw.tables,
         error: None,
         tys: Vec::with_capacity(raw.tables.tys.len()),
-        syms: PerName::new(&raw.tables),
-        keys: PerName::new(&raw.tables),
-        records: PerName::new(&raw.tables),
+        syms: PerEntry::new(raw.tables.names.len()),
+        keys: PerEntry::new(raw.tables.names.len()),
+        records: PerEntry::new(raw.tables.paths.len()),
         symbols: Rodeo::default(),
         names: Names::default(),
         defs: DefTable::new(),
@@ -156,9 +156,9 @@ struct Builder<'a, 'tcx> {
     tables: &'a Tables<raw::Ty>,
     /// The types of the table, in its order.
     tys: Vec<Ty<'tcx>>,
-    syms: PerName<mir::Symbol>,
-    keys: PerName<TokenKey>,
-    records: PerName<DefId>,
+    syms: PerEntry<NameId, mir::Symbol>,
+    keys: PerEntry<NameId, TokenKey>,
+    records: PerEntry<PathId, DefId>,
     symbols: Rodeo,
     names: Names,
     defs: DefTable,
@@ -243,15 +243,19 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
     /// The `DefId` for a record path, declaring it on first sight.
     /// Multi-segment paths (`pkg::m::Cell`) split back into module + item
     /// name, so re-prints display the same qualified path.
-    fn record_def(&mut self, path: NameId) -> DefId {
+    fn record_def(&mut self, path: PathId) -> DefId {
         if let Some(def) = self.records.get(path) {
             return def;
         }
-        let segs: Vec<_> = self
-            .text(path)
-            .split("::")
-            .map(|s| self.names.intern(s))
-            .collect();
+        let mut segs = Segments::new();
+        let result = self.tables.visit_segments(path, |segment| {
+            segs.push(self.key(segment));
+            Ok(())
+        });
+        if let Err(error) = result {
+            self.fail(error);
+            segs.push(self.names.intern(""));
+        }
         let def = self.defs.lookup_record(&segs).unwrap_or_else(|| {
             let (name, module) = segs.split_last().expect("paths are never empty");
             self.defs.set_module(module.to_vec());

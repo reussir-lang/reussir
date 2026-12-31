@@ -26,7 +26,7 @@ fn use_it() -> i64 {
 
 extern "C" trampoline "impl_rt_ffi" = use_it;
 
-// HIR-DAG: pub fn #demo::Box::scaled<$1 (T): Num>(v0 (self): #demo::Box::<$1>, v1 (k): $1) -> $1 {
+// HIR-DAG: pub fn #demo::Box::scaled<$0 (T): Num>(v0 (self): #demo::Box::<$0>, v1 (k): $0) -> $0 {
 // HIR-DAG: fn #demo::use_it() -> i64 {
 // HIR-DAG: #demo::Box::scaled::<i64>(#demo::Box::<i64>{21 : i64} : #demo::Box::<i64>, 2 : i64) : i64
 

@@ -56,11 +56,11 @@ pub fn none() -> Nullable<Pair<i64>> {
 // CHECK-LABEL: pub fn #none(
 // CHECK-NEXT: Null : Nullable<#Pair::<i64>>
 
-// CHECK-LABEL: pub fn #Pair::new<$1 (T)>(
-// CHECK-NEXT: #Pair::<$1>{v0 : $1, v1 : $1} : #Pair::<$1>
+// CHECK-LABEL: pub fn #Pair::new<$0 (T)>(
+// CHECK-NEXT: #Pair::<$0>{v0 : $0, v1 : $0} : #Pair::<$0>
 
-// CHECK-LABEL: pub fn #Pair::swap<$1 (T)>(
-// CHECK: #Pair::<$1>{v3 : $1, v2 : $1} : #Pair::<$1>
+// CHECK-LABEL: pub fn #Pair::swap<$0 (T)>(
+// CHECK: #Pair::<$0>{v3 : $0, v2 : $0} : #Pair::<$0>
 
 // CHECK-LABEL: pub fn #Marker::make(
 // CHECK-NEXT: #Marker{} : #Marker
