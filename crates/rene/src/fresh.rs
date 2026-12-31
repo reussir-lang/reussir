@@ -294,9 +294,9 @@ fn dep_state(
             return Ok(State::ArtifactMissing(expected.display().to_string()));
         }
     }
-    for dep in &graph.nodes[name].dependencies {
-        // Direct edges suffice locally: transitive drift reaches this node
-        // through its dependency's own record (and the propagation pass).
+    // The compile loads the interface of each transitive dependency, and a
+    // change in one of them does not always change the interfaces between.
+    for dep in &plan::cone(graph, name) {
         if record.upstream.get(dep) != Some(&dependency_digest(graph, deps_dir, dep, ctx.target)) {
             return Ok(State::UpstreamChanged(dep.clone()));
         }
@@ -329,7 +329,7 @@ fn root_state(
     let upstream = graph_upstream_digests(
         graph,
         &deps_dir,
-        &plan::transitive_deps(graph)[&graph.root],
+        &plan::cone(graph, &graph.root),
         ctx.target,
     );
     let fingerprint = compile::fingerprint(
@@ -391,16 +391,7 @@ pub fn record_dep(
         compiler: ctx.compiler.map(str::to_owned),
         toolchain: bake.rustc_version.clone(),
         runtime: bake.rlib.clone(),
-        upstream: graph.nodes[name]
-            .dependencies
-            .iter()
-            .map(|dep| {
-                (
-                    dep.clone(),
-                    dependency_digest(graph, &deps_dir, dep, ctx.target),
-                )
-            })
-            .collect(),
+        upstream: graph_upstream_digests(graph, &deps_dir, &plan::cone(graph, name), ctx.target),
         rri: paths.rri,
         archive: paths.archive.clone(),
         token_reuse_report: if ctx.token_reuse_remarks {
@@ -454,19 +445,22 @@ pub(crate) fn dependency_digest(
     name: &str,
     target: &str,
 ) -> String {
-    let paths = plan::dependency_artifacts(graph, name, deps_dir, target);
-    let mut hasher = blake3::Hasher::new();
-    for path in [&paths.rri, &paths.archive] {
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                hasher.update(&bytes);
-            }
-            Err(_) => {
-                hasher.update(b"<absent>");
+    let digest = || {
+        let paths = plan::dependency_artifacts(graph, name, deps_dir, target);
+        let mut hasher = blake3::Hasher::new();
+        for path in [&paths.rri, &paths.archive] {
+            match std::fs::read(path) {
+                Ok(bytes) => {
+                    hasher.update(&bytes);
+                }
+                Err(_) => {
+                    hasher.update(b"<absent>");
+                }
             }
         }
-    }
-    hasher.finalize().to_hex().to_string()
+        hasher.finalize().to_hex().to_string()
+    };
+    graph.nodes[name].digest.get_or_init(digest).clone()
 }
 
 pub(crate) fn graph_upstream_digests(
@@ -525,12 +519,7 @@ pub fn root_upstream_digests(
     deps_dir: &Path,
     target: &str,
 ) -> BTreeMap<String, String> {
-    graph_upstream_digests(
-        graph,
-        deps_dir,
-        &plan::transitive_deps(graph)[&graph.root],
-        target,
-    )
+    graph_upstream_digests(graph, deps_dir, &plan::cone(graph, &graph.root), target)
 }
 
 /// The whole cone's artifact digests, name-keyed — what a consumer's
@@ -566,8 +555,8 @@ mod tests {
 
     const TEST_TARGET: &str = "x86_64-unknown-test";
 
-    /// A two-package graph on disk (`app` → `util`), an open build dir with
-    /// a fake bake record, and fake built artifacts for `util`.
+    /// A package graph on disk, an open build dir with a fake bake record, and
+    /// fake built artifacts for each package but the root.
     struct Fixture {
         _tmp: tempfile::TempDir,
         graph: Graph,
@@ -576,27 +565,33 @@ mod tests {
         deps_dir: PathBuf,
     }
 
+    /// The graph `app` → `util`.
     fn fixture() -> Fixture {
-        let tmp = tempfile::tempdir().unwrap();
-        let app = tmp.path().join("app");
-        let util = tmp.path().join("util");
-        for (dir, text) in [
+        fixture_of(&[
             (
-                &app,
+                "app",
                 r#"{ package = { name = "app", version = "0.1.0" },
                     dependencies.util = { path = "../util", version = "^1.0" },
                     targets.demo = { kind = 'executable } }"#,
             ),
             (
-                &util,
+                "util",
                 r#"{ package = { name = "util", version = "1.0.0" } }"#,
             ),
-        ] {
+        ])
+    }
+
+    /// The graph of the packages in `manifests`, which has the root first.
+    fn fixture_of(manifests: &[(&str, &str)]) -> Fixture {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, text) in manifests {
+            let dir = tmp.path().join(name);
             std::fs::create_dir_all(dir.join("src")).unwrap();
             std::fs::write(dir.join(manifest::MANIFEST_FILE), text).unwrap();
+            std::fs::write(dir.join("src/lib.rr"), "pub fn u() -> u64 { 1 }\n").unwrap();
         }
-        std::fs::write(util.join("src/lib.rr"), "pub fn u() -> u64 { 1 }\n").unwrap();
-        let loaded = manifest::load(&app.join(manifest::MANIFEST_FILE)).unwrap();
+        let root = tmp.path().join(manifests[0].0);
+        let loaded = manifest::load(&root.join(manifest::MANIFEST_FILE)).unwrap();
         let graph = resolve::load_graph(&loaded).unwrap();
 
         let build_dir = tmp.path().join("build");
@@ -607,12 +602,10 @@ mod tests {
             .unwrap();
         let deps_dir = build_dir.join("dev").join("deps");
         std::fs::create_dir_all(&deps_dir).unwrap();
-        std::fs::write(deps_dir.join("util.rri"), "interface").unwrap();
-        std::fs::write(
-            plan::archive_path(&deps_dir, "util", TEST_TARGET),
-            "archive",
-        )
-        .unwrap();
+        for (name, _) in &manifests[1..] {
+            std::fs::write(deps_dir.join(format!("{name}.rri")), "interface").unwrap();
+            std::fs::write(plan::archive_path(&deps_dir, name, TEST_TARGET), "archive").unwrap();
+        }
         Fixture {
             _tmp: tmp,
             graph,
@@ -828,5 +821,38 @@ mod tests {
         // dep entry for it (the propagation only looks at the map).
         let states_now = states(&f.graph, &ctx).unwrap();
         assert_eq!(states_now["app"], State::Uninitialized);
+    }
+
+    /// A new interface of a transitive dependency makes a package stale, even
+    /// if the artifacts of its direct dependency stay the same.
+    #[test]
+    fn transitive_drift_reaches_the_consumer() {
+        let f = fixture_of(&[
+            (
+                "app",
+                r#"{ package.name = "app", dependencies.util.path = "../util" }"#,
+            ),
+            (
+                "util",
+                r#"{ package.name = "util", dependencies.logs.path = "../logs" }"#,
+            ),
+            (
+                "logs",
+                r#"{ package.name = "logs", dependencies.base.path = "../base" }"#,
+            ),
+            ("base", r#"{ package.name = "base" }"#),
+        ]);
+        let profile =
+            manifest::resolve_profile(&f.graph.nodes["app"].loaded.manifest, "dev").unwrap();
+        let ctx = ctx(&f, &profile);
+        // Each run of `rene` has its own graph.
+        let run = || f.graph.clone();
+        record_dep(&run(), "util", &ctx, &fake_bake(), &util_sources(&f)).unwrap();
+        assert_eq!(node_state(&run(), "util", &ctx).unwrap(), State::Current);
+        std::fs::write(f.deps_dir.join("base.rri"), "interface v2").unwrap();
+        assert_eq!(
+            node_state(&run(), "util", &ctx).unwrap(),
+            State::UpstreamChanged("base".to_owned())
+        );
     }
 }
