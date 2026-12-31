@@ -61,8 +61,8 @@ pub struct Parsed<'tcx> {
     pub lang: FxHashMap<DefId, crate::semi::lang::LangItem>,
     pub transform_anchors: Vec<DefId>,
     pub transform_scripts: Vec<TransformScript>,
-    /// The `#[requires]` markers of interface prototypes: the optional
-    /// features each one's compiled definition needs.
+    /// The `#[requires]` markers of an interface: the optional features each
+    /// function needs.
     pub requirements: FxHashMap<DefId, crate::feature::FeatureSet>,
     pub strings: Vec<(StringToken, String)>,
     pub records: FxHashMap<DefId, Record<'tcx>>,

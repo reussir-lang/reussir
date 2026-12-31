@@ -214,8 +214,8 @@ Func: (raw::Func, Option<raw::FuncBody>) =
 /// compiler wires into checking.
 LangAttr: String = "#" "[" "lang" "(" <s:"quoted"> ")" "]" => s.into();
 
-/// The `#[requires("…", …)]` marker on an interface prototype: the optional
-/// features its compiled definition needs. `requires` stays an identifier,
+/// The `#[requires("…", …)]` marker on a function of an interface: the optional
+/// features the function needs. `requires` stays an identifier,
 /// like `kernel`, so it remains usable as a name.
 RequiresAttr: Vec<String> =
     <l:@L> "#" "[" <name:"ident"> "(" <features:Comma<"quoted">> ")" "]" <r:@R> =>? {

@@ -335,7 +335,7 @@ pub struct Func {
     pub inline: Option<InlineMode>,
     pub cold: bool,
     /// A `#[requires("…")]` marker: the registry names of the optional
-    /// features the prototype's definition needs.
+    /// features the function needs.
     pub requires: Vec<String>,
     pub is_pub: bool,
     pub regional: bool,

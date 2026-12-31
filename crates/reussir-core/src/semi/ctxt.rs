@@ -556,8 +556,8 @@ pub struct Elaborator<'a, 'tcx> {
     pub lowered_features: crate::feature::FeatureSet,
     /// The features each function needs, closed over calls (see
     /// [`crate::semi::feature_use`]); functions needing none are absent.
-    /// Seeded with interface prototypes' needs when an extern package is
-    /// declared, then completed after each run.
+    /// An interface has the needs of its functions. Those of this package are
+    /// added after each run.
     pub feature_requirements: FxHashMap<DefId, crate::feature::FeatureSet>,
     /// Resolves the surface AST's interned token keys back into source text.
     pub resolver: &'a dyn Resolver<TokenKey>,

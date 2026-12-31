@@ -69,10 +69,9 @@ fn add_ty_features(ty: Ty<'_>, needed: &mut FeatureSet) {
 }
 
 /// The features each function needs, closed over calls. `known` gives the
-/// needs of interface prototypes, whose definitions are compiled elsewhere;
-/// any other function without a body (an intrinsic or foreign declaration)
-/// needs what its signature mentions. The result omits functions that need
-/// nothing.
+/// needs of the functions that are not in `functions`: an interface has them.
+/// A function without a body (an intrinsic or foreign declaration) needs what
+/// its signature mentions. The result omits functions that need nothing.
 pub fn function_requirements<'f, 'tcx: 'f>(
     functions: impl IntoIterator<Item = &'f Function<'tcx>>,
     known: &FxHashMap<DefId, FeatureSet>,
@@ -80,9 +79,6 @@ pub fn function_requirements<'f, 'tcx: 'f>(
     // What each function needs by itself, and the functions it calls.
     let mut direct: Vec<(DefId, FeatureSet, Vec<DefId>)> = Vec::new();
     for f in functions {
-        if f.body.is_none() && known.contains_key(&f.def) {
-            continue;
-        }
         let mut needed = ty_features(f.return_ty);
         f.params
             .iter()
@@ -107,11 +103,10 @@ pub fn function_requirements<'f, 'tcx: 'f>(
         });
         direct.push((f.def, needed, callees));
     }
-    let mut needs: FxHashMap<DefId, FeatureSet> = known
-        .iter()
-        .filter(|(def, _)| !direct.iter().any(|(d, ..)| d == *def))
-        .map(|(&def, &needed)| (def, needed))
-        .collect();
+    let mut needs = known.clone();
+    for (def, ..) in &direct {
+        needs.remove(def);
+    }
     loop {
         let mut changed = false;
         for (def, own, callees) in &direct {
@@ -131,16 +126,14 @@ pub fn function_requirements<'f, 'tcx: 'f>(
 }
 
 impl<'a, 'tcx> Elaborator<'a, 'tcx> {
-    /// Compute [`Elaborator::feature_requirements`] over every function the
-    /// session knows, and reject the calls in the bodies checked since
-    /// `first_body` that reach an extern function needing a feature this
-    /// program may not use. Calls to local functions need no check: a local
-    /// body reports its own uses.
+    /// Add the functions of this package to
+    /// [`Elaborator::feature_requirements`], and reject the calls in the
+    /// bodies checked since `first_body` that reach an extern function needing
+    /// a feature this program may not use. Calls to local functions need no
+    /// check: a local body reports its own uses.
     pub(super) fn check_feature_requirements(&mut self, first_body: usize) {
-        self.feature_requirements = function_requirements(
-            self.elaborated.iter().chain(&self.extern_functions),
-            &self.feature_requirements,
-        );
+        self.feature_requirements =
+            function_requirements(&self.elaborated, &self.feature_requirements);
         let mut calls = Vec::new();
         for f in &self.elaborated[first_body..] {
             let Some(body) = &f.body else {
