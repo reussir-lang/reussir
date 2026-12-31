@@ -5,11 +5,15 @@
 //! (the HIR is pre-mono and item-keyed, not symbol-keyed) and types/functions
 //! may mention generics (`$n`). A fully elaborated HIR has no inference
 //! holes, so the textual form does not represent them.
+//!
+//! Names, types and string tokens are in the tables of the [`Program`]; the
+//! rest of the tree refers to them by position.
 
 pub use crate::full::mir::raw::{
-    ArithOp, Cap, CmpOp, FileEntry, FloatLit, Integer, Span, StringEntry, char_scalar, float_lit,
-    float_path_segs, small_u32, small_u64, small_usize, string_entries,
+    ArithOp, Cap, CmpOp, FileEntry, FloatLit, Integer, Span, char_scalar, float_lit,
+    float_path_segs, small_u32, small_u64, small_usize,
 };
+pub use crate::ir_table::{NameId, TableBuilder, Tables, TokenId, TyId};
 
 use crate::semi::hir::InlineMode;
 
@@ -17,13 +21,13 @@ use crate::semi::hir::InlineMode;
 /// declarations and trampoline roots mono needs, plus the elaborated functions.
 #[derive(Clone, Debug)]
 pub struct Program {
+    pub tables: Tables<Ty>,
     pub drop_order: Option<crate::drop_order::DropOrder>,
     /// The `.rri` interface header, when the dump is a package interface
-    /// rather than a plain HIR program: `interface 2 package "demo"
+    /// rather than a plain HIR program: `interface 1 package "demo"
     /// producer "rrc …";`, always the first item.
     pub header: Option<InterfaceHeader>,
     pub files: Vec<FileEntry>,
-    pub strings: Vec<StringEntry>,
     pub records: Vec<Record>,
     pub trampolines: Vec<Tramp>,
     pub transforms: Vec<Transform>,
@@ -36,38 +40,38 @@ pub struct Program {
 /// A trait declaration item. `generics[0]` is the implicit `Self` binder.
 #[derive(Clone, Debug)]
 pub struct TraitItem {
+    pub span: Option<Span>,
+    pub file: Option<u32>,
     /// A `#[lang("…")]` marker naming the language item this declares.
     pub lang: Option<String>,
     /// `#[sealed]`: no user impls; the compiler provides them.
     pub sealed: bool,
     pub is_pub: bool,
-    pub path: String,
+    pub path: NameId,
     pub generics: Vec<Generic>,
     /// Super-trait references: qualified path + full argument list
     /// (`args[0]` = `Self`).
-    pub supers: Vec<(String, Vec<Ty>)>,
+    pub supers: Vec<(NameId, Vec<TyId>)>,
     pub types: Vec<TraitTypeItem>,
     pub consts: Vec<TraitConstItem>,
     pub methods: Vec<TraitMethodItem>,
-    pub file: Option<u32>,
-    pub span: Option<Span>,
 }
 
 /// An associated type declaration.
 #[derive(Clone, Debug)]
 pub struct TraitTypeItem {
-    pub name: String,
-    pub default: Option<Ty>,
     pub span: Option<Span>,
+    pub name: NameId,
+    pub default: Option<TyId>,
 }
 
 /// An associated const declaration.
 #[derive(Clone, Debug)]
 pub struct TraitConstItem {
-    pub name: String,
-    pub ty: Ty,
-    pub default: Option<ConstValue>,
     pub span: Option<Span>,
+    pub name: NameId,
+    pub ty: TyId,
+    pub default: Option<ConstValue>,
 }
 
 /// A constant value, as its literal; a sequence names its element type,
@@ -76,11 +80,11 @@ pub struct TraitConstItem {
 pub enum ConstValue {
     Scalar(crate::semi::const_eval::ConstScalar),
     Seq {
-        elem: Ty,
+        elem: TyId,
         elems: Vec<ConstValue>,
     },
     Record {
-        path: String,
+        path: NameId,
         variant: Option<usize>,
         fields: Vec<ConstValue>,
     },
@@ -90,14 +94,14 @@ pub enum ConstValue {
 /// receiver at `params[0]`.
 #[derive(Clone, Debug)]
 pub struct TraitMethodItem {
+    pub span: Option<Span>,
     pub regional: bool,
     pub kernel: bool,
-    pub name: String,
+    pub name: NameId,
     pub generics: Vec<Generic>,
     pub receiver: RecvForm,
-    pub params: Vec<Ty>,
-    pub ret: Ty,
-    pub span: Option<Span>,
+    pub params: Vec<TyId>,
+    pub ret: TyId,
 }
 
 /// The serialized receiver form tag; `Value` is the unmarked default, and
@@ -115,14 +119,14 @@ pub enum RecvForm {
 /// qualified path in trait-method order.
 #[derive(Clone, Debug)]
 pub struct ImplItem {
-    pub generics: Vec<Generic>,
-    pub trait_path: String,
-    pub args: Vec<Ty>,
-    pub types: Vec<(String, Ty)>,
-    pub consts: Vec<(String, ConstValue)>,
-    pub methods: Vec<String>,
-    pub file: Option<u32>,
     pub span: Option<Span>,
+    pub file: Option<u32>,
+    pub generics: Vec<Generic>,
+    pub trait_path: NameId,
+    pub args: Vec<TyId>,
+    pub types: Vec<(NameId, TyId)>,
+    pub consts: Vec<(NameId, ConstValue)>,
+    pub methods: Vec<NameId>,
 }
 
 /// The `.rri` header: format integer, the package the interface describes,
@@ -139,7 +143,8 @@ pub struct InterfaceHeader {
 #[derive(Clone, Debug)]
 pub enum Item {
     File(FileEntry),
-    String(StringEntry),
+    /// A string literal, which is in the tables.
+    String,
     Record(Record),
     Tramp(Tramp),
     Transform(Transform),
@@ -150,12 +155,17 @@ pub enum Item {
 }
 
 impl Program {
-    pub fn from_items(items: Vec<Item>) -> Program {
+    pub fn from_items(
+        header: Option<InterfaceHeader>,
+        drop_order: Option<crate::drop_order::DropOrder>,
+        items: Vec<Item>,
+        tables: Tables<Ty>,
+    ) -> Program {
         let mut p = Program {
-            drop_order: None,
-            header: None,
+            tables,
+            drop_order,
+            header,
             files: Vec::new(),
-            strings: Vec::new(),
             records: Vec::new(),
             trampolines: Vec::new(),
             transforms: Vec::new(),
@@ -167,7 +177,7 @@ impl Program {
         for item in items {
             match item {
                 Item::File(f) => p.files.push(f),
-                Item::String(s) => p.strings.push(s),
+                Item::String => {}
                 Item::Record(r) => p.records.push(r),
                 Item::Tramp(t) => p.trampolines.push(t),
                 Item::Transform(t) => p.transforms.push(t),
@@ -184,10 +194,10 @@ impl Program {
 /// A foreign source block (`extern "rust" "..." in <file>;`).
 #[derive(Clone, Debug)]
 pub struct FfiPrelude {
-    pub abi: String,
-    pub body: String,
-    pub file: Option<u32>,
     pub span: Option<Span>,
+    pub file: Option<u32>,
+    pub abi: NameId,
+    pub body: String,
 }
 
 /// A record declaration carrying what mono reads: its path/kind/default cap, its
@@ -197,6 +207,9 @@ pub struct FfiPrelude {
 /// packages see the same field-access rights through a `.rri`.
 #[derive(Clone, Debug)]
 pub struct Record {
+    pub span: Option<Span>,
+    /// The file-table id the record's span indexes (`in <id>`).
+    pub file: Option<u32>,
     /// A `#[lang("…")]` marker naming the language item this declares.
     pub lang: Option<String>,
     pub is_pub: bool,
@@ -207,11 +220,8 @@ pub struct Record {
     pub placement: Option<String>,
     pub launch: Option<crate::launch::LaunchConfig>,
     pub kind: RecordKind,
-    pub path: String,
+    pub path: NameId,
     pub generics: Vec<Generic>,
-    /// The file-table id the record's span indexes (`in <id>`).
-    pub file: Option<u32>,
-    pub span: Option<Span>,
     pub body: RecordBody,
 }
 
@@ -231,17 +241,17 @@ pub enum RecordBody {
 #[derive(Clone, Debug)]
 pub struct Member {
     pub is_pub: bool,
-    pub name: Option<String>,
+    pub name: Option<NameId>,
     pub is_field: bool,
-    pub ty: Ty,
+    pub ty: TyId,
 }
 
 /// One enum variant: its source name and ordered field types.
 #[derive(Clone, Debug)]
 pub struct Variant {
-    pub name: String,
-    pub form: crate::surface::CtorForm<Vec<String>>,
-    pub fields: Vec<Ty>,
+    pub name: NameId,
+    pub form: crate::surface::CtorForm<Vec<NameId>>,
+    pub fields: Vec<TyId>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -260,23 +270,26 @@ pub enum RecordKind {
 /// An exported trampoline root: its C name/abi and the ground internal target.
 #[derive(Clone, Debug)]
 pub struct Tramp {
-    pub abi: String,
-    pub name: String,
-    pub target: String,
-    pub ty_args: Vec<Ty>,
-    pub file: Option<u32>,
     pub span: Option<Span>,
+    pub file: Option<u32>,
+    pub abi: NameId,
+    pub name: NameId,
+    pub target: NameId,
+    pub ty_args: Vec<TyId>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Transform {
-    pub body: String,
-    pub file: Option<u32>,
     pub span: Option<Span>,
+    pub file: Option<u32>,
+    pub body: String,
 }
 
 #[derive(Clone, Debug)]
 pub struct Func {
+    pub span: Option<Span>,
+    /// The file-table id the function's spans index (`in <id>`).
+    pub file: Option<u32>,
     /// A `#[lang("…")]` marker naming the language item this declares.
     pub lang: Option<String>,
     pub transform_anchor: bool,
@@ -288,13 +301,10 @@ pub struct Func {
     pub is_pub: bool,
     pub regional: bool,
     pub kernel: bool,
-    pub path: String,
+    pub path: NameId,
     pub generics: Vec<Generic>,
     pub params: Vec<Param>,
-    pub ret: Ty,
-    /// The file-table id the function's spans index (`in <id>`).
-    pub file: Option<u32>,
-    pub span: Option<Span>,
+    pub ret: TyId,
     pub body: FuncBody,
 }
 
@@ -319,22 +329,24 @@ pub struct Generic {
     /// in foreign bodies still resolve when an imported generic
     /// `#[ffi(import)]` instantiates in a consumer package. Absent in older
     /// dumps; the rebuild then falls back to the positional `$n` spelling.
-    pub name: Option<String>,
-    /// The binder's serialized bounds (`$0 (T): Num + Sync`). Empty in
-    /// dumps that predate bounds.
-    pub bounds: Vec<crate::semi::hir::Bound>,
+    pub name: Option<NameId>,
+    /// The trait paths of the binder's serialized bounds
+    /// (`$0 (T): Num + Sync`). Empty in dumps that predate bounds.
+    pub bounds: Vec<NameId>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Param {
     pub var: u32,
-    pub name: String,
-    pub ty: Ty,
+    pub name: NameId,
+    pub ty: TyId,
 }
 
-#[derive(Clone, Debug)]
+/// An entry of the type table. It refers only to entries before it.
+/// The variants that MIR also has come first, in the order of MIR.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
-    Tuple(Vec<Ty>),
+    Tuple(Vec<TyId>),
     Signed(u16),
     Unsigned(u16),
     Ieee(u16),
@@ -344,82 +356,79 @@ pub enum Ty {
     Char,
     Unit,
     Bottom,
-    Generic(u32),
-    /// An associated type: the trait's qualified path and full argument
-    /// list (`args[0]` is the implementing type), then the type's name.
-    Assoc {
-        path: String,
-        args: Vec<Ty>,
-        name: String,
-    },
-    Nullable(Box<Ty>),
-    ConstSeq(Box<Ty>),
+    Nullable(TyId),
+    ConstSeq(TyId),
     BigInt(crate::semi::ty::BigIntTy),
     Cell {
-        inner: Box<Ty>,
+        inner: TyId,
         kind: crate::semi::ty::CellKind,
     },
-    Arc(Box<Ty>),
+    Arc(TyId),
     Record {
         cap: Cap,
-        path: String,
-        args: Vec<Ty>,
+        path: NameId,
+        args: Vec<TyId>,
     },
     Closure {
-        params: Vec<Ty>,
-        ret: Box<Ty>,
+        params: Vec<TyId>,
+        ret: TyId,
     },
     /// `[elem; extents…]` — a statically shaped array.
     Array {
-        elem: Box<Ty>,
+        elem: TyId,
         dims: Vec<u64>,
     },
     DefaultPlacement,
     GenericAddrSpace,
     Simd {
-        elem: Box<Ty>,
+        elem: TyId,
         dims: Vec<u64>,
         scalable: bool,
     },
     Ptr {
-        space: Box<Ty>,
+        space: TyId,
         kind: crate::semi::ty::PtrKind,
     },
     DevArray {
-        elem: Box<Ty>,
+        elem: TyId,
         dims: Vec<u64>,
-        placement: Option<Box<Ty>>,
+        placement: Option<TyId>,
     },
     Token,
-    Future(Vec<Ty>),
+    Future(Vec<TyId>),
     /// `Tensor<elem>` (rank zero) or `Tensor<[elem; extents…]>`.
     Tensor {
-        elem: Box<Ty>,
+        elem: TyId,
         dims: Vec<u64>,
     },
+    Generic(u32),
+    /// An associated type: the trait's qualified path and full argument
+    /// list (`args[0]` is the implementing type), then the type's name.
+    Assoc {
+        path: NameId,
+        args: Vec<TyId>,
+        name: NameId,
+    },
 }
-
-/// The four raw words of an interned `StringToken`.
-pub type StrTag = [u64; 4];
 
 /// A typed HIR node — every node carries its [`Ty`] (see the MIR twin
 /// [`crate::full::mir::raw::Expr`]); the re-intern pass reads it rather than
 /// inventing one. `Let` is the lone structural exception (always `unit`).
 #[derive(Clone, Debug)]
 pub struct Expr {
-    pub kind: Box<Kind>,
-    pub ty: Ty,
     /// The node's source span (`[start..end]`), byte offsets into the owning
     /// function's file.
     pub span: Option<Span>,
+    pub ty: TyId,
+    pub kind: Box<Kind>,
 }
 
 impl Expr {
-    pub fn new(kind: Kind, ty: Ty) -> Expr {
+    pub fn new(kind: Kind, ty: TyId) -> Expr {
         Expr {
-            kind: Box::new(kind),
-            ty,
             span: None,
+            ty,
+            kind: Box::new(kind),
         }
     }
 
@@ -429,6 +438,7 @@ impl Expr {
     }
 }
 
+/// The variants that MIR also has come first, in the order of MIR.
 #[derive(Clone, Debug)]
 pub enum Kind {
     Tuple(Vec<Expr>),
@@ -437,8 +447,8 @@ pub enum Kind {
     ConstBool(bool),
     /// A Unicode scalar value, stored as its 32-bit code point.
     ConstChar(u32),
-    /// An interned string literal, as its four raw `StringToken` words.
-    GlobalStr([u64; 4]),
+    /// An interned string literal, by its token.
+    GlobalStr(TokenId),
     ConstSeq(Vec<ConstValue>),
     Var(u32),
     Poison,
@@ -446,8 +456,8 @@ pub enum Kind {
     Not(Expr),
     Arith(Expr, ArithOp, Expr),
     Cmp(Expr, CmpOp, Expr),
-    Cast(Expr, Ty),
-    TypeOffset(Ty),
+    Cast(Expr, TyId),
+    TypeOffset(TyId),
     If(Expr, Expr, Expr),
     While {
         state: u32,
@@ -457,57 +467,17 @@ pub enum Kind {
     },
     RegionRun(Expr),
     Async {
-        captures: Vec<(u32, Ty)>,
+        captures: Vec<(u32, TyId)>,
         body: Expr,
     },
     Proj(Expr, Vec<u32>),
     Assign(Expr, u32, Expr),
-    Let {
-        var: u32,
-        name: String,
-        /// The binding name's own span (distinct from the node's).
-        name_span: Option<Span>,
-        value: Expr,
-    },
     Seq(Vec<Expr>),
-    Launch {
-        path: String,
-        ty_args: Vec<Ty>,
-        args: Vec<Expr>,
-    },
-    FuncCall {
-        regional: bool,
-        path: String,
-        ty_args: Vec<Ty>,
-        args: Vec<Expr>,
-    },
-    TraitCall {
-        path: String,
-        method: u32,
-        ty_args: Vec<Ty>,
-        args: Vec<Expr>,
-    },
-    TraitConst {
-        path: String,
-        ty_args: Vec<Ty>,
-        name: String,
-    },
-    CompoundCall {
-        path: String,
-        ty_args: Vec<Ty>,
-        args: Vec<Expr>,
-    },
-    VariantCall {
-        path: String,
-        ty_args: Vec<Ty>,
-        variant: usize,
-        args: Vec<Expr>,
-    },
     NullableCall(Option<Expr>),
     /// `intrinsic#<family>#<name>#<imm>(args…)` — a `core::intrinsic` call.
     Intrinsic {
-        family: String,
-        name: String,
+        family: NameId,
+        name: NameId,
         imm: u32,
         args: Vec<Expr>,
     },
@@ -516,22 +486,62 @@ pub enum Kind {
         args: Vec<Expr>,
     },
     Closure {
-        captures: Vec<(u32, Ty)>,
-        params: Vec<(u32, Ty)>,
+        captures: Vec<(u32, TyId)>,
+        params: Vec<(u32, TyId)>,
         body: Expr,
     },
     /// `array#<op>(args…)` — a built-in array op; a `tabulate`/`fold`
     /// kernel closure is an ordinary argument.
     ArrayOp {
-        op: String,
+        op: NameId,
         args: Vec<Expr>,
     },
     /// `tensor#<op>(args…)` — a built-in tensor op.
     TensorOp {
-        op: String,
+        op: NameId,
         args: Vec<Expr>,
     },
     Match(Expr, Box<Tree>),
+    Let {
+        var: u32,
+        name: NameId,
+        /// The binding name's own span (distinct from the node's).
+        name_span: Option<Span>,
+        value: Expr,
+    },
+    Launch {
+        path: NameId,
+        ty_args: Vec<TyId>,
+        args: Vec<Expr>,
+    },
+    FuncCall {
+        regional: bool,
+        path: NameId,
+        ty_args: Vec<TyId>,
+        args: Vec<Expr>,
+    },
+    TraitCall {
+        path: NameId,
+        method: u32,
+        ty_args: Vec<TyId>,
+        args: Vec<Expr>,
+    },
+    TraitConst {
+        path: NameId,
+        ty_args: Vec<TyId>,
+        name: NameId,
+    },
+    CompoundCall {
+        path: NameId,
+        ty_args: Vec<TyId>,
+        args: Vec<Expr>,
+    },
+    VariantCall {
+        path: NameId,
+        ty_args: Vec<TyId>,
+        variant: usize,
+        args: Vec<Expr>,
+    },
 }
 
 /// A scrutinee path (the field indices after `scrut`).
@@ -577,7 +587,7 @@ pub enum Cases {
     },
     Ctor(Vec<Tree>),
     Str {
-        cases: Vec<([u64; 4], Tree)>,
+        cases: Vec<(TokenId, Tree)>,
         default: Box<Tree>,
     },
     Nullable {
@@ -599,7 +609,7 @@ pub enum Label {
     Int(Integer),
     Range(Range),
     Ctor(usize),
-    Str([u64; 4]),
+    Str(TokenId),
     Bool(bool),
     Char(u32),
     NonNull,

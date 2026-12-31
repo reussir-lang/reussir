@@ -4,6 +4,9 @@
 //! fresh [`DefId`], and functions/types carry generics (`$n`) but no inference
 //! holes (a fully elaborated HIR has none).
 //!
+//! The types come first, each one time and in the order of the type table. The
+//! names of the table get their keys and [`DefId`]s on first use.
+//!
 //! Value-sound modulo arena re-interning, exactly as on the MIR side: every
 //! node's type is read from the printed annotation. Crucially the IR's cross
 //! references live in the text as **qualified `#path`s**, not `DefId`s — a
@@ -15,7 +18,9 @@ use reussir_syntax::kind::{InternKey, Resolver, TokenKey};
 use reussir_syntax::source::FileId;
 use rustc_hash::FxHashMap;
 
+use crate::intrinsic::{ArrayFn, TensorFn};
 use crate::ir_lex::lex;
+use crate::ir_table::{NameId, PerName, TableBuilder, Tables, TokenId, TyId};
 use crate::semi::const_eval::ConstValue;
 use crate::semi::ctxt::{
     DefaultCap, FfiImport, FfiPrelude, Record, RecordFields, TrampolineRoot, TransformScript,
@@ -24,9 +29,9 @@ use crate::semi::ctxt::{
 use crate::semi::hir::grammar as hir_ir;
 use crate::semi::hir::raw;
 use crate::semi::hir::{
-    ArithOp, Bound, ClosureExpr, CmpOp, DecisionTree, Expr, ExprId, ExprKind, Function, ImplText,
-    IntRange, PatVarRef, SwitchCases, TraitConstText, TraitMethodText, TraitText, TraitTypeText,
-    VarId,
+    ArithOp, Bound, BoundPath, ClosureExpr, CmpOp, DecisionTree, Expr, ExprId, ExprKind, Function,
+    ImplText, IntRange, PatVarRef, SwitchCases, TraitConstText, TraitMethodText, TraitText,
+    TraitTypeText, VarId,
 };
 use crate::semi::resolve::DefTable;
 use crate::semi::ty::{DefId, Flexivity, FpTy, GenericId, IntTy, Ty, TyCtxt, TyKind};
@@ -383,9 +388,21 @@ impl<'tcx> Parsed<'tcx> {
 
 /// Parse `text` into a fresh HIR program (interning types into `tcx`).
 pub fn parse_program<'tcx>(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Parsed<'tcx>, String> {
-    let raw = hir_ir::ProgramParser::new()
-        .parse(lex(text))
+    build_program(tcx, &parse_raw(text)?)
+}
+
+/// Parse `text` into the raw tree.
+pub fn parse_raw(text: &str) -> Result<raw::Program, String> {
+    let mut tables = TableBuilder::default();
+    let (header, drop_order, items) = hir_ir::ProgramParser::new()
+        .parse(&mut tables, lex(text))
         .map_err(|e| format!("{e:?}"))?;
+    let tables = tables.finish()?;
+    Ok(raw::Program::from_items(header, drop_order, items, tables))
+}
+
+/// Rebuild the HIR from the raw tree (interning types into `tcx`).
+pub fn build_program<'tcx>(tcx: &TyCtxt<'tcx>, raw: &raw::Program) -> Result<Parsed<'tcx>, String> {
     for r in &raw.records {
         if r.launch.is_some() && r.placement.is_none() {
             return Err("launch configuration requires a placement marker".into());
@@ -429,16 +446,26 @@ pub fn parse_program<'tcx>(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Parsed<'tcx
             return Err(id);
         }
     }
-    let strings = raw::string_entries(&raw.strings)?;
+    let strings = raw.tables.string_literals();
     let mut b = Builder {
         tcx,
+        tables: &raw.tables,
         error: None,
+        tys: Vec::with_capacity(raw.tables.tys.len()),
+        keys: PerName::new(&raw.tables),
+        functions: PerName::new(&raw.tables),
+        records: PerName::new(&raw.tables),
+        traits: PerName::new(&raw.tables),
         names: Names::default(),
         defs: DefTable::new(),
         generic_bounds: FxHashMap::default(),
         next_expr_id: 0,
         has_locations: !files.is_empty(),
     };
+    for ty in &raw.tables.tys {
+        let ty = b.new_ty(ty);
+        b.tys.push(ty);
+    }
     // Records first so their `DefId`s exist before function bodies reference them.
     let records: FxHashMap<DefId, Record<'tcx>> = raw.records.iter().map(|r| b.record(r)).collect();
     let traits: Vec<TraitText<'tcx>> = raw.traits.iter().map(|t| b.trait_text(t)).collect();
@@ -456,17 +483,17 @@ pub fn parse_program<'tcx>(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Parsed<'tcx
     };
     for r in &raw.records {
         if let Some(marker) = r.lang.as_deref() {
-            mark(b.record_def(&r.path), marker)?;
+            mark(b.record_def(r.path), marker)?;
         }
     }
     for t in &raw.traits {
         if let Some(marker) = t.lang.as_deref() {
-            mark(b.trait_item_def(&t.path), marker)?;
+            mark(b.trait_item_def(t.path), marker)?;
         }
     }
     for f in &raw.funcs {
         if let Some(marker) = f.lang.as_deref() {
-            mark(b.function_def(&f.path), marker)?;
+            mark(b.function_def(f.path), marker)?;
         }
     }
     let impls: Vec<ImplText<'tcx>> = raw.impls.iter().map(|i| b.impl_text(i)).collect();
@@ -550,8 +577,16 @@ pub fn parse_program<'tcx>(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Parsed<'tcx
 }
 
 struct Builder<'a, 'tcx> {
+    /// The first error; the result is not usable then.
     error: Option<String>,
     tcx: &'a TyCtxt<'tcx>,
+    tables: &'a Tables<raw::Ty>,
+    /// The types of the table, by [`TyId`].
+    tys: Vec<Ty<'tcx>>,
+    keys: PerName<TokenKey>,
+    functions: PerName<DefId>,
+    records: PerName<DefId>,
+    traits: PerName<DefId>,
     names: Names,
     defs: DefTable,
     /// Bounds collected off every parsed binder (see [`Parsed::generic_bounds`]).
@@ -562,7 +597,35 @@ struct Builder<'a, 'tcx> {
     has_locations: bool,
 }
 
-impl<'tcx> Builder<'_, 'tcx> {
+impl<'a, 'tcx> Builder<'a, 'tcx> {
+    fn fail(&mut self, error: String) {
+        self.error.get_or_insert(error);
+    }
+
+    fn text(&mut self, id: NameId) -> &'a str {
+        self.tables.name(id).unwrap_or_else(|error| {
+            self.fail(error);
+            ""
+        })
+    }
+
+    fn key(&mut self, id: NameId) -> TokenKey {
+        if let Some(key) = self.keys.get(id) {
+            return key;
+        }
+        let text = self.text(id);
+        let key = self.names.intern(text);
+        self.keys.set(id, key);
+        key
+    }
+
+    fn token(&mut self, id: TokenId) -> StringToken {
+        self.tables.token(id).unwrap_or_else(|error| {
+            self.fail(error);
+            StringToken::from_words([0; 4])
+        })
+    }
+
     /// The file of an item. An item without one belongs to the primary file in
     /// a dump without locations, and to a different package in all others.
     fn file_of(&self, file: Option<u32>) -> FileId {
@@ -579,40 +642,64 @@ impl<'tcx> Builder<'_, 'tcx> {
         id
     }
 
-    /// Resolve-or-declare a function path to a stable `DefId` (shared by the
-    /// definition and its call sites, in any order). Multi-segment paths
+    /// Resolve-or-declare an item path to a stable `DefId` (shared by the
+    /// definition and its uses, in any order). Multi-segment paths
     /// (`pkg::m::f`) split back into module + item name, so mangling sees the
     /// same segments the original elaboration produced.
-    fn function_def(&mut self, path: &str) -> DefId {
+    fn item_def(
+        &mut self,
+        path: NameId,
+        lookup: impl FnOnce(&DefTable, &[TokenKey]) -> Option<DefId>,
+        declare: impl FnOnce(&mut DefTable, TokenKey) -> Option<DefId>,
+    ) -> DefId {
+        let path = self.text(path);
         let segs: Vec<_> = path.split("::").map(|s| self.names.intern(s)).collect();
-        if let Some(id) = self.defs.lookup_function(&segs) {
+        if let Some(id) = lookup(&self.defs, &segs) {
             return id;
         }
         let (name, module) = segs.split_last().expect("paths are never empty");
         self.defs.set_module(module.to_vec());
-        self.defs.declare_function(*name).expect("fresh fn decl")
+        declare(&mut self.defs, *name).expect("the path is not declared")
     }
 
-    /// Resolve-or-declare a trait path (the `trait#path#idx(…)` call form
-    /// and trait items share the id, in any order).
-    fn trait_item_def(&mut self, path: &str) -> DefId {
-        let segs: Vec<_> = path.split("::").map(|s| self.names.intern(s)).collect();
-        if let Some(id) = self.defs.lookup_trait(&segs) {
-            return id;
+    fn function_def(&mut self, path: NameId) -> DefId {
+        if let Some(def) = self.functions.get(path) {
+            return def;
         }
-        let (name, module) = segs.split_last().expect("paths are never empty");
-        self.defs.set_module(module.to_vec());
-        self.defs.declare_trait(*name).expect("fresh trait decl")
+        let def = self.item_def(path, DefTable::lookup_function, DefTable::declare_function);
+        self.functions.set(path, def);
+        def
     }
 
-    fn record_def(&mut self, path: &str) -> DefId {
-        let segs: Vec<_> = path.split("::").map(|s| self.names.intern(s)).collect();
-        if let Some(id) = self.defs.lookup_record(&segs) {
-            return id;
+    /// The `trait#path#idx(…)` call form and trait items share the id.
+    fn trait_item_def(&mut self, path: NameId) -> DefId {
+        if let Some(def) = self.traits.get(path) {
+            return def;
         }
-        let (name, module) = segs.split_last().expect("paths are never empty");
-        self.defs.set_module(module.to_vec());
-        self.defs.declare_record(*name).expect("fresh record decl")
+        let def = self.item_def(path, DefTable::lookup_trait, DefTable::declare_trait);
+        self.traits.set(path, def);
+        def
+    }
+
+    fn record_def(&mut self, path: NameId) -> DefId {
+        if let Some(def) = self.records.get(path) {
+            return def;
+        }
+        let def = self.item_def(path, DefTable::lookup_record, DefTable::declare_record);
+        self.records.set(path, def);
+        def
+    }
+
+    fn collect_bounds(&mut self, g: &raw::Generic) {
+        if g.bounds.is_empty() {
+            return;
+        }
+        let bounds = g.bounds.iter().map(|&path| {
+            let segments = self.text(path).split("::").map(str::to_owned).collect();
+            Bound::Trait(BoundPath { segments })
+        });
+        let bounds = bounds.collect();
+        self.generic_bounds.insert(GenericId(g.id), bounds);
     }
 
     /// Rebuild a generic binder list (`ty_params`) and its regional subset from
@@ -621,14 +708,11 @@ impl<'tcx> Builder<'_, 'tcx> {
         let ty_params = gs
             .iter()
             .map(|g| {
-                let key = match &g.name {
-                    Some(name) => self.names.intern(name),
+                let key = match g.name {
+                    Some(name) => self.key(name),
                     None => self.names.intern(&format!("${}", g.id)),
                 };
-                if !g.bounds.is_empty() {
-                    self.generic_bounds
-                        .insert(GenericId(g.id), g.bounds.clone());
-                }
+                self.collect_bounds(g);
                 (key, GenericId(g.id))
             })
             .collect();
@@ -644,8 +728,8 @@ impl<'tcx> Builder<'_, 'tcx> {
     /// layout. A struct rebuilds as [`RecordFields::Named`] when its fields carry
     /// names (debug info reads them) and [`RecordFields::Unnamed`] for a tuple.
     fn record(&mut self, r: &raw::Record) -> (DefId, Record<'tcx>) {
-        let def = self.record_def(&r.path);
-        let name = self.names.intern(&r.path);
+        let def = self.record_def(r.path);
+        let name = self.key(r.path);
         let (ty_params, regional_generics) = self.generics(&r.generics);
         let kind = match r.kind {
             raw::RecordKind::Struct => RecordKind::StructKind,
@@ -663,8 +747,11 @@ impl<'tcx> Builder<'_, 'tcx> {
                     members
                         .iter()
                         .map(|m| {
-                            let name = self.names.intern(m.name.as_deref().unwrap_or(""));
-                            (name, self.ty(&m.ty), m.is_field, member_vis(m))
+                            let name = match m.name {
+                                Some(name) => self.key(name),
+                                None => self.names.intern(""),
+                            };
+                            (name, self.ty(m.ty), m.is_field, member_vis(m))
                         })
                         .collect(),
                 )
@@ -673,7 +760,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                 RecordFields::Unnamed(
                     members
                         .iter()
-                        .map(|m| (self.ty(&m.ty), m.is_field, member_vis(m)))
+                        .map(|m| (self.ty(m.ty), m.is_field, member_vis(m)))
                         .collect(),
                 )
             }
@@ -681,11 +768,11 @@ impl<'tcx> Builder<'_, 'tcx> {
                 variants
                     .iter()
                     .map(|v| Variant {
-                        name: self.names.intern(&v.name),
-                        form: v.form.map_names(|names| {
-                            names.iter().map(|n| self.names.intern(n)).collect()
-                        }),
-                        fields: v.fields.iter().map(|t| self.ty(t)).collect(),
+                        name: self.key(v.name),
+                        form: v
+                            .form
+                            .map_names(|names| names.iter().map(|&n| self.key(n)).collect()),
+                        fields: self.tys(&v.fields),
                     })
                     .collect(),
             ),
@@ -720,9 +807,9 @@ impl<'tcx> Builder<'_, 'tcx> {
 
     fn trampoline(&mut self, t: &raw::Tramp) -> TrampolineRoot<'tcx> {
         TrampolineRoot {
-            name: t.name.clone(),
-            abi: t.abi.clone(),
-            target: self.function_def(&t.target),
+            name: self.text(t.name).to_owned(),
+            abi: self.text(t.abi).to_owned(),
+            target: self.function_def(t.target),
             ty_args: self.tys(&t.ty_args),
             span: span_of(t.span),
             file: self.file_of(t.file),
@@ -730,15 +817,15 @@ impl<'tcx> Builder<'_, 'tcx> {
     }
 
     fn func(&mut self, f: &raw::Func) -> Function<'tcx> {
-        let def = self.function_def(&f.path);
-        let name = self.names.intern(&f.path);
+        let def = self.function_def(f.path);
+        let name = self.key(f.path);
         let (generics, regional_generics) = self.generics(&f.generics);
         let params: Vec<(TokenKey, VarId, Ty<'tcx>)> = f
             .params
             .iter()
-            .map(|p| (self.names.intern(&p.name), VarId(p.var), self.ty(&p.ty)))
+            .map(|p| (self.key(p.name), VarId(p.var), self.ty(p.ty)))
             .collect();
-        let return_ty = self.ty(&f.ret);
+        let return_ty = self.ty(f.ret);
         let body = match &f.body {
             raw::FuncBody::Expr(b) => Some(self.expr(b)),
             raw::FuncBody::None | raw::FuncBody::Ffi(_) => None,
@@ -769,11 +856,9 @@ impl<'tcx> Builder<'_, 'tcx> {
     fn text_generics(&mut self, gs: &[raw::Generic]) -> Vec<(GenericId, Option<String>)> {
         gs.iter()
             .map(|g| {
-                if !g.bounds.is_empty() {
-                    self.generic_bounds
-                        .insert(GenericId(g.id), g.bounds.clone());
-                }
-                (GenericId(g.id), g.name.clone())
+                self.collect_bounds(g);
+                let name = g.name.map(|name| self.text(name).to_owned());
+                (GenericId(g.id), name)
             })
             .collect()
     }
@@ -782,24 +867,24 @@ impl<'tcx> Builder<'_, 'tcx> {
         use crate::semi::traits::def::ReceiverForm;
         // Declare the def so `#path` references (and the round-trip print)
         // resolve to the same id the call form uses.
-        let def = self.trait_item_def(&t.path);
+        let def = self.trait_item_def(t.path);
         TraitText {
             def,
             is_pub: t.is_pub,
             sealed: t.sealed,
-            path: t.path.clone(),
+            path: self.text(t.path).to_owned(),
             generics: self.text_generics(&t.generics),
             supers: t
                 .supers
                 .iter()
-                .map(|(p, args)| (p.clone(), self.tys(args)))
+                .map(|(p, args)| (self.text(*p).to_owned(), self.tys(args)))
                 .collect(),
             types: t
                 .types
                 .iter()
                 .map(|a| TraitTypeText {
-                    name: a.name.clone(),
-                    default: a.default.as_ref().map(|ty| self.ty(ty)),
+                    name: self.text(a.name).to_owned(),
+                    default: a.default.map(|ty| self.ty(ty)),
                     span: span_of(a.span),
                 })
                 .collect(),
@@ -807,8 +892,8 @@ impl<'tcx> Builder<'_, 'tcx> {
                 .consts
                 .iter()
                 .map(|c| TraitConstText {
-                    name: c.name.clone(),
-                    ty: self.ty(&c.ty),
+                    name: self.text(c.name).to_owned(),
+                    ty: self.ty(c.ty),
                     default: c.default.as_ref().map(|v| self.const_value(v)),
                     span: span_of(c.span),
                 })
@@ -819,7 +904,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                 .map(|m| TraitMethodText {
                     regional: m.regional,
                     kernel: m.kernel,
-                    name: m.name.clone(),
+                    name: self.text(m.name).to_owned(),
                     generics: self.text_generics(&m.generics),
                     receiver: match m.receiver {
                         raw::RecvForm::Value => Some(ReceiverForm::Value),
@@ -828,7 +913,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                         raw::RecvForm::None => None,
                     },
                     params: self.tys(&m.params),
-                    ret: self.ty(&m.ret),
+                    ret: self.ty(m.ret),
                     span: span_of(m.span),
                 })
                 .collect(),
@@ -839,21 +924,25 @@ impl<'tcx> Builder<'_, 'tcx> {
 
     fn impl_text(&mut self, i: &raw::ImplItem) -> ImplText<'tcx> {
         ImplText {
-            trait_def: self.trait_item_def(&i.trait_path),
+            trait_def: self.trait_item_def(i.trait_path),
             generics: self.text_generics(&i.generics),
-            trait_path: i.trait_path.clone(),
+            trait_path: self.text(i.trait_path).to_owned(),
             args: self.tys(&i.args),
             types: i
                 .types
                 .iter()
-                .map(|(name, ty)| (name.clone(), self.ty(ty)))
+                .map(|&(name, ty)| (self.text(name).to_owned(), self.ty(ty)))
                 .collect(),
             consts: i
                 .consts
                 .iter()
-                .map(|(name, value)| (name.clone(), self.const_value(value)))
+                .map(|(name, value)| (self.text(*name).to_owned(), self.const_value(value)))
                 .collect(),
-            methods: i.methods.clone(),
+            methods: i
+                .methods
+                .iter()
+                .map(|&path| self.text(path).to_owned())
+                .collect(),
             file: self.file_of(i.file),
             span: span_of(i.span),
         }
@@ -863,7 +952,7 @@ impl<'tcx> Builder<'_, 'tcx> {
         match value {
             raw::ConstValue::Scalar(scalar) => ConstValue::Scalar(scalar.clone()),
             raw::ConstValue::Seq { elem, elems } => ConstValue::Seq {
-                elem: self.ty(elem),
+                elem: self.ty(*elem),
                 elems: elems.iter().map(|e| self.const_value(e)).collect(),
             },
             raw::ConstValue::Record {
@@ -871,14 +960,26 @@ impl<'tcx> Builder<'_, 'tcx> {
                 variant,
                 fields,
             } => ConstValue::Record {
-                def: self.record_def(path),
+                def: self.record_def(*path),
                 variant: *variant,
                 fields: fields.iter().map(|f| self.const_value(f)).collect(),
             },
         }
     }
 
-    fn ty(&mut self, t: &raw::Ty) -> Ty<'tcx> {
+    fn ty(&mut self, id: TyId) -> Ty<'tcx> {
+        if let Some(&ty) = self.tys.get(id.index()) {
+            return ty;
+        }
+        self.fail(format!(
+            "type {} is not in the table or comes after its use",
+            id.index()
+        ));
+        self.tcx.mk_unit()
+    }
+
+    /// Make one entry of the type table from the entries before it.
+    fn new_ty(&mut self, t: &raw::Ty) -> Ty<'tcx> {
         match t {
             raw::Ty::Signed(w) => self.tcx.mk_int(IntTy::Signed(*w)),
             raw::Ty::Unsigned(w) => self.tcx.mk_int(IntTy::Unsigned(*w)),
@@ -889,45 +990,45 @@ impl<'tcx> Builder<'_, 'tcx> {
             raw::Ty::Char => self.tcx.mk_char(),
             raw::Ty::Unit => self.tcx.mk_unit(),
             raw::Ty::Tuple(fields) => {
-                let fields: Vec<_> = fields.iter().map(|f| self.ty(f)).collect();
+                let fields = self.tys(fields);
                 self.tcx.mk_tuple(&fields)
             }
             raw::Ty::Bottom => self.tcx.mk(TyKind::Bottom),
             raw::Ty::Generic(g) => self.tcx.mk_generic(GenericId(*g)),
             raw::Ty::Assoc { path, args, name } => {
-                let trait_def = self.trait_item_def(path);
-                let args: Vec<Ty<'tcx>> = args.iter().map(|a| self.ty(a)).collect();
-                self.tcx.mk_assoc(trait_def, self.names.intern(name), &args)
+                let trait_def = self.trait_item_def(*path);
+                let args = self.tys(args);
+                self.tcx.mk_assoc(trait_def, self.key(*name), &args)
             }
             raw::Ty::Nullable(inner) => {
-                let inner = self.ty(inner);
+                let inner = self.ty(*inner);
                 self.tcx.mk_nullable(inner)
             }
             raw::Ty::ConstSeq(elem) => {
-                let elem = self.ty(elem);
+                let elem = self.ty(*elem);
                 self.tcx.mk_const_seq(elem)
             }
             raw::Ty::BigInt(b) => self.tcx.mk(TyKind::BigInt(*b)),
             raw::Ty::Cell { inner, kind } => {
-                let inner = self.ty(inner);
+                let inner = self.ty(*inner);
                 self.tcx.mk_cell(inner, *kind)
             }
             raw::Ty::Arc(inner) => {
-                let inner = self.ty(inner);
+                let inner = self.ty(*inner);
                 self.tcx.mk_arc(inner)
             }
             raw::Ty::Record { cap, path, args } => {
-                let def = self.record_def(path);
-                let args: Vec<Ty<'tcx>> = args.iter().map(|a| self.ty(a)).collect();
+                let def = self.record_def(*path);
+                let args = self.tys(args);
                 self.tcx.mk_record(def, &args, flexivity(*cap))
             }
             raw::Ty::Closure { params, ret } => {
-                let params: Vec<Ty<'tcx>> = params.iter().map(|p| self.ty(p)).collect();
-                let ret = self.ty(ret);
+                let params = self.tys(params);
+                let ret = self.ty(*ret);
                 self.tcx.mk_closure(&params, ret)
             }
             raw::Ty::Array { elem, dims } => {
-                let elem = self.ty(elem);
+                let elem = self.ty(*elem);
                 self.tcx.mk_array(elem, dims)
             }
             raw::Ty::DefaultPlacement => self.tcx.mk(TyKind::DefaultPlacement),
@@ -937,11 +1038,11 @@ impl<'tcx> Builder<'_, 'tcx> {
                 dims,
                 scalable,
             } => {
-                let elem = self.ty(elem);
+                let elem = self.ty(*elem);
                 self.tcx.mk_simd(elem, dims, *scalable)
             }
             raw::Ty::Ptr { space, kind } => {
-                let space = self.ty(space);
+                let space = self.ty(*space);
                 self.tcx.mk_ptr(space, *kind)
             }
             raw::Ty::DevArray {
@@ -949,24 +1050,24 @@ impl<'tcx> Builder<'_, 'tcx> {
                 dims,
                 placement,
             } => {
-                let elem = self.ty(elem);
-                let placement = placement.as_ref().map(|p| self.ty(p));
+                let elem = self.ty(*elem);
+                let placement = placement.map(|p| self.ty(p));
                 self.tcx.mk_devarray(elem, dims, placement)
             }
             raw::Ty::Token => self.tcx.mk(TyKind::Token),
             raw::Ty::Future(payloads) => {
-                let payloads: Vec<_> = payloads.iter().map(|p| self.ty(p)).collect();
+                let payloads = self.tys(payloads);
                 self.tcx.mk_future(&payloads)
             }
             raw::Ty::Tensor { elem, dims } => {
-                let elem = self.ty(elem);
+                let elem = self.ty(*elem);
                 self.tcx.mk_tensor(elem, dims)
             }
         }
     }
 
-    fn tys(&mut self, ts: &[raw::Ty]) -> Vec<Ty<'tcx>> {
-        ts.iter().map(|t| self.ty(t)).collect()
+    fn tys(&mut self, ids: &[TyId]) -> Vec<Ty<'tcx>> {
+        ids.iter().map(|&id| self.ty(id)).collect()
     }
 
     fn boxed(&mut self, e: &raw::Expr) -> Box<Expr<'tcx>> {
@@ -980,13 +1081,13 @@ impl<'tcx> Builder<'_, 'tcx> {
     /// Lower a typed raw node, always reading its type from `e.ty` (never
     /// invented), so the rebuilt HIR is value-sound modulo type re-interning.
     fn expr(&mut self, e: &raw::Expr) -> Expr<'tcx> {
-        let ty = self.ty(&e.ty);
+        let ty = self.ty(e.ty);
         let kind: ExprKind<'tcx> = match &*e.kind {
             raw::Kind::ConstInt(n) => ExprKind::ConstInt(self.tcx.alloc(n.clone())),
             raw::Kind::ConstFloat(f) => ExprKind::ConstFloat(self.tcx.alloc(f.clone())),
             raw::Kind::ConstBool(b) => ExprKind::ConstBool(*b),
             raw::Kind::ConstChar(c) => ExprKind::ConstChar(*c),
-            raw::Kind::GlobalStr(words) => ExprKind::GlobalStr(StringToken::from_words(*words)),
+            raw::Kind::GlobalStr(token) => ExprKind::GlobalStr(self.token(*token)),
             raw::Kind::ConstSeq(elems) => {
                 let elems: Vec<_> = elems.iter().map(|e| self.const_value(e)).collect();
                 ExprKind::ConstSeq(self.tcx.alloc(elems).as_slice())
@@ -998,16 +1099,16 @@ impl<'tcx> Builder<'_, 'tcx> {
             raw::Kind::Arith(l, op, r) => ExprKind::Arith(self.boxed(l), arith(*op), self.boxed(r)),
             raw::Kind::Cmp(l, op, r) => ExprKind::Cmp(self.boxed(l), cmp(*op), self.boxed(r)),
             raw::Kind::Cast(x, t) => {
-                let t = self.ty(t);
+                let t = self.ty(*t);
                 ExprKind::Cast(self.boxed(x), t)
             }
-            raw::Kind::TypeOffset(t) => ExprKind::TypeOffset(self.ty(t)),
+            raw::Kind::TypeOffset(t) => ExprKind::TypeOffset(self.ty(*t)),
             raw::Kind::If(c, t, f) => ExprKind::If(self.boxed(c), self.boxed(t), self.boxed(f)),
             raw::Kind::RegionRun(x) => ExprKind::RegionRun(self.boxed(x)),
             raw::Kind::Async { captures, body } => {
                 let captures = captures
                     .iter()
-                    .map(|(v, t)| (VarId(*v), self.ty(t)))
+                    .map(|&(v, t)| (VarId(v), self.ty(t)))
                     .collect();
                 ExprKind::Async(ClosureExpr {
                     captures,
@@ -1025,7 +1126,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                 name_span,
                 value,
             } => {
-                let name = self.names.intern(name);
+                let name = self.key(*name);
                 ExprKind::Let {
                     var: VarId(*var),
                     name,
@@ -1048,8 +1149,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                     || !(matches!(condition.ty.kind(), TyKind::Bool)
                         || matches!(condition.ty.kind(), TyKind::Tensor { elem, dims } if dims.is_empty() && matches!(elem.kind(), TyKind::Bool)))
                 {
-                    self.error =
-                        Some("while state/body types must agree and condition must be bool or rank-zero Tensor<bool>".into());
+                    self.fail("while state/body types must agree and condition must be bool or rank-zero Tensor<bool>".into());
                 }
                 ExprKind::While {
                     state: VarId(*state),
@@ -1062,7 +1162,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                 let fields = self.exprs(items);
                 if !matches!(ty.kind(), TyKind::Tuple(types) if types.len() == fields.len() && types.iter().zip(fields.iter()).all(|(&t, f)| t == f.ty))
                 {
-                    self.error = Some(
+                    self.fail(
                         "tuple expression fields do not match its annotated tuple type".into(),
                     );
                 }
@@ -1073,7 +1173,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                 ty_args,
                 args,
             } => {
-                let target = self.function_def(path);
+                let target = self.function_def(*path);
                 ExprKind::Launch {
                     target,
                     ty_args: self.tys(ty_args),
@@ -1086,7 +1186,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                 ty_args,
                 args,
             } => {
-                let target = self.function_def(path);
+                let target = self.function_def(*path);
                 ExprKind::FuncCall {
                     target,
                     ty_args: self.tys(ty_args),
@@ -1100,7 +1200,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                 ty_args,
                 args,
             } => {
-                let trait_def = self.trait_item_def(path);
+                let trait_def = self.trait_item_def(*path);
                 ExprKind::TraitCall {
                     trait_def,
                     method: *method,
@@ -1113,8 +1213,8 @@ impl<'tcx> Builder<'_, 'tcx> {
                 ty_args,
                 name,
             } => ExprKind::TraitConst {
-                trait_def: self.trait_item_def(path),
-                name: self.names.intern(name),
+                trait_def: self.trait_item_def(*path),
+                name: self.key(*name),
                 ty_args: self.tys(ty_args),
             },
             raw::Kind::CompoundCall {
@@ -1122,7 +1222,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                 ty_args,
                 args,
             } => {
-                let target = self.record_def(path);
+                let target = self.record_def(*path);
                 ExprKind::CompoundCall {
                     target,
                     ty_args: self.tys(ty_args),
@@ -1135,7 +1235,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                 variant,
                 args,
             } => {
-                let target = self.record_def(path);
+                let target = self.record_def(*path);
                 ExprKind::VariantCall {
                     target,
                     ty_args: self.tys(ty_args),
@@ -1149,11 +1249,12 @@ impl<'tcx> Builder<'_, 'tcx> {
                 imm,
                 args,
             } => {
+                let (family, name) = (self.text(*family), self.text(*name));
                 let op =
                     crate::intrinsic::IntrinsicOp::parse(family, name, *imm).unwrap_or_else(|| {
-                        self.error.get_or_insert_with(|| {
-                            format!("unknown intrinsic {family}::{name} or invalid immediate")
-                        });
+                        self.fail(format!(
+                            "unknown intrinsic {family}::{name} or invalid immediate"
+                        ));
                         crate::intrinsic::IntrinsicOp::Panic
                     });
                 let args = self.exprs(args);
@@ -1163,21 +1264,37 @@ impl<'tcx> Builder<'_, 'tcx> {
                         ty,
                         &args.iter().map(|e| e.ty).collect::<Vec<_>>(),
                     ) {
-                        self.error.get_or_insert(error);
+                        self.fail(error);
                     }
                 }
                 ExprKind::Intrinsic { op, args }
             }
-            raw::Kind::ArrayOp { op, args } => ExprKind::ArrayOp {
-                op: crate::intrinsic::ArrayFn::parse(op)
-                    .expect("known array op in machine-emitted IR"),
-                args: self.exprs(args),
-            },
-            raw::Kind::TensorOp { op, args } => ExprKind::TensorOp {
-                op: crate::intrinsic::TensorFn::parse(op)
-                    .expect("known tensor op in machine-emitted IR"),
-                args: self.exprs(args),
-            },
+            raw::Kind::ArrayOp { op, args } => {
+                let name = self.text(*op);
+                match ArrayFn::parse(name) {
+                    Some(op) => ExprKind::ArrayOp {
+                        op,
+                        args: self.exprs(args),
+                    },
+                    None => {
+                        self.fail(format!("unknown array operation {name}"));
+                        ExprKind::Poison
+                    }
+                }
+            }
+            raw::Kind::TensorOp { op, args } => {
+                let name = self.text(*op);
+                match TensorFn::parse(name) {
+                    Some(op) => ExprKind::TensorOp {
+                        op,
+                        args: self.exprs(args),
+                    },
+                    None => {
+                        self.fail(format!("unknown tensor operation {name}"));
+                        ExprKind::Poison
+                    }
+                }
+            }
             raw::Kind::NullableCall(inner) => {
                 ExprKind::NullableCall(inner.as_ref().map(|x| self.boxed(x)))
             }
@@ -1195,11 +1312,11 @@ impl<'tcx> Builder<'_, 'tcx> {
             } => {
                 let captures = captures
                     .iter()
-                    .map(|(v, t)| (VarId(*v), self.ty(t)))
+                    .map(|&(v, t)| (VarId(v), self.ty(t)))
                     .collect();
                 let params = params
                     .iter()
-                    .map(|(v, t)| (VarId(*v), self.ty(t)))
+                    .map(|&(v, t)| (VarId(v), self.ty(t)))
                     .collect();
                 let body = self.boxed(body);
                 ExprKind::Closure(ClosureExpr {
@@ -1215,12 +1332,12 @@ impl<'tcx> Builder<'_, 'tcx> {
         };
         if let ExprKind::Async(c) = &kind {
             if let Err(error) = crate::async_check::hir(&c.captures, &c.body, ty) {
-                self.error.get_or_insert(error);
+                self.fail(error);
             }
         }
         if let ExprKind::TensorOp { op, args } = &kind {
             if let Err(error) = crate::async_check::hir_tensor_op(*op, ty, args) {
-                self.error.get_or_insert(error);
+                self.fail(error);
             }
         }
         Expr {
@@ -1309,7 +1426,7 @@ impl<'tcx> Builder<'_, 'tcx> {
             raw::Cases::Str { cases, default } => {
                 let cases = cases
                     .iter()
-                    .map(|(w, t)| (StringToken::from_words(*w), self.tree(t)))
+                    .map(|(token, t)| (self.token(*token), self.tree(t)))
                     .collect();
                 SwitchCases::String {
                     cases,
@@ -1388,9 +1505,10 @@ fn file_ref_check(files: &[String], file: Option<u32>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_program;
+    use super::{build_program, parse_program, parse_raw};
     use crate::semi::elaborate;
     use crate::semi::hir::print::Printer;
+    use crate::utils::string::StringToken;
     use crate::{surface, with_tcx};
 
     #[test]
@@ -1554,6 +1672,43 @@ mod tests {
                 text, text2,
                 "lossless round-trip mismatch\n=== printed ===\n{text}\n=== reparsed ===\n{text2}"
             );
+        });
+    }
+
+    #[test]
+    fn rejects_unknown_array_and_tensor_operations() {
+        with_tcx(|tcx| {
+            for op in ["array#unknown", "tensor#unknown"] {
+                let text = format!("fn #bad() -> i32 {{ {op}() : i32 }}");
+                let error = parse_program(tcx, &text).err();
+                assert!(error.is_some_and(|e| e.contains("operation unknown")));
+            }
+        });
+    }
+
+    #[test]
+    fn rejects_references_out_of_the_tables() {
+        with_tcx(|tcx| {
+            let [a, b, c, d] = StringToken::from_text("text").words();
+            let token = format!("str#{a}#{b}#{c}#{d}");
+            let func = format!("fn #f(v0 (x): Cell<i32>) -> str {{ {token} : str }}");
+            assert!(parse_raw(&func).is_err_and(|e| e.contains("has no payload")));
+            let raw = parse_raw(&format!("{token} = \"text\"; {func}")).expect("parse");
+            assert!(build_program(tcx, &raw).is_ok());
+
+            let mut no_names = raw.clone();
+            no_names.tables.names.clear();
+            let mut no_types = raw.clone();
+            no_types.tables.tys.clear();
+            let mut no_strings = raw.clone();
+            no_strings.tables.strings.clear();
+            // `Cell<i32>` comes before `i32`.
+            let mut later_type = raw.clone();
+            later_type.tables.tys.swap(0, 1);
+            for raw in [no_names, no_types, no_strings, later_type] {
+                let error = build_program(tcx, &raw).err();
+                assert!(error.is_some_and(|e| e.contains("not in the table")));
+            }
         });
     }
 
