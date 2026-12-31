@@ -11,7 +11,7 @@ use smallvec::SmallVec;
 
 use crate::semi::ctxt::Elaborator;
 use crate::semi::lang::{IntrinsicItem, LangItemKind};
-use crate::semi::names::{Names, Namespaces};
+use crate::semi::names::{ItemKind, Names, Namespaces};
 use crate::semi::resolve::{PathSeg, candidates};
 use crate::surface::{ImportDecl, Path, Spanned};
 
@@ -147,7 +147,7 @@ impl Elaborator<'_, '_> {
     }
 
     fn check_import(&mut self, import: &ImportBinding, names: &Names<'_>) -> bool {
-        let error = (self.reserved_name(import))
+        let clash = (self.reserved_name(import))
             .map(|meaning| {
                 (
                     format!("{meaning} and cannot be the name of this import"),
@@ -156,12 +156,14 @@ impl Elaborator<'_, '_> {
             })
             .or_else(|| self.import_clash(import))
             .or_else(|| self.definition_clash(import, names));
-        let Some((message, place)) = error else {
-            return true;
-        };
-        let span = Some(import.name.span());
-        self.error_with_related(span, message, place.into_iter().collect());
-        false
+        // The name of a variant is not a name of the module, so the import can
+        // stay after the error for it.
+        let keep = clash.is_none();
+        if let Some((message, place)) = clash.or_else(|| self.variant_clash(import, names)) {
+            let span = Some(import.name.span());
+            self.error_with_related(span, message, place.into_iter().collect());
+        }
+        keep
     }
 
     /// What the name of `import` means in each file, if the import gives it a
@@ -242,6 +244,36 @@ impl Elaborator<'_, '_> {
             spaces.describe(),
         );
         Some((message, item.place(name)))
+    }
+
+    /// The error for an import that gives a variant the name of a different
+    /// variant of the same enum.
+    fn variant_clash(
+        &self,
+        import: &ImportBinding,
+        names: &Names<'_>,
+    ) -> Option<(String, Option<Related>)> {
+        let variant = |path: &[TokenKey]| {
+            let items = names.get(path).into_iter().flatten().copied();
+            let mut items = items.chain(self.declared_items(path));
+            items.find(|item| matches!(item.kind, ItemKind::Variant { .. }))
+        };
+        let target = import.target(Namespaces::TYPE)?;
+        if target.basename == import.name.value {
+            return None;
+        }
+        let parent = candidates(&import.module, &self.classify_segs(target)).next()?;
+        let path = |name| [&parent[..], &[name]].concat();
+        variant(&path(target.basename))?;
+        let other = variant(&path(import.name.value))?;
+        let name = self.sym(import.name.value);
+        let (parent, target) = (self.sym(*parent.last()?), self.sym(target.basename));
+        let message = format!(
+            "the name `{name}` is defined more than once\n\
+             note: the import gives this name to `{parent}::{target}`, but the enum `{parent}` \
+             has a variant `{name}`"
+        );
+        Some((message, other.place(name)))
     }
 
     /// The absolute path `path`, written so that no import in `module` can
