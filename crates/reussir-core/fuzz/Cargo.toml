@@ -1,0 +1,21 @@
+[package]
+name = "reussir-core-fuzz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys.workspace = true
+reussir-core = { path = ".." }
+serde.workspace = true
+
+[[bin]]
+name = "ir_binary"
+path = "fuzz_targets/ir_binary.rs"
+test = false
+doc = false
+bench = false
