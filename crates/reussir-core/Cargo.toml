@@ -12,6 +12,9 @@ name = "reussir_core"
 # Generates the textual-IR parsers from the `*/grammar.lalrpop` files
 # (`full/mir/`, `semi/hir/`) at build time.
 lalrpop.workspace = true
+# The hash of the sources (`ir_binary::SOURCE_HASH`).
+blake3.workspace = true
+walkdir = "2"
 
 [dependencies]
 blake3.workspace = true
@@ -35,6 +38,11 @@ stumpalo.workspace = true
 logos.workspace = true
 lalrpop-util.workspace = true
 pprint.workspace = true
+# The binary IR files (`ir_binary` module): `postcard` values behind a
+# checksum; `stacker` lets the recursive ones nest without a limit.
+postcard.workspace = true
+serde.workspace = true
+stacker.workspace = true
 # Arbitrary-precision numeric literals (`literal` module): values stay exact
 # through surface/HIR/MIR; the one rounding to the target format is in codegen.
 malachite-base.workspace = true

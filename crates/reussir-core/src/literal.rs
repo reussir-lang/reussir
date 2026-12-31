@@ -20,14 +20,16 @@
 use std::fmt;
 use std::str::FromStr;
 
-use malachite_base::num::arithmetic::traits::{DivMod, DivRound, Pow};
+use malachite_base::num::arithmetic::traits::{DivMod, DivRound, DivisibleBy, Pow};
 use malachite_base::num::basic::traits::One;
 use malachite_base::num::conversion::traits::FromStringBase;
 use malachite_base::num::logic::traits::SignificantBits;
 use malachite_base::rounding_modes::RoundingMode;
 pub use malachite_nz::integer::Integer;
 pub use malachite_nz::natural::Natural;
+use serde::{Deserialize, Serialize};
 
+use crate::ir_binary;
 use crate::semi::ty::{FpTy, IntTy};
 
 /// Parse an integer literal's token text into its exact value. Accepts the
@@ -59,11 +61,37 @@ pub fn parse_float(text: &str) -> FloatLit {
 ///
 /// Canonical form (maintained by the constructor): the mantissa of a non-zero
 /// value is not divisible by 10, and zero is `(0, 0)`. Derived equality is
-/// therefore semantic equality, and `Display`/`FromStr` round-trip exactly.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// therefore semantic equality, and `Display`/`FromStr` round-trip exactly. A
+/// serialized pair that is not canonical is an error.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "FloatParts")]
 pub struct FloatLit {
+    #[serde(with = "ir_binary::integer")]
     mantissa: Integer,
     exp10: i64,
+}
+
+/// The fields of a [`FloatLit`] before the check of its canonical form.
+#[derive(Deserialize)]
+struct FloatParts {
+    #[serde(with = "ir_binary::integer")]
+    mantissa: Integer,
+    exp10: i64,
+}
+
+impl TryFrom<FloatParts> for FloatLit {
+    type Error = &'static str;
+
+    fn try_from(FloatParts { mantissa, exp10 }: FloatParts) -> Result<Self, Self::Error> {
+        let canonical = if mantissa == 0 {
+            exp10 == 0
+        } else {
+            !(&mantissa).divisible_by(&Integer::from(10))
+        };
+        canonical
+            .then_some(FloatLit { mantissa, exp10 })
+            .ok_or("the float literal is not in its canonical form")
+    }
 }
 
 /// The literal does not fit its target format: rounding it would produce an
