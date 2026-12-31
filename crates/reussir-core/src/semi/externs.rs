@@ -9,23 +9,27 @@
 //! consumer `DefId` under the same qualified path (paths are the stable
 //! cross-package identity), re-allocates generics in the elaborator's global
 //! table, and rebuilds every type over the mapped defs. Prototypes and
-//! records land in the same `functions`/`records` tables the checker reads;
-//! bodies, strings, and ffi textures land in the `extern_*` side tables
-//! cross-package monomorphization consumes (`MonoInput::externs`) so they
-//! stay out of the consumer's printed program and export surface. Resolution reaches the
+//! records land in the same `functions`/`records` tables the checker reads.
+//! Strings and ffi preludes land in the `extern_*` side tables that
+//! cross-package monomorphization consumes (`MonoInput::externs`), so they
+//! stay out of the consumer's printed program and export surface.
+//! [`functions`] makes the bodies of the functions. Resolution reaches the
 //! declared items only through the package head, gated on `pub`
 //! (`ctxt::resolve_extern`).
 
+pub mod functions;
+
 use reussir_syntax::Interner;
-use reussir_syntax::kind::{InternKey, Resolver, TokenKey};
+use reussir_syntax::kind::{InternKey, TokenKey};
 use reussir_syntax::source::FileId;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
 use crate::semi::const_eval::ConstValue;
 use crate::semi::ctxt::{Elaborator, FuncProto, Record, RecordFields, Variant};
+use crate::semi::externs::functions::ExternFunctions;
 use crate::semi::hir::build::Parsed;
-use crate::semi::hir::{ClosureExpr, DecisionTree, Expr, ExprKind, Function, SwitchCases};
+use crate::semi::hir::interface::Loaded;
 use crate::semi::lang::LangItemKind;
 use crate::semi::resolve::DefKind;
 use crate::semi::traits::coherence::{head_key, unify_args};
@@ -39,7 +43,7 @@ use crate::semi::ty::{DefId, GenericId, Ty, TyCtxt, TyKind};
 /// gating (format, package name, reserved names) is the driver's job.
 pub struct ExternPackage<'p, 'tcx> {
     pub name: &'p str,
-    pub parsed: &'p Parsed<'tcx>,
+    pub interface: &'p Loaded<'p, 'tcx>,
     /// Consumer-cache [`FileId`] per entry of the interface's own file table
     /// (dense, indexed by producer file index). The driver appends the
     /// extern's re-anchored file table to the consumer's source cache and
@@ -53,7 +57,7 @@ pub struct ExternPackage<'p, 'tcx> {
     pub files: &'p [FileId],
 }
 
-impl ExternPackage<'_, '_> {
+impl<'tcx> ExternPackage<'_, 'tcx> {
     /// Producer-relative file ids → consumer-cache ids (spans are byte
     /// offsets into the same content, so they carry over untouched). An
     /// id outside the map (no map given, or a table-less interface) stays
@@ -62,20 +66,19 @@ impl ExternPackage<'_, '_> {
         self.files.get(old.index()).copied().unwrap_or(old)
     }
 
+    fn parsed(&self) -> &Parsed<'tcx> {
+        &self.interface.parsed
+    }
+
     /// The names of the packages that the paths of this interface start with.
     /// A path with one segment names an item of the compiler.
     fn named_packages(&self) -> impl Iterator<Item = &str> {
-        let parsed = self.parsed;
-        let items = parsed.defs.modules().filter(|module| module.len() == 1);
-        let items = items.map(|module| parsed.names.resolve(module[0]));
-        let bounds = parsed.generic_bounds.values().flatten();
-        let bounds = bounds.filter_map(|bound| match bound.trait_path().segments.as_slice() {
-            [package, _, ..] => Some(package.as_str()),
-            _ => None,
-        });
-        let supers = parsed.traits.iter().flat_map(|t| &t.supers);
-        let supers = supers.filter_map(|(path, _)| Some(path.split_once("::")?.0));
-        items.chain(bounds).chain(supers)
+        let tables = &self.interface.functions.tables;
+        let parents = tables.paths.iter().filter_map(|path| path.parent);
+        let first = parents.filter_map(|id| tables.paths.get(usize::from(id)));
+        first
+            .filter(|path| path.parent.is_none())
+            .filter_map(|path| tables.name(path.last).ok())
     }
 }
 
@@ -88,7 +91,7 @@ struct MappedPackage<'e, 'p, 'tcx> {
     defs: Vec<DefId>,
 }
 
-impl<'tcx> Elaborator<'_, 'tcx> {
+impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// Report each package that an interface of `externs` names and that is
     /// not in `externs`. Returns whether there is one.
     pub(super) fn report_missing_packages(&mut self, externs: &[ExternPackage<'_, 'tcx>]) -> bool {
@@ -122,9 +125,9 @@ impl<'tcx> Elaborator<'_, 'tcx> {
     pub fn declare_extern_packages(
         &mut self,
         interner: &mut impl Interner<TokenKey>,
-        externs: &[ExternPackage<'_, 'tcx>],
+        externs: &[ExternPackage<'a, 'tcx>],
     ) {
-        let packages: Vec<MappedPackage<'_, '_, 'tcx>> = externs
+        let packages: Vec<MappedPackage<'_, 'a, 'tcx>> = externs
             .iter()
             .map(|ext| self.map_extern_package(interner, ext))
             .collect();
@@ -148,6 +151,7 @@ impl<'tcx> Elaborator<'_, 'tcx> {
             self.declare_extern_functions(interner, package);
         }
         self.report_missing_items(&packages);
+        self.make_bodies_of_text_interfaces(&packages);
     }
 
     /// Report each item that an interface names and that the interface of its
@@ -186,6 +190,33 @@ impl<'tcx> Elaborator<'_, 'tcx> {
         }
     }
 
+    /// Make each function of the text interfaces, and report the errors.
+    fn make_bodies_of_text_interfaces(&mut self, packages: &[MappedPackage<'_, 'a, 'tcx>]) {
+        let mut errors = Vec::new();
+        for package in packages {
+            if package.ext.interface.functions.is_on_demand() {
+                continue;
+            }
+            let functions = package.ext.parsed().funcs.iter();
+            let defs = functions.map(|func| package.defs[func.def.0 as usize]);
+            let externs = self.extern_functions();
+            errors.extend(defs.filter_map(|def| externs.get(def).err()));
+        }
+        for error in errors {
+            self.error(None, error);
+        }
+    }
+
+    /// The functions of the loaded packages.
+    pub fn extern_functions(&self) -> ExternFunctions<'_, 'tcx> {
+        ExternFunctions {
+            bodies: &self.extern_bodies,
+            tcx: self.tcx,
+            defs: &self.defs,
+            protos: &self.functions,
+        }
+    }
+
     /// Map the names and the item paths of `ext` to the consumer's keys and
     /// defs.
     fn map_extern_package<'e, 'p>(
@@ -194,7 +225,7 @@ impl<'tcx> Elaborator<'_, 'tcx> {
         ext: &'e ExternPackage<'p, 'tcx>,
     ) -> MappedPackage<'e, 'p, 'tcx> {
         self.extern_heads.insert(interner.get_or_intern(ext.name));
-        let parsed = ext.parsed;
+        let parsed = ext.parsed();
 
         // One consumer key per producer key, densely indexed, so the remap
         // below never threads the interner.
@@ -208,7 +239,6 @@ impl<'tcx> Elaborator<'_, 'tcx> {
         // Map every producer def to a consumer def under its re-interned
         // qualified path — lookup-first, so a path that a different extern
         // names too unifies instead of clashing.
-        let module = self.defs.module().to_vec();
         let defs: Vec<DefId> = (0..parsed.defs.len())
             .map(|i| {
                 let info = parsed.defs.info(DefId(i as u32));
@@ -218,28 +248,13 @@ impl<'tcx> Elaborator<'_, 'tcx> {
                     .iter()
                     .map(|k| keys[k.into_u32() as usize])
                     .collect();
-                let (name, module) = segs.split_last().expect("paths are never empty");
-                let existing = match info.kind {
-                    DefKind::Record => self.defs.lookup_record(&segs),
-                    DefKind::Function => self.defs.lookup_function(&segs),
-                    DefKind::Trait => self.defs.lookup_trait(&segs),
-                };
-                let def = existing.unwrap_or_else(|| {
-                    self.defs.set_module(module.to_vec());
-                    match info.kind {
-                        DefKind::Record => self.defs.declare_record(*name),
-                        DefKind::Function => self.defs.declare_function(*name),
-                        DefKind::Trait => self.defs.declare_trait(*name),
-                    }
-                    .expect("a missed lookup cannot clash")
-                });
+                let def = self.defs.lookup_or_declare(info.kind, &segs);
                 if let [package, _, ..] = segs[..] {
                     self.extern_defs.insert(def, package);
                 }
                 def
             })
             .collect();
-        self.defs.set_module(module);
         MappedPackage { ext, keys, defs }
     }
 
@@ -247,7 +262,7 @@ impl<'tcx> Elaborator<'_, 'tcx> {
     /// binders and members: these can name a trait that comes later (exactly
     /// like the elaborator's stub/populate split).
     fn declare_extern_traits(&mut self, package: &MappedPackage<'_, '_, 'tcx>) {
-        for t in &package.ext.parsed.traits {
+        for t in &package.ext.parsed().traits {
             self.traits.add_trait(TraitDef {
                 id: TraitId(self.traits.traits_len() as u32),
                 def: package.defs[t.def.0 as usize],
@@ -272,7 +287,7 @@ impl<'tcx> Elaborator<'_, 'tcx> {
 
     /// Bind the lang markers of a package into the session registry.
     fn declare_extern_lang_items(&mut self, package: &MappedPackage<'_, '_, 'tcx>) {
-        for (&pdef, &item) in &package.ext.parsed.lang {
+        for (&pdef, &item) in &package.ext.parsed().lang {
             let def = package.defs[pdef.0 as usize];
             let actual = match self.defs.info(def).kind {
                 DefKind::Trait => LangItemKind::Trait,
@@ -291,7 +306,7 @@ impl<'tcx> Elaborator<'_, 'tcx> {
         package: &MappedPackage<'_, '_, 'tcx>,
     ) {
         let MappedPackage { ext, keys, defs } = package;
-        let parsed = ext.parsed;
+        let parsed = ext.parsed();
         let traits: Vec<_> = parsed
             .traits
             .iter()
@@ -424,7 +439,7 @@ impl<'tcx> Elaborator<'_, 'tcx> {
         package: &MappedPackage<'_, '_, 'tcx>,
     ) {
         let MappedPackage { ext, keys, defs } = package;
-        let parsed = ext.parsed;
+        let parsed = ext.parsed();
         let mut records: Vec<_> = parsed.records.values().collect();
         records.sort_by_cached_key(|rec| parsed.defs.path(rec.def).display(&parsed.names));
         for rec in records {
@@ -465,7 +480,7 @@ impl<'tcx> Elaborator<'_, 'tcx> {
         package: &MappedPackage<'_, '_, 'tcx>,
     ) {
         let MappedPackage { ext, keys, defs } = package;
-        let parsed = ext.parsed;
+        let parsed = ext.parsed();
         for i in &parsed.impls {
             let tdef = defs[i.trait_def.0 as usize];
             let Some(tid) = self.traits.trait_by_def(tdef) else {
@@ -611,10 +626,10 @@ impl<'tcx> Elaborator<'_, 'tcx> {
     fn declare_extern_functions(
         &mut self,
         interner: &mut impl Interner<TokenKey>,
-        package: &MappedPackage<'_, '_, 'tcx>,
+        package: &MappedPackage<'_, 'a, 'tcx>,
     ) {
         let MappedPackage { ext, keys, defs } = package;
-        let parsed = ext.parsed;
+        let parsed = ext.parsed();
         for func in &parsed.funcs {
             let def = defs[func.def.0 as usize];
             let generics =
@@ -625,59 +640,36 @@ impl<'tcx> Elaborator<'_, 'tcx> {
                 keys,
                 generics: &generics.map,
             };
-            let function = Function {
+            let proto = FuncProto {
                 def,
                 name: remap.key(func.name),
                 visibility: func.visibility,
-                generics: generics.binder.clone(),
                 regional_generics: remap.generic_ids(&func.regional_generics),
                 params: func
                     .params
                     .iter()
-                    .map(|&(name, var, ty)| (remap.key(name), var, remap.ty(ty)))
+                    .map(|&(name, _, ty)| (remap.key(name), remap.ty(ty)))
                     .collect(),
                 return_ty: remap.ty(func.return_ty),
+                generics: generics.binder,
+                impl_module: None,
+                self_ty: None,
+                self_assoc_tys: Vec::new(),
                 is_regional: func.is_regional,
                 is_kernel: func.is_kernel,
                 inline: func.inline,
                 cold: func.cold,
-                body: func.body.as_ref().map(|b| remap.expr(b)),
                 span: func.span,
                 file: ext.file_of(func.file),
-            };
-            let proto = FuncProto {
-                def,
-                name: function.name,
-                visibility: function.visibility,
-                generics: generics.binder,
-                regional_generics: function.regional_generics.clone(),
-                params: function
-                    .params
-                    .iter()
-                    .map(|&(name, _, ty)| (name, ty))
-                    .collect(),
-                return_ty: function.return_ty,
-                impl_module: None,
-                self_ty: None,
-                self_assoc_tys: Vec::new(),
-                is_regional: function.is_regional,
-                is_kernel: function.is_kernel,
-                inline: function.inline,
-                cold: function.cold,
-                span: function.span,
-                file: function.file,
             };
             self.functions.insert(def, proto);
             if let Some(&needed) = parsed.requirements.get(&func.def) {
                 self.feature_requirements.insert(def, needed);
             }
-            if let Some(import) = parsed.ffi_imports.get(&func.def) {
-                let mut import = import.clone();
-                import.file = ext.file_of(import.file);
-                self.extern_ffi_imports.insert(def, import);
-            }
-            self.extern_functions.push(function);
         }
+        let functions = parsed.funcs.iter().map(|func| defs[func.def.0 as usize]);
+        self.extern_bodies
+            .add_package(&ext.interface.functions, functions);
 
         self.extern_strings.extend(parsed.strings.iter().cloned());
         // Preludes pair with imports by file, so both sides remap together.
@@ -947,235 +939,6 @@ impl<'tcx> Remapper<'_, '_, 'tcx> {
             RecordFields::Opaque => RecordFields::Opaque,
         }
     }
-
-    fn boxed(&self, expr: &Expr<'tcx>) -> Box<Expr<'tcx>> {
-        Box::new(self.expr(expr))
-    }
-
-    fn exprs(&self, exprs: &[Expr<'tcx>]) -> Vec<Expr<'tcx>> {
-        exprs.iter().map(|e| self.expr(e)).collect()
-    }
-
-    fn expr(&self, expr: &Expr<'tcx>) -> Expr<'tcx> {
-        let kind = match &expr.kind {
-            ExprKind::GlobalStr(_)
-            | ExprKind::ConstChar(_)
-            | ExprKind::ConstInt(_)
-            | ExprKind::ConstFloat(_)
-            | ExprKind::ConstBool(_)
-            | ExprKind::ConstSeq(_)
-            | ExprKind::Var(_)
-            | ExprKind::Poison => expr.kind.clone(),
-            ExprKind::Negate(x) => ExprKind::Negate(self.boxed(x)),
-            ExprKind::Not(x) => ExprKind::Not(self.boxed(x)),
-            ExprKind::Arith(l, op, r) => ExprKind::Arith(self.boxed(l), *op, self.boxed(r)),
-            ExprKind::Cmp(l, op, r) => ExprKind::Cmp(self.boxed(l), *op, self.boxed(r)),
-            ExprKind::Cast(x, ty) => ExprKind::Cast(self.boxed(x), self.ty(*ty)),
-            ExprKind::TypeOffset(ty) => ExprKind::TypeOffset(self.ty(*ty)),
-            ExprKind::If(c, t, f) => ExprKind::If(self.boxed(c), self.boxed(t), self.boxed(f)),
-            ExprKind::RegionRun(x) => ExprKind::RegionRun(self.boxed(x)),
-            ExprKind::Proj(base, path) => ExprKind::Proj(self.boxed(base), path.clone()),
-            ExprKind::Match(scrut, tree) => ExprKind::Match(self.boxed(scrut), self.tree(tree)),
-            ExprKind::Assign(dst, field, src) => {
-                ExprKind::Assign(self.boxed(dst), *field, self.boxed(src))
-            }
-            ExprKind::Let {
-                var,
-                name,
-                span,
-                value,
-            } => ExprKind::Let {
-                var: *var,
-                name: self.key(*name),
-                span: *span,
-                value: self.boxed(value),
-            },
-            ExprKind::Seq(items) => ExprKind::Seq(self.exprs(items)),
-            ExprKind::While {
-                state,
-                initial,
-                condition,
-                body,
-            } => ExprKind::While {
-                state: *state,
-                initial: self.boxed(initial),
-                condition: self.boxed(condition),
-                body: self.boxed(body),
-            },
-            ExprKind::Tuple(items) => ExprKind::Tuple(self.exprs(items)),
-            ExprKind::FuncCall {
-                target,
-                ty_args,
-                args,
-                regional,
-            } => ExprKind::FuncCall {
-                target: self.def(*target),
-                ty_args: self.tys(ty_args),
-                args: self.exprs(args),
-                regional: *regional,
-            },
-            ExprKind::TraitCall {
-                trait_def,
-                method,
-                ty_args,
-                args,
-            } => ExprKind::TraitCall {
-                trait_def: self.def(*trait_def),
-                method: *method,
-                ty_args: self.tys(ty_args),
-                args: self.exprs(args),
-            },
-            ExprKind::TraitConst {
-                trait_def,
-                name,
-                ty_args,
-            } => ExprKind::TraitConst {
-                trait_def: self.def(*trait_def),
-                name: self.key(*name),
-                ty_args: self.tys(ty_args),
-            },
-            ExprKind::Launch {
-                target,
-                ty_args,
-                args,
-            } => ExprKind::Launch {
-                target: self.def(*target),
-                ty_args: self.tys(ty_args),
-                args: self.exprs(args),
-            },
-            ExprKind::CompoundCall {
-                target,
-                ty_args,
-                args,
-            } => ExprKind::CompoundCall {
-                target: self.def(*target),
-                ty_args: self.tys(ty_args),
-                args: self.exprs(args),
-            },
-            ExprKind::VariantCall {
-                target,
-                ty_args,
-                variant,
-                args,
-            } => ExprKind::VariantCall {
-                target: self.def(*target),
-                ty_args: self.tys(ty_args),
-                variant: *variant,
-                args: self.exprs(args),
-            },
-            ExprKind::NullableCall(inner) => {
-                ExprKind::NullableCall(inner.as_ref().map(|x| self.boxed(x)))
-            }
-            ExprKind::Intrinsic { op, args } => ExprKind::Intrinsic {
-                op: *op,
-                args: self.exprs(args),
-            },
-            ExprKind::ArrayOp { op, args } => ExprKind::ArrayOp {
-                op: *op,
-                args: self.exprs(args),
-            },
-            ExprKind::TensorOp { op, args } => ExprKind::TensorOp {
-                op: *op,
-                args: self.exprs(args),
-            },
-            ExprKind::Closure(closure) => ExprKind::Closure(ClosureExpr {
-                captures: closure
-                    .captures
-                    .iter()
-                    .map(|&(v, t)| (v, self.ty(t)))
-                    .collect(),
-                params: closure
-                    .params
-                    .iter()
-                    .map(|&(v, t)| (v, self.ty(t)))
-                    .collect(),
-                body: self.boxed(&closure.body),
-            }),
-            ExprKind::Async(closure) => ExprKind::Async(ClosureExpr {
-                captures: closure
-                    .captures
-                    .iter()
-                    .map(|&(v, t)| (v, self.ty(t)))
-                    .collect(),
-                params: closure
-                    .params
-                    .iter()
-                    .map(|&(v, t)| (v, self.ty(t)))
-                    .collect(),
-                body: self.boxed(&closure.body),
-            }),
-            ExprKind::ClosureCall { target, args } => ExprKind::ClosureCall {
-                target: self.boxed(target),
-                args: self.exprs(args),
-            },
-        };
-        Expr {
-            kind,
-            ty: self.ty(expr.ty),
-            span: expr.span,
-            id: expr.id,
-        }
-    }
-
-    fn tree(&self, tree: &DecisionTree<'tcx>) -> DecisionTree<'tcx> {
-        match tree {
-            DecisionTree::Uncovered => DecisionTree::Uncovered,
-            DecisionTree::Unreachable => DecisionTree::Unreachable,
-            DecisionTree::Leaf { body, bindings } => DecisionTree::Leaf {
-                body: self.boxed(body),
-                bindings: bindings.clone(),
-            },
-            DecisionTree::Guard {
-                bindings,
-                guard,
-                success,
-                failure,
-            } => DecisionTree::Guard {
-                bindings: bindings.clone(),
-                guard: self.boxed(guard),
-                success: Box::new(self.tree(success)),
-                failure: Box::new(self.tree(failure)),
-            },
-            DecisionTree::Switch { scrutinee, cases } => DecisionTree::Switch {
-                scrutinee: scrutinee.clone(),
-                cases: self.cases(cases),
-            },
-        }
-    }
-
-    fn cases(&self, cases: &SwitchCases<'tcx>) -> SwitchCases<'tcx> {
-        let boxed = |t: &DecisionTree<'tcx>| Box::new(self.tree(t));
-        match cases {
-            SwitchCases::Int {
-                cases,
-                ranges,
-                default,
-            } => SwitchCases::Int {
-                cases: cases.iter().map(|&(n, ref t)| (n, self.tree(t))).collect(),
-                ranges: ranges.iter().map(|&(r, ref t)| (r, self.tree(t))).collect(),
-                default: boxed(default),
-            },
-            SwitchCases::Bool { if_true, if_false } => SwitchCases::Bool {
-                if_true: boxed(if_true),
-                if_false: boxed(if_false),
-            },
-            SwitchCases::Char { cases, default } => SwitchCases::Char {
-                cases: cases.iter().map(|&(c, ref t)| (c, self.tree(t))).collect(),
-                default: boxed(default),
-            },
-            SwitchCases::Ctor(arms) => {
-                SwitchCases::Ctor(arms.iter().map(|t| self.tree(t)).collect())
-            }
-            SwitchCases::String { cases, default } => SwitchCases::String {
-                cases: cases.iter().map(|&(s, ref t)| (s, self.tree(t))).collect(),
-                default: boxed(default),
-            },
-            SwitchCases::Nullable { non_null, null } => SwitchCases::Nullable {
-                non_null: boxed(non_null),
-                null: boxed(null),
-            },
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1192,7 +955,7 @@ mod tests {
     /// Elaborate `src` as a package rooted at `dep`, print its HIR, and
     /// re-parse — the same round trip `--extern` performs. (The reduction and
     /// header gating are the driver's business; declaration sees a `Parsed`.)
-    fn dep_interface<'tcx>(tcx: &TyCtxt<'tcx>, src: &str) -> Parsed<'tcx> {
+    fn dep_interface<'tcx>(tcx: &TyCtxt<'tcx>, src: &str) -> Loaded<'tcx, 'tcx> {
         package_interface(tcx, "dep", &[], src)
     }
 
@@ -1201,7 +964,7 @@ mod tests {
         package: &str,
         module: &[&str],
         src: &str,
-    ) -> Parsed<'tcx> {
+    ) -> Loaded<'tcx, 'tcx> {
         let interner = Arc::new(reussir_syntax::new_threaded_interner());
         let mut keys = interner.clone();
         let mut path = vec![keys.get_or_intern(package)];
@@ -1227,7 +990,7 @@ mod tests {
             .with_traits(&traits, &impls)
             .with_lang(&lang)
             .program(&elab.elaborated, &strings, &elab.records, &elab.trampolines);
-        crate::semi::hir::build::parse_program(tcx, &text).expect("re-parse")
+        Loaded::from_text(tcx, &text).expect("re-parse")
     }
 
     /// Declare `dep_src`'s printed interface, then elaborate `app_files`
@@ -1238,7 +1001,7 @@ mod tests {
         f: impl for<'a, 'tcx> FnOnce(&Elaborator<'a, 'tcx>),
     ) {
         with_tcx(|tcx| {
-            let parsed = dep_interface(tcx, dep_src);
+            let interface = dep_interface(tcx, dep_src);
             let interner = Arc::new(reussir_syntax::new_threaded_interner());
             let mut keys = interner.clone();
             let app = keys.get_or_intern("app");
@@ -1271,7 +1034,7 @@ mod tests {
                 &mut keys,
                 &[ExternPackage {
                     name: "dep",
-                    parsed: &parsed,
+                    interface: &interface,
                     files: &[],
                 }],
             );
@@ -1320,7 +1083,7 @@ mod tests {
     fn tensor_anchor_reloads_its_site_and_resolves_imported_builtin() {
         use crate::semi::lang::{FormerItem, LangItem};
         with_tcx(|tcx| {
-            let parsed = package_interface(
+            let interface = package_interface(
                 tcx,
                 "core",
                 &["intrinsic", "tensor"],
@@ -1345,12 +1108,13 @@ mod tests {
             let program = surface::program(&parse.root);
             let mut elab = Elaborator::new(tcx, &interner);
             let source_file = FileId::from_index(7);
+            let files = [source_file];
             elab.declare_extern_packages(
                 &mut keys,
                 &[ExternPackage {
                     name: "core",
-                    parsed: &parsed,
-                    files: &[source_file],
+                    interface: &interface,
+                    files: &files,
                 }],
             );
             elab.run_package(&[PackageFile {
@@ -1402,7 +1166,7 @@ mod tests {
     fn device_former_anchors_reload_with_source_sites() {
         use crate::semi::lang::{FormerItem, LangItem};
         with_tcx(|tcx| {
-            let parsed = package_interface(
+            let interface = package_interface(
                 tcx,
                 "core",
                 &["intrinsic", "pjrt"],
@@ -1412,12 +1176,13 @@ mod tests {
             let mut keys = interner.clone();
             let mut elab = Elaborator::new(tcx, &interner);
             let mapped_file = FileId::from_index(17);
+            let files = [mapped_file];
             elab.declare_extern_packages(
                 &mut keys,
                 &[ExternPackage {
                     name: "core",
-                    parsed: &parsed,
-                    files: &[mapped_file],
+                    interface: &interface,
+                    files: &files,
                 }],
             );
             for former in [FormerItem::DevArray, FormerItem::DefaultPlacement] {
@@ -1621,8 +1386,9 @@ mod tests {
             |elab| {
                 assert!(!elab.has_errors(), "elab errors: {:#?}", elab.reports);
                 let api = elab
-                    .extern_functions
-                    .iter()
+                    .extern_functions()
+                    .all()
+                    .into_iter()
                     .find(|f| elab.defs.path(f.def).display(elab.resolver) == "dep::api")
                     .expect("api carried");
                 let (_, g) = api.generics[0];
@@ -1667,8 +1433,9 @@ mod tests {
             |elab| {
                 assert!(!elab.has_errors(), "{:#?}", elab.reports);
                 let both = elab
-                    .extern_functions
-                    .iter()
+                    .extern_functions()
+                    .all()
+                    .into_iter()
                     .find(|f| elab.defs.path(f.def).display(elab.resolver) == "dep::both")
                     .expect("both carried");
                 let (_, g) = both.generics[0];
@@ -1722,7 +1489,7 @@ mod tests {
     fn extern_unknown_bound_reports() {
         with_tcx(|tcx| {
             let text = "pub fn #dep::odd<$0 (T): NotATrait>(v0 (x): $0) -> $0 {\n    v0 : $0\n}\n";
-            let parsed = crate::semi::hir::build::parse_program(tcx, text).expect("parse");
+            let interface = Loaded::from_text(tcx, text).expect("parse");
             let interner = Arc::new(reussir_syntax::new_threaded_interner());
             let mut keys = interner.clone();
             let mut elab = Elaborator::new(tcx, &interner);
@@ -1730,7 +1497,7 @@ mod tests {
                 &mut keys,
                 &[ExternPackage {
                     name: "dep",
-                    parsed: &parsed,
+                    interface: &interface,
                     files: &[],
                 }],
             );
@@ -1743,7 +1510,7 @@ mod tests {
             );
             // Declaration completes: the binder degrades to the resolvable
             // subset instead of aborting the load.
-            assert_eq!(elab.extern_functions.len(), 1);
+            assert_eq!(elab.extern_functions().all().len(), 1);
         });
     }
 
@@ -1751,7 +1518,7 @@ mod tests {
     #[test]
     fn an_item_that_its_package_does_not_have_reports() {
         with_tcx(|tcx| {
-            let parse = |text| crate::semi::hir::build::parse_program(tcx, text).expect("parse");
+            let parse = |text| Loaded::from_text(tcx, text).expect("parse");
             let shape = parse("pub [shared] struct #shape::Circle { \"radius\": i64 };");
             let geom = parse(
                 "pub [shared] struct #geom::Holder { \"c\": #shape::Circle, \"s\": #shape::Square };",
@@ -1759,9 +1526,9 @@ mod tests {
             let interner = Arc::new(reussir_syntax::new_threaded_interner());
             let mut keys = interner.clone();
             let mut elab = Elaborator::new(tcx, &interner);
-            let package = |name, parsed| ExternPackage {
+            let package = |name, interface| ExternPackage {
                 name,
-                parsed,
+                interface,
                 files: &[],
             };
             elab.declare_extern_packages(
@@ -1777,11 +1544,58 @@ mod tests {
         });
     }
 
+    /// A text interface makes all bodies when it loads, and a binary interface
+    /// makes a body at its first use.
+    #[test]
+    fn a_body_that_names_a_missing_item_reports() {
+        with_tcx(|tcx| {
+            use reussir_syntax::SharedInterner;
+
+            let text = "pub fn #dep::good<$0 (T)>(v0 (x): $0) -> $0 {\n    v0 : $0\n}\n\
+                        pub fn #dep::bad<$0 (T)>(v0 (x): $0) -> $0 {\n    \
+                        #dep::gone::<$0>(v0 : $0) : $0\n}\n";
+            let raw = crate::semi::hir::build::parse_raw(text).expect("parse");
+            let file = crate::semi::hir::interface::write(&raw).expect("complete tables");
+            let interner = Arc::new(reussir_syntax::new_threaded_interner());
+            let error = "cannot read `dep::bad` from the interface of its package: \
+                         cannot find `dep::gone`";
+            let check = |is_binary: bool, reports: &[&str]| {
+                let interface = match is_binary {
+                    true => Loaded::from_binary(tcx, None, &file),
+                    false => Loaded::from_text(tcx, text),
+                };
+                let interface = interface.expect("load");
+                let mut elab = Elaborator::new(tcx, &interner);
+                let package = ExternPackage {
+                    name: "dep",
+                    interface: &interface,
+                    files: &[],
+                };
+                elab.declare_extern_packages(&mut interner.clone(), &[package]);
+                let messages: Vec<_> = elab.reports.iter().map(|r| r.message.as_str()).collect();
+                assert_eq!(messages, reports);
+                let find = |name| {
+                    let path = ["dep", name].map(|segment| interner.intern(segment));
+                    elab.defs.lookup_function(&path).expect("declared")
+                };
+                let externs = elab.extern_functions();
+                assert_eq!(externs.get(find("bad")).err().as_deref(), Some(error));
+                let good = externs
+                    .get(find("good"))
+                    .expect("no error")
+                    .expect("a function");
+                assert!(good.function.body.is_some());
+            };
+            check(false, &[error]);
+            check(true, &[]);
+        });
+    }
+
     #[test]
     fn extern_boundless_dump_still_loads() {
         with_tcx(|tcx| {
             let text = "pub fn #dep::id<$0 (T)>(v0 (x): $0) -> $0 {\n    v0 : $0\n}\n";
-            let parsed = crate::semi::hir::build::parse_program(tcx, text).expect("parse");
+            let interface = Loaded::from_text(tcx, text).expect("parse");
             let interner = Arc::new(reussir_syntax::new_threaded_interner());
             let mut keys = interner.clone();
             let mut elab = Elaborator::new(tcx, &interner);
@@ -1789,12 +1603,12 @@ mod tests {
                 &mut keys,
                 &[ExternPackage {
                     name: "dep",
-                    parsed: &parsed,
+                    interface: &interface,
                     files: &[],
                 }],
             );
             assert!(elab.reports.is_empty(), "{:#?}", elab.reports);
-            let id = &elab.extern_functions[0];
+            let id = elab.extern_functions().all()[0];
             let (_, g) = id.generics[0];
             assert!(elab.generic_bounds(g).is_empty());
         });
@@ -1823,8 +1637,9 @@ mod tests {
                 // The extern bodies are carried (remapped) for later
                 // monomorphization, outside the consumer's own item list.
                 let api = elab
-                    .extern_functions
-                    .iter()
+                    .extern_functions()
+                    .all()
+                    .into_iter()
                     .find(|f| elab.defs.path(f.def).display(elab.resolver) == "dep::api")
                     .expect("api carried");
                 assert!(api.body.is_some(), "generic body ships and is carried");
@@ -2002,8 +1817,8 @@ mod tests {
                 .with_ffi_metadata(&elab.ffi_preludes, &elab.ffi_imports)
                 .with_traits(&traits, &impls)
                 .program(&elab.elaborated, &strings, &elab.records, &elab.trampolines);
-            let parsed = crate::semi::hir::build::parse_program(tcx, &text).expect("re-parse");
-            assert_eq!(parsed.files, ["lib.rr"], "table travels");
+            let interface = Loaded::from_text(tcx, &text).expect("re-parse");
+            assert_eq!(interface.parsed.files, ["lib.rr"], "table travels");
 
             let with_declared = |files: &[FileId], check: &dyn Fn(&Elaborator)| {
                 let interner = Arc::new(reussir_syntax::new_threaded_interner());
@@ -2013,7 +1828,7 @@ mod tests {
                     &mut keys,
                     &[ExternPackage {
                         name: "dep",
-                        parsed: &parsed,
+                        interface: &interface,
                         files,
                     }],
                 );
@@ -2024,7 +1839,7 @@ mod tests {
             // single entry lands at some later id.
             let mapped = FileId::from_index(7);
             with_declared(&[mapped], &|consumer| {
-                for func in &consumer.extern_functions {
+                for func in consumer.extern_functions().all() {
                     assert_eq!(func.file, mapped, "function files remap");
                     assert!(func.span.is_some(), "spans survive the remap");
                 }
@@ -2034,11 +1849,13 @@ mod tests {
                 for record in consumer.records.values() {
                     assert_eq!(record.file, mapped, "record files remap");
                 }
-                assert!(
-                    !consumer.extern_ffi_imports.is_empty(),
-                    "ffi import carried"
-                );
-                for import in consumer.extern_ffi_imports.values() {
+                let externs = consumer.extern_functions();
+                let imports: Vec<_> = externs
+                    .signatures()
+                    .filter_map(|proto| externs.get(proto.def).unwrap()?.ffi_import.as_ref())
+                    .collect();
+                assert!(!imports.is_empty(), "ffi import carried");
+                for import in imports {
                     assert_eq!(import.file, mapped, "ffi import files remap");
                 }
                 assert!(!consumer.extern_ffi_preludes.is_empty(), "prelude carried");
@@ -2049,7 +1866,7 @@ mod tests {
 
             // No map: ids pass through (nothing renders them).
             with_declared(&[], &|untouched| {
-                for func in &untouched.extern_functions {
+                for func in untouched.extern_functions().all() {
                     assert_eq!(func.file, FileId::ROOT);
                 }
             });

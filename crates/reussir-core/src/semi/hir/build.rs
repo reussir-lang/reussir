@@ -17,6 +17,7 @@
 
 use reussir_syntax::kind::{InternKey, Resolver, TokenKey};
 use reussir_syntax::source::FileId;
+use reussir_syntax::{SessionInterner, SharedInterner};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
@@ -35,7 +36,7 @@ use crate::semi::hir::{
     ImplText, IntRange, PatVarRef, SwitchCases, TraitConstText, TraitMethodText, TraitText,
     TraitTypeText, VarId,
 };
-use crate::semi::resolve::DefTable;
+use crate::semi::resolve::{DefKind, DefTable};
 use crate::semi::ty::{DefId, Flexivity, FpTy, GenericId, IntTy, Ty, TyCtxt, TyKind};
 use crate::surface::{self, RecordKind};
 use crate::utils::string::StringToken;
@@ -405,6 +406,42 @@ pub fn parse_raw(text: &str) -> Result<raw::Program, String> {
 
 /// Rebuild the HIR from the raw tree (interning types into `tcx`).
 pub fn build_program<'tcx>(tcx: &TyCtxt<'tcx>, raw: &raw::Program) -> Result<Parsed<'tcx>, String> {
+    build(tcx, raw, Some(&raw.bodies))
+}
+
+/// Rebuild all but the bodies of the functions. Use [`build_body`] for these.
+pub(super) fn build_declarations<'tcx>(
+    tcx: &TyCtxt<'tcx>,
+    raw: &raw::Program,
+) -> Result<Parsed<'tcx>, String> {
+    build(tcx, raw, None)
+}
+
+/// Make the body of one function from the tables of its interface. The names and
+/// the items in the result are those of `session`. `generics` are the type
+/// parameters of the function.
+pub(in crate::semi) fn build_body<'tcx>(
+    tcx: &TyCtxt<'tcx>,
+    session: SessionSpace<'_>,
+    tables: &Tables<raw::Ty>,
+    made: &mut Made<'tcx>,
+    generics: impl IntoIterator<Item = GenericId>,
+    body: &raw::Expr,
+) -> Result<Expr<'tcx>, String> {
+    let mut builder = Builder::new(tcx, tables, made, session);
+    let body = builder.in_scope(generics, |b| b.expr(body));
+    match builder.error {
+        Some(error) => Err(error),
+        None => Ok(body),
+    }
+}
+
+/// Without `bodies`, a function of the result has no body.
+fn build<'tcx>(
+    tcx: &TyCtxt<'tcx>,
+    raw: &raw::Program,
+    bodies: Option<&[raw::FuncBody]>,
+) -> Result<Parsed<'tcx>, String> {
     for r in &raw.records {
         if r.launch.is_some() && r.placement.is_none() {
             return Err("launch configuration requires a placement marker".into());
@@ -449,25 +486,11 @@ pub fn build_program<'tcx>(tcx: &TyCtxt<'tcx>, raw: &raw::Program) -> Result<Par
         }
     }
     let strings = raw.tables.string_literals();
+    let mut made = Made::new(&raw.tables);
     let mut b = Builder {
-        tcx,
-        tables: &raw.tables,
-        error: None,
-        bodies: &raw.bodies,
-        tys: vec![None; raw.tables.tys.len()],
-        open_tys: Vec::new(),
-        ty_limit: raw.tables.tys.len(),
-        scope: Vec::new(),
-        next_generic_id: 0,
-        keys: PerEntry::new(raw.tables.names.len()),
-        functions: PerEntry::new(raw.tables.paths.len()),
-        records: PerEntry::new(raw.tables.paths.len()),
-        traits: PerEntry::new(raw.tables.paths.len()),
-        names: Names::default(),
-        defs: DefTable::new(),
-        generic_bounds: FxHashMap::default(),
-        next_expr_id: 0,
+        bodies,
         has_locations: !files.is_empty(),
+        ..Builder::new(tcx, &raw.tables, &mut made, FileSpace::default())
     };
     // Records first so their `DefId`s exist before function bodies reference them.
     let records: FxHashMap<DefId, Record<'tcx>> = raw
@@ -588,22 +611,85 @@ pub fn build_program<'tcx>(tcx: &TyCtxt<'tcx>, raw: &raw::Program) -> Result<Par
         trampolines,
         ffi_imports,
         ffi_preludes,
-        defs: b.defs,
-        names: b.names,
+        defs: b.space.defs,
+        names: b.space.names,
         generic_bounds: b.generic_bounds,
         files,
     })
 }
 
-struct Builder<'a, 'tcx> {
+/// Where a builder gets the keys of the names and the defs of the items.
+trait Space {
+    fn key(&mut self, name: &str) -> TokenKey;
+
+    /// The item with this path, or `None` if there is none.
+    fn item(&mut self, kind: DefKind, path: &[TokenKey]) -> Option<DefId>;
+}
+
+/// The names and the items of one file. The first use of an item declares it.
+#[derive(Default)]
+struct FileSpace {
+    names: Names,
+    defs: DefTable,
+}
+
+impl Space for FileSpace {
+    fn key(&mut self, name: &str) -> TokenKey {
+        self.names.intern(name)
+    }
+
+    fn item(&mut self, kind: DefKind, path: &[TokenKey]) -> Option<DefId> {
+        Some(self.defs.lookup_or_declare(kind, path))
+    }
+}
+
+/// The names and the items of a session, in which all items are declared.
+#[derive(Clone, Copy)]
+pub(in crate::semi) struct SessionSpace<'a> {
+    pub interner: &'a SessionInterner,
+    pub defs: &'a DefTable,
+}
+
+impl Space for SessionSpace<'_> {
+    fn key(&mut self, name: &str) -> TokenKey {
+        self.interner.intern(name)
+    }
+
+    fn item(&mut self, kind: DefKind, path: &[TokenKey]) -> Option<DefId> {
+        self.defs.lookup(kind, path)
+    }
+}
+
+/// What a builder made from the entries of the tables.
+pub(in crate::semi) struct Made<'tcx> {
+    /// By [`TyId`].
+    tys: Vec<Option<Ty<'tcx>>>,
+    keys: PerEntry<NameId, TokenKey>,
+    functions: PerEntry<PathId, DefId>,
+    records: PerEntry<PathId, DefId>,
+    traits: PerEntry<PathId, DefId>,
+}
+
+impl Made<'_> {
+    pub fn new(tables: &Tables<raw::Ty>) -> Self {
+        Self {
+            tys: vec![None; tables.tys.len()],
+            keys: PerEntry::new(tables.names.len()),
+            functions: PerEntry::new(tables.paths.len()),
+            records: PerEntry::new(tables.paths.len()),
+            traits: PerEntry::new(tables.paths.len()),
+        }
+    }
+}
+
+struct Builder<'a, 'tcx, S> {
     /// The first error; the result is not usable then.
     error: Option<String>,
     tcx: &'a TyCtxt<'tcx>,
     tables: &'a Tables<raw::Ty>,
-    bodies: &'a [raw::FuncBody],
-    /// The types of the table that are made, by [`TyId`].
-    tys: Vec<Option<Ty<'tcx>>>,
-    /// The entries of `tys` that are valid only in the present scope.
+    bodies: Option<&'a [raw::FuncBody]>,
+    made: &'a mut Made<'tcx>,
+    /// The types in `made` that are valid only in the present scope.
     open_tys: Vec<TyId>,
     /// The type that the builder makes now can use only the entries before this.
     ty_limit: usize,
@@ -611,12 +697,7 @@ struct Builder<'a, 'tcx> {
     scope: Vec<GenericId>,
     /// Monotonic counter for fresh [`GenericId`]s.
     next_generic_id: u32,
-    keys: PerEntry<NameId, TokenKey>,
-    functions: PerEntry<PathId, DefId>,
-    records: PerEntry<PathId, DefId>,
-    traits: PerEntry<PathId, DefId>,
-    names: Names,
-    defs: DefTable,
+    space: S,
     /// Bounds collected off every parsed binder (see [`Parsed::generic_bounds`]).
     generic_bounds: FxHashMap<GenericId, Vec<Bound>>,
     /// Monotonic counter for fresh [`ExprId`]s during the rebuild.
@@ -625,7 +706,30 @@ struct Builder<'a, 'tcx> {
     has_locations: bool,
 }
 
-impl<'a, 'tcx> Builder<'a, 'tcx> {
+impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
+    fn new(
+        tcx: &'a TyCtxt<'tcx>,
+        tables: &'a Tables<raw::Ty>,
+        made: &'a mut Made<'tcx>,
+        space: S,
+    ) -> Self {
+        Self {
+            error: None,
+            tcx,
+            tables,
+            bodies: None,
+            made,
+            open_tys: Vec::new(),
+            ty_limit: tables.tys.len(),
+            scope: Vec::new(),
+            next_generic_id: 0,
+            space,
+            generic_bounds: FxHashMap::default(),
+            next_expr_id: 0,
+            has_locations: false,
+        }
+    }
+
     fn fail(&mut self, error: String) {
         self.error.get_or_insert(error);
     }
@@ -645,19 +749,27 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         make: impl FnOnce(&mut Self, &[GenericId]) -> T,
     ) -> T {
         let ids: SmallVec<[GenericId; 4]> = generics.iter().map(|g| self.generic(g)).collect();
+        self.in_scope(ids.iter().copied(), |b| make(b, &ids))
+    }
+
+    fn in_scope<T>(
+        &mut self,
+        generics: impl IntoIterator<Item = GenericId>,
+        make: impl FnOnce(&mut Self) -> T,
+    ) -> T {
         let outer = self.scope.len();
-        self.scope.extend(ids.iter().copied());
-        let item = make(self, &ids);
+        self.scope.extend(generics);
+        let item = make(self);
         self.scope.truncate(outer);
         for id in self.open_tys.drain(..) {
-            self.tys[id.index()] = None;
+            self.made.tys[id.index()] = None;
         }
         item
     }
 
     fn body(&mut self, f: &raw::Func) -> Option<&'a raw::FuncBody> {
         let raw::BodyId(id) = f.body?;
-        let body = self.bodies.get(id as usize);
+        let body = self.bodies?.get(id as usize);
         if body.is_none() {
             self.fail(format!("body {id} is not in the file"));
         }
@@ -679,18 +791,18 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         });
         if let Err(error) = result {
             self.fail(error);
-            segments.push(self.names.intern(""));
+            segments.push(self.space.key(""));
         }
         segments
     }
 
     fn key(&mut self, id: NameId) -> TokenKey {
-        if let Some(key) = self.keys.get(id) {
+        if let Some(key) = self.made.keys.get(id) {
             return key;
         }
         let text = self.text(id);
-        let key = self.names.intern(text);
-        self.keys.set(id, key);
+        let key = self.space.key(text);
+        self.made.keys.set(id, key);
         key
     }
 
@@ -717,50 +829,42 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         id
     }
 
-    /// Resolve-or-declare an item path to a stable `DefId` (shared by the
-    /// definition and its uses, in any order). Multi-segment paths
-    /// (`pkg::m::f`) split back into module + item name, so mangling sees the
-    /// same segments the original elaboration produced.
-    fn item_def(
-        &mut self,
-        path: PathId,
-        lookup: impl FnOnce(&DefTable, &[TokenKey]) -> Option<DefId>,
-        declare: impl FnOnce(&mut DefTable, TokenKey) -> Option<DefId>,
-    ) -> DefId {
-        let segs = self.segments(path);
-        if let Some(id) = lookup(&self.defs, &segs) {
-            return id;
-        }
-        let (name, module) = segs.split_last().expect("paths are never empty");
-        self.defs.set_module(module.to_vec());
-        declare(&mut self.defs, *name).expect("the path is not declared")
+    /// The def of an item. A definition and its uses give the same def, in any
+    /// order.
+    fn item_def(&mut self, kind: DefKind, path: PathId) -> DefId {
+        let segments = self.segments(path);
+        self.space.item(kind, &segments).unwrap_or_else(|| {
+            let path = self.path_text(path);
+            self.fail(format!("cannot find `{path}`"));
+            DefId(u32::MAX)
+        })
     }
 
     fn function_def(&mut self, path: PathId) -> DefId {
-        if let Some(def) = self.functions.get(path) {
+        if let Some(def) = self.made.functions.get(path) {
             return def;
         }
-        let def = self.item_def(path, DefTable::lookup_function, DefTable::declare_function);
-        self.functions.set(path, def);
+        let def = self.item_def(DefKind::Function, path);
+        self.made.functions.set(path, def);
         def
     }
 
     /// The `trait#path#idx(…)` call form and trait items share the id.
     fn trait_item_def(&mut self, path: PathId) -> DefId {
-        if let Some(def) = self.traits.get(path) {
+        if let Some(def) = self.made.traits.get(path) {
             return def;
         }
-        let def = self.item_def(path, DefTable::lookup_trait, DefTable::declare_trait);
-        self.traits.set(path, def);
+        let def = self.item_def(DefKind::Trait, path);
+        self.made.traits.set(path, def);
         def
     }
 
     fn record_def(&mut self, path: PathId) -> DefId {
-        if let Some(def) = self.records.get(path) {
+        if let Some(def) = self.made.records.get(path) {
             return def;
         }
-        let def = self.item_def(path, DefTable::lookup_record, DefTable::declare_record);
-        self.records.set(path, def);
+        let def = self.item_def(DefKind::Record, path);
+        self.made.records.set(path, def);
         def
     }
 
@@ -793,7 +897,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             .map(|(position, (g, id))| {
                 let key = match g.name {
                     Some(name) => self.key(name),
-                    None => self.names.intern(&format!("${position}")),
+                    None => self.space.key(&format!("${position}")),
                 };
                 (key, id)
             })
@@ -808,7 +912,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
     fn record(&mut self, r: &raw::Record, ids: &[GenericId]) -> (DefId, Record<'tcx>) {
         let def = self.record_def(r.path);
         let name = self.path_text(r.path);
-        let name = self.names.intern(&name);
+        let name = self.space.key(&name);
         let (ty_params, regional_generics) = self.generics(&r.generics, ids);
         let kind = match r.kind {
             raw::RecordKind::Struct => RecordKind::StructKind,
@@ -828,7 +932,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                         .map(|m| {
                             let name = match m.name {
                                 Some(name) => self.key(name),
-                                None => self.names.intern(""),
+                                None => self.space.key(""),
                             };
                             (name, self.ty(m.ty), m.is_field, member_vis(m))
                         })
@@ -898,7 +1002,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
     fn func(&mut self, f: &raw::Func, ids: &[GenericId]) -> Function<'tcx> {
         let def = self.function_def(f.path);
         let name = self.path_text(f.path);
-        let name = self.names.intern(&name);
+        let name = self.space.key(&name);
         let (generics, regional_generics) = self.generics(&f.generics, ids);
         let params: Vec<(TokenKey, VarId, Ty<'tcx>)> = f
             .params
@@ -1053,7 +1157,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
     }
 
     fn ty(&mut self, id: TyId) -> Ty<'tcx> {
-        if let Some(&Some(ty)) = self.tys.get(id.index()) {
+        if let Some(&Some(ty)) = self.made.tys.get(id.index()) {
             return ty;
         }
         if id.index() >= self.ty_limit {
@@ -1067,7 +1171,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         let entry = &self.tables.tys[id.index()];
         let ty = self.new_ty(entry);
         self.ty_limit = limit;
-        self.tys[id.index()] = Some(ty);
+        self.made.tys[id.index()] = Some(ty);
         if ty.any(&mut |ty| matches!(ty.kind(), TyKind::Generic(_))) {
             self.open_tys.push(id);
         }

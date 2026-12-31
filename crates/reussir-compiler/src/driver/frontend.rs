@@ -67,7 +67,8 @@ pub(crate) fn frontend_package<'c, 'tcx>(
     // Dependency interfaces load and gate first — their tables must exist
     // before any consumer resolution runs.
     let extern_specs = crate::externs::join_specs(&cli.externs, &cli.extern_srcs)?;
-    let externs = crate::externs::load(tcx, &extern_specs, Some(pkg_name))?;
+    let extern_contents = crate::externs::read(&extern_specs, Some(pkg_name))?;
+    let externs = crate::externs::load(tcx, &extern_specs, &extern_contents)?;
 
     // Extern sources join the consumer's cache only when the pipeline runs
     // into monomorphization: that is where reports and debug locations can
@@ -110,8 +111,8 @@ pub(crate) fn frontend_package<'c, 'tcx>(
         .iter()
         .zip(&extern_files)
         .map(|(ext, files)| ExternPackage {
-            name: &ext.name,
-            parsed: &ext.parsed,
+            name: ext.name,
+            interface: &ext.interface,
             files,
         })
         .collect();
