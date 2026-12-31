@@ -9,6 +9,7 @@
 //! | the records, the traits, the signatures of the functions | for each kind a [`Table`] in the order of the text, and a [`HashIndex`] by path |
 //! | the impls | the same, but the key is the path of the trait, a zero byte and the path of the record |
 //! | the members | [`Numbers`]: for each method and constant of a trait its name and the row of the trait |
+//! | the language items | [`Numbers`]: for each item with a `#[lang]` marker its kind (0 for a record, 1 for a trait, 2 for a function) and its row |
 //! | the bodies of the functions | a [`Table`] of [`FuncBody`] |
 //! | all other parts of the program | one value of [`Program`] |
 //!
@@ -23,6 +24,7 @@ use serde::de::DeserializeOwned;
 use crate::ir_binary::table::{HashIndex, Numbers, ProgramTables, Values};
 use crate::ir_binary::{Error, from_bytes, to_bytes};
 use crate::ir_table::{NameId, PathId, Tables};
+use crate::semi::resolve::DefKind;
 
 use super::VarId;
 use super::build::{Parsed, build_declarations, parse_raw};
@@ -40,6 +42,9 @@ pub fn write(program: &Program) -> Result<Vec<u8>, String> {
         .zip(0..)
         .flat_map(|(item, row)| member_names(item).flat_map(move |name| [name.0, row]))
         .collect();
+    let lang_items: Vec<u32> = lang_items(program)
+        .flat_map(|(kind, row)| [kind, row])
+        .collect();
 
     let mut out = Vec::new();
     ProgramTables::write(&mut out, tables);
@@ -55,6 +60,7 @@ pub fn write(program: &Program) -> Result<Vec<u8>, String> {
         Ok(impl_key(&tables.path(item.trait_path)?, &record))
     })?;
     Numbers::write(&mut out, &members);
+    Numbers::write(&mut out, &lang_items);
     Values::write(&mut out, &program.bodies);
     out.extend(to_bytes(program));
     Ok(out)
@@ -65,6 +71,22 @@ pub fn write(program: &Program) -> Result<Vec<u8>, String> {
 fn member_names(item: &TraitItem) -> impl Iterator<Item = NameId> {
     let methods = item.methods.iter().map(|method| method.name);
     methods.chain(item.consts.iter().map(|constant| constant.name))
+}
+
+/// The kinds of the language items. The file has the position in this list.
+const LANG_KINDS: [DefKind; 3] = [DefKind::Record, DefKind::Trait, DefKind::Function];
+
+/// The kind (a position in [`LANG_KINDS`]) and the row of each item with a
+/// `#[lang]` marker.
+fn lang_items(program: &Program) -> impl Iterator<Item = (u32, u32)> {
+    let records = program.records.iter().map(|item| (0, &item.lang)).zip(0..);
+    let traits = program.traits.iter().map(|item| (1, &item.lang)).zip(0..);
+    let funcs = program.funcs.iter().map(|item| (2, &item.lang)).zip(0..);
+    records
+        .chain(traits)
+        .chain(funcs)
+        .filter(|((_, marker), _)| marker.is_some())
+        .map(|((kind, _), row)| (kind, row))
 }
 
 fn impl_key(trait_path: &str, record: &str) -> String {
@@ -120,6 +142,7 @@ pub struct Interface<'a> {
     funcs: Items<'a, Func>,
     impls: Items<'a, ImplItem>,
     members: Numbers<'a>,
+    lang_items: Numbers<'a>,
     bodies: Values<'a, FuncBody>,
     rest: &'a [u8],
 }
@@ -134,6 +157,7 @@ impl<'a> Interface<'a> {
             funcs: Items::read(input)?,
             impls: Items::read(input)?,
             members: Numbers::read(input)?,
+            lang_items: Numbers::read(input)?,
             bodies: Values::read(input)?,
             rest: body,
         })
@@ -211,6 +235,16 @@ impl<'a> Interface<'a> {
             let name = self.members.get(2 * index).ok_or(Error::Table)?;
             let row = self.members.get(2 * index + 1).ok_or(Error::Table)?;
             Ok((self.tables.name(NameId(name))?, row as usize))
+        })
+    }
+
+    /// The kind and the row of each item with a `#[lang]` marker.
+    pub fn lang_items(&self) -> impl Iterator<Item = Result<(DefKind, usize), Error>> {
+        (0..self.lang_items.len() / 2).map(|index| {
+            let kind = self.lang_items.get(2 * index).ok_or(Error::Table)?;
+            let kind = LANG_KINDS.get(kind as usize).ok_or(Error::Table)?;
+            let row = self.lang_items.get(2 * index + 1).ok_or(Error::Table)?;
+            Ok((*kind, row as usize))
         })
     }
 
@@ -326,7 +360,7 @@ mod tests {
     const TEXT: &str = r#"interface 1 package "demo" producer "test";
 [shared] struct #demo::Point { "x": i64 };
 [value] struct #demo::Box<$4 (T)> ($4);
-pub trait #demo::Show<$0 (Self)> { const LIMIT : i64; fn show($0) -> i64; fn map<$7 (U)>($0, $7) -> $7; }
+#[lang("partial_eq")] pub trait #demo::Show<$0 (Self)> { const LIMIT : i64; fn show($0) -> i64; fn map<$7 (U)>($0, $7) -> $7; }
 impl #demo::Show::<[rigid] #demo::Point> { #demo::Show::Point::show }
 impl<$2 (T)> #demo::Show::<#demo::Box::<$2>> { #demo::Show::Box::show }
 impl #demo::Show::<i64> { #demo::Show::i64::show }
@@ -360,6 +394,9 @@ pub fn #demo::second<$8 (A), $9 (B)>(v0 (a): $8, v1 (b): $9) -> $9 { v1 : $9 }
 
         let members: Result<Vec<_>, _> = interface.members().collect();
         assert_eq!(members.unwrap(), [("show", 0), ("map", 0), ("LIMIT", 0)]);
+
+        let lang_items: Result<Vec<_>, _> = interface.lang_items().collect();
+        assert_eq!(lang_items.unwrap(), [(DefKind::Trait, 0)]);
 
         for path in [
             "demo",
