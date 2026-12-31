@@ -18,6 +18,7 @@ walkdir = "2"
 
 [dependencies]
 blake3.workspace = true
+elsa.workspace = true
 ena.workspace = true
 thiserror.workspace = true
 ftree.workspace = true

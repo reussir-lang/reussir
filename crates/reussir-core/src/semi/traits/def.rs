@@ -161,6 +161,12 @@ impl<'tcx> TraitDef<'tcx> {
     pub fn compiler_provided(&self) -> bool {
         self.span.is_none() && self.file == FileId::ROOT
     }
+
+    /// Whether a method or a constant of the trait has this name.
+    pub fn has_member(&self, name: TokenKey) -> bool {
+        self.methods.iter().any(|method| method.name == name)
+            || (self.assoc_consts.iter()).any(|constant| constant.name == name)
+    }
 }
 
 impl ImplDef<'_> {

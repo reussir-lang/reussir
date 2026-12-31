@@ -4,6 +4,7 @@
 //! trees ([`crate::semi::hir::raw`], [`crate::full::mir::raw`]) keep each of
 //! them in a table and refer to it by its position.
 
+use std::borrow::Cow;
 use std::hash::Hash;
 use std::marker::PhantomData;
 
@@ -98,16 +99,19 @@ pub struct Tables<T> {
     pub strings: Vec<StringLiteral>,
 }
 
-impl<T> Tables<T> {
-    pub fn name(&self, id: NameId) -> Result<&str, String> {
-        self.names
-            .get(usize::from(id))
-            .map(String::as_str)
-            .ok_or_else(|| format!("name {} is not in the table", id.0))
-    }
+/// Tables that give one entry at a time.
+pub trait Entries {
+    type Ty: Clone;
+
+    fn name(&self, id: NameId) -> Result<&str, String>;
+    fn path_entry(&self, id: PathId) -> Result<Path, String>;
+    fn ty(&self, id: TyId) -> Result<Cow<'_, Self::Ty>, String>;
+    fn token(&self, id: TokenId) -> Result<StringToken, String>;
+    /// The numbers of entries.
+    fn lens(&self) -> Lens;
 
     /// Call `visit` with each segment of a path, from the first to the last.
-    pub fn visit_segments(
+    fn visit_segments(
         &self,
         id: PathId,
         mut visit: impl FnMut(NameId) -> Result<(), String>,
@@ -115,13 +119,10 @@ impl<T> Tables<T> {
         let mut segments = Segments::new();
         let mut rest = Some(id);
         while let Some(id) = rest {
-            let path = self
-                .paths
-                .get(usize::from(id))
-                .filter(|path| path.parent.is_none_or(|parent| parent.0 < id.0))
-                .ok_or_else(|| {
-                    format!("path {} is not in the table or comes after its use", id.0)
-                })?;
+            let path = self.path_entry(id)?;
+            if path.parent.is_some_and(|parent| parent.0 >= id.0) {
+                return Err(missing_path(id));
+            }
             segments.push(path.last);
             rest = path.parent;
         }
@@ -132,7 +133,7 @@ impl<T> Tables<T> {
     }
 
     /// The text of a path, with `::` between its segments.
-    pub fn path(&self, id: PathId) -> Result<String, String> {
+    fn path(&self, id: PathId) -> Result<String, String> {
         let mut text = String::with_capacity(48);
         self.visit_segments(id, |segment| {
             if !text.is_empty() {
@@ -143,20 +144,62 @@ impl<T> Tables<T> {
         })?;
         Ok(text)
     }
+}
 
-    pub fn token(&self, id: TokenId) -> Result<StringToken, String> {
-        self.strings
-            .get(id.0 as usize)
-            .map(|string| string.token)
-            .ok_or_else(|| format!("string literal {} is not in the table", id.0))
-    }
+#[derive(Clone, Copy, Debug)]
+pub struct Lens {
+    pub names: usize,
+    pub paths: usize,
+    pub tys: usize,
+}
 
+fn missing_path(id: PathId) -> String {
+    format!("path {} is not in the table or comes after its use", id.0)
+}
+
+impl<T> Tables<T> {
     /// The tokens and the texts of the string literals, sorted by token.
     pub fn string_literals(&self) -> Vec<(StringToken, String)> {
         let strings = self.strings.iter();
         let mut strings: Vec<_> = strings.map(|s| (s.token, s.text.clone())).collect();
         strings.sort_by_key(|(token, _)| token.words());
         strings
+    }
+}
+
+impl<T: Clone> Entries for Tables<T> {
+    type Ty = T;
+
+    fn name(&self, id: NameId) -> Result<&str, String> {
+        self.names
+            .get(usize::from(id))
+            .map(String::as_str)
+            .ok_or_else(|| format!("name {} is not in the table", id.0))
+    }
+
+    fn path_entry(&self, id: PathId) -> Result<Path, String> {
+        let path = self.paths.get(usize::from(id)).copied();
+        path.ok_or_else(|| missing_path(id))
+    }
+
+    fn ty(&self, id: TyId) -> Result<Cow<'_, T>, String> {
+        let ty = self.tys.get(id.index()).map(Cow::Borrowed);
+        ty.ok_or_else(|| format!("type {} is not in the table", id.0))
+    }
+
+    fn token(&self, id: TokenId) -> Result<StringToken, String> {
+        self.strings
+            .get(id.0 as usize)
+            .map(|string| string.token)
+            .ok_or_else(|| format!("string literal {} is not in the table", id.0))
+    }
+
+    fn lens(&self) -> Lens {
+        Lens {
+            names: self.names.len(),
+            paths: self.paths.len(),
+            tys: self.tys.len(),
+        }
     }
 }
 

@@ -695,7 +695,7 @@ impl LangItems {
     /// the crate root in plain sessions, and resolves to `core`'s
     /// declaration the moment an interface (or the batch itself) binds it.
     /// Module-local shadows are their own defs and pass through untouched.
-    pub fn override_builtin(&self, def: DefId, db: &crate::semi::traits::TraitDb<'_>) -> DefId {
+    pub fn override_builtin(&self, def: DefId, db: &crate::semi::traits::TraitDb<'_, '_>) -> DefId {
         LangItem::TOWER
             .into_iter()
             .chain(OperatorTrait::ALL.map(LangItem::Operator))

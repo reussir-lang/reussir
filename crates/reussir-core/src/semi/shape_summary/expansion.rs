@@ -353,7 +353,7 @@ mod tests {
             "#,
                 &interner,
             );
-            let functions = elab.extern_functions().all();
+            let functions = elab.extern_functions();
             let mut cache = SummaryCache::default();
             let graph = cache.collect(tcx, functions[0].def, |d| {
                 functions.iter().copied().find(|f| f.def == d)
@@ -397,7 +397,7 @@ mod tests {
             "#,
                 &interner,
             );
-            let functions = elab.extern_functions().all();
+            let functions = elab.extern_functions();
             let outer = functions
                 .iter()
                 .find(|f| elab.defs.path(f.def).display(elab.resolver) == "dep::outer")
@@ -464,7 +464,7 @@ mod tests {
             "#,
                 &interner,
             );
-            let functions = elab.extern_functions().all();
+            let functions = elab.extern_functions();
             let elem = tcx.mk_fp(FpTy::Ieee(32));
             let ty = tcx.mk_tensor(elem, &[2, 2]);
             let root = functions
@@ -518,7 +518,7 @@ mod tests {
             "#,
                 &interner,
             );
-            let function = elab.extern_functions().all()[0];
+            let function = elab.extern_functions()[0];
             let mut prototype = function.clone();
             prototype.body = None;
             let elem = tcx.mk_fp(FpTy::Ieee(32));
@@ -563,7 +563,7 @@ mod tests {
                 source.push_str(&format!("#[kernel] pub fn layer_{level}(x:Tensor<[f32;2]>)->Tensor<[f32;2]>{{ let y=core::intrinsic::tensor::add(x,x); let first=layer_{}(y); layer_{}(y) }}\n", level-1, level-1));
             }
             let elab = imported(tcx, &source, &interner);
-            let functions = elab.extern_functions().all();
+            let functions = elab.extern_functions();
             let root = functions
                 .iter()
                 .find(|f| elab.defs.path(f.def).display(elab.resolver) == "dep::layer_25")

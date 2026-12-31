@@ -298,7 +298,7 @@ struct Items<'e, 'a, 'tcx> {
     elab: &'e Elaborator<'a, 'tcx>,
     /// The items of the files.
     names: &'e Names<'e>,
-    /// The modules of the files and of the dependencies.
+    /// The modules of the files and of the items of this package.
     modules: FxHashSet<&'e [TokenKey]>,
 }
 
@@ -382,7 +382,7 @@ impl Items<'_, '_, '_> {
         let declared = declared.filter(|item| path.len() > 1 || item.span.is_some());
         let items = self.names.get(path).into_iter().flatten().copied();
         let items = items.chain(declared).map(|item| item.kind.namespaces());
-        let is_module = self.modules.contains(path);
+        let is_module = self.modules.contains(path) || self.elab.defs.is_extern_module(path);
         let module = is_module.then_some(Namespaces::MODULE);
         let mut spaces: Namespaces = items.chain(module).collect();
         if spaces.is_empty() {

@@ -27,14 +27,13 @@
 //! package's own link surface and its monomorphization roots, not something a
 //! consumer may re-instantiate.
 
-use reussir_syntax::kind::TokenKey;
 use rustc_hash::FxHashSet;
 use std::collections::VecDeque;
 
-use crate::semi::ctxt::{FuncProto, RecordFields};
-use crate::semi::hir::{DecisionTree, ExprKind, Function, InlineMode, SwitchCases};
+use crate::semi::ctxt::RecordFields;
+use crate::semi::hir::{DecisionTree, ExprKind, Function, SwitchCases};
 use crate::semi::traits::{ImplDef, ImplId, TraitDb, TraitDef, TraitId};
-use crate::semi::ty::{DefId, GenericId, Ty, TyKind};
+use crate::semi::ty::{DefId, Ty, TyKind};
 use crate::surface::Visibility;
 use crate::utils::string::StringToken;
 
@@ -47,13 +46,13 @@ use super::mono::{MonoInput, for_each_expr};
 /// itself. A *declared* sealed trait (`core`'s numeric tower) ships like any
 /// other.
 fn exportable(input: &MonoInput<'_, '_>, t: &TraitDef<'_>) -> bool {
-    !t.compiler_provided() && input.declares(t.def)
+    input.declares(t.def) && !t.compiler_provided()
 }
 
 /// Whether the impl block is in this package. The orphan rule ties each impl to
 /// the package of its trait or of its self type, and no dependency can name an
 /// item of this package.
-fn declares_impl(input: &MonoInput<'_, '_>, db: &TraitDb<'_>, imp: &ImplDef<'_>) -> bool {
+fn declares_impl(input: &MonoInput<'_, '_>, db: &TraitDb<'_, '_>, imp: &ImplDef<'_>) -> bool {
     input.declares(db.trait_def(imp.trait_ref.trait_id).def)
         || matches!(*imp.self_ty.kind(), TyKind::Record { def, .. } if input.declares(def))
 }
@@ -94,20 +93,7 @@ pub struct ExportClosure {
 /// Whether a consumer compiles `func` from its body instead of referring to
 /// this package's symbol.
 pub(super) fn ships_body(func: &Function<'_>) -> bool {
-    has_shipped_body(&func.generics, func.is_kernel, func.inline)
-}
-
-/// [`ships_body`] for a function of a dependency.
-pub(super) fn imports_body(func: &FuncProto<'_>) -> bool {
-    has_shipped_body(&func.generics, func.is_kernel, func.inline)
-}
-
-fn has_shipped_body(
-    generics: &[(TokenKey, GenericId)],
-    is_kernel: bool,
-    inline: Option<InlineMode>,
-) -> bool {
-    !generics.is_empty() || is_kernel || inline.is_some()
+    !func.generics.is_empty() || func.is_kernel || func.inline.is_some()
 }
 
 /// Compute the export closure of an elaborated program.
@@ -147,18 +133,17 @@ pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
         input
             .lang
             .keys()
-            .filter(|def| input.records.contains_key(def) && input.declares(**def)),
+            .filter(|def| input.declares(**def) && input.records.contains_key(def)),
     );
     // `pub` traits seed the trait closure (compiler-provided traits never
     // ship — see `exportable`).
     if let Some(db) = db {
-        for id in (0..db.traits_len() as u32).map(TraitId) {
-            let t = db.trait_def(id);
+        for t in db.traits() {
             if exportable(input, t)
                 && t.visibility == Visibility::Public
                 && closure.traits.insert(t.def)
             {
-                trait_queue.push_back(id);
+                trait_queue.push_back(t.id);
             }
         }
     }

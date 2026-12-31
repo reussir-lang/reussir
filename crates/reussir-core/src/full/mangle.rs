@@ -43,12 +43,12 @@ use crate::utils::punycode;
 /// token resolver (for path segment → text); construct one per program and reuse
 /// it for every symbol.
 pub struct Mangler<'a> {
-    defs: &'a DefTable,
+    defs: &'a DefTable<'a>,
     resolver: &'a dyn Resolver<TokenKey>,
 }
 
 impl<'a> Mangler<'a> {
-    pub fn new(defs: &'a DefTable, resolver: &'a dyn Resolver<TokenKey>) -> Self {
+    pub fn new(defs: &'a DefTable<'a>, resolver: &'a dyn Resolver<TokenKey>) -> Self {
         Mangler { defs, resolver }
     }
 

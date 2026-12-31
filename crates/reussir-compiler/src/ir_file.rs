@@ -8,7 +8,6 @@ use reussir_core::ir_binary::{self, Form, Header, SOURCE_HASH};
 use reussir_core::semi::hir;
 use reussir_core::semi::hir::interface::{self, Interface, Loaded};
 use reussir_core::semi::hir::raw::InterfaceHeader;
-use reussir_core::semi::ty::TyCtxt;
 
 /// The name of this compiler in the files that it writes. The version is equal
 /// for all builds between two releases, but the hash is not.
@@ -34,12 +33,9 @@ impl<'a> Content<'a> {
 }
 
 /// Load the interface of a dependency from a file in the binary form.
-pub fn load_binary_interface<'a, 'tcx>(
-    tcx: &TyCtxt<'tcx>,
-    bytes: &'a [u8],
-) -> Result<Loaded<'a, 'tcx>, String> {
+pub fn load_binary_interface(bytes: &[u8]) -> Result<Loaded<'_>, String> {
     let (header, body) = decode(bytes, &[Form::Interface])?;
-    Loaded::from_binary(tcx, interface_header(header), body)
+    Loaded::from_binary(interface_header(header), body)
 }
 
 /// Read a HIR program or a package interface.

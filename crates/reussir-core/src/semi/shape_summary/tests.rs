@@ -35,16 +35,13 @@ pub(super) fn imported<'a, 'tcx>(
     );
     let text = format!("interface 1 package \"dep\" producer \"rrc 0.1.0\";\n{text}");
     let file = interface::write(&parse_raw(&text).expect("the interface parses")).unwrap();
-    let loaded = Loaded::from_binary(tcx, None, tcx.alloc(file)).expect("the interface loads");
+    let loaded = Loaded::from_binary(None, tcx.alloc(file)).expect("the interface loads");
     let mut consumer = Elaborator::new(tcx, interner);
-    consumer.declare_extern_packages(
-        &mut keys,
-        &[ExternPackage {
-            name: "dep",
-            interface: tcx.alloc(loaded),
-            files: &[],
-        }],
-    );
+    consumer.declare_extern_packages(&[ExternPackage {
+        name: "dep",
+        interface: tcx.alloc(loaded),
+        files: &[],
+    }]);
     assert!(!consumer.has_errors(), "{:?}", consumer.reports);
     consumer
 }
@@ -70,7 +67,7 @@ fn imported_ordinary_wrapper_graph_preserves_all_tensor_relations() {
         "#,
             &interner,
         );
-        let functions = elab.extern_functions().all();
+        let functions = elab.extern_functions();
         let find = |name: &str| {
             functions
                 .iter()
@@ -122,7 +119,7 @@ fn two_instantiations_do_not_share_type_holes_or_parameter_values() {
         "#,
             &interner,
         );
-        let summary = Summary::derive(tcx, elab.extern_functions().all()[0]);
+        let summary = Summary::derive(tcx, elab.extern_functions()[0]);
         let mut infer = InferCtxt::new(tcx);
         let first = infer.instantiate(&summary.generics);
         let second = infer.instantiate(&summary.generics);
@@ -183,7 +180,7 @@ fn nested_control_flow_is_traversed_without_executing_it() {
         "#,
             &interner,
         );
-        let summary = Summary::derive(tcx, elab.extern_functions().all()[0]);
+        let summary = Summary::derive(tcx, elab.extern_functions()[0]);
         assert_eq!(
             summary
                 .relations
@@ -238,7 +235,7 @@ fn nested_block_and_tuple_projection_preserve_scalar_literal_facts() {
         "#,
             &interner,
         );
-        let summary = Summary::derive(tcx, elab.extern_functions().all()[0]);
+        let summary = Summary::derive(tcx, elab.extern_functions()[0]);
         let args = summary
             .relations
             .iter()
@@ -266,7 +263,7 @@ fn comparison_summary_keeps_operator_family_and_freshens_its_result() {
         "#,
             &interner,
         );
-        let summary = Summary::derive(tcx, elab.extern_functions().all()[0]);
+        let summary = Summary::derive(tcx, elab.extern_functions()[0]);
         assert!(summary.relations.iter().any(|r| matches!(
             r,
             Relation::Operator {

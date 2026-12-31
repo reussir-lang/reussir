@@ -17,6 +17,7 @@ pub use crate::ir_table::{NameId, PathId, TableBuilder, Tables, TokenId, TyId};
 
 use serde::{Deserialize, Serialize};
 
+use crate::feature::{Feature, FeatureSet};
 use crate::ir_binary;
 use crate::ir_table::position;
 use crate::semi::hir::InlineMode;
@@ -181,6 +182,23 @@ pub enum Item {
 }
 
 impl Program {
+    /// The number of a source file must be its position in the table, because
+    /// the items use it as a position.
+    pub fn check_files(&self) -> Result<(), String> {
+        let wrong = self
+            .files
+            .iter()
+            .enumerate()
+            .find(|(i, file)| file.id as usize != *i);
+        match wrong {
+            Some((i, file)) => Err(format!(
+                "source-file table is not dense: entry {i} declares id {}",
+                file.id
+            )),
+            None => Ok(()),
+        }
+    }
+
     pub fn from_items(
         header: Option<InterfaceHeader>,
         drop_order: Option<crate::drop_order::DropOrder>,
@@ -346,6 +364,19 @@ pub struct Func {
     pub ret: TyId,
     /// A declaration has no body.
     pub body: Option<BodyId>,
+}
+
+impl Func {
+    /// The features that the `#[requires]` marker names.
+    pub fn requirements(&self) -> Result<FeatureSet, String> {
+        let mut needed = FeatureSet::EMPTY;
+        for name in &self.requires {
+            let feature = Feature::from_name(name)
+                .ok_or_else(|| format!("unknown feature `{name}` in `#[requires]`"))?;
+            needed.insert(feature);
+        }
+        Ok(needed)
+    }
 }
 
 /// A function's body in the HIR form.

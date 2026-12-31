@@ -11,6 +11,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys.workspace = true
 reussir-core = { path = ".." }
+reussir-syntax = { path = "../../reussir-syntax" }
 serde.workspace = true
 
 [[bin]]

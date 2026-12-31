@@ -1,16 +1,21 @@
 //! The trait/impl registry: dense-id storage, the `(trait, head)` candidate
-//! index, super-trait reachability, and REPL-checkpoint truncation.
+//! index, super-trait reachability, and REPL-checkpoint truncation. The lookups
+//! by id and the candidates include the loaded packages.
 //!
 //! Resolution lives in [`super::select::SelectCtxt`], which reads this
 //! registry; coherence (the overlap and orphan gates in the elaborator)
 //! is what entitles selection to commit to the first matching candidate.
+
+use std::rc::Rc;
 
 use reussir_syntax::kind::TokenKey;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::semi::const_eval::ConstValue;
-use crate::semi::ty::{DefId, Ty, TyCtxt, TyKind, mentions_assoc};
+use crate::semi::ctxt::GenericInfo;
+use crate::semi::externs::items::ExternItems;
+use crate::semi::ty::{DefId, GenericId, Ty, TyCtxt, TyKind, mentions_assoc};
 
 use super::coherence::{HeadKey, head_key};
 use super::def::{ImplDef, TraitDef};
@@ -20,7 +25,7 @@ use super::{Evidence, ImplId, Obligation, TraitId, TraitRef};
 
 /// The collected trait program plus resolution.
 #[derive(Default)]
-pub struct TraitDb<'tcx> {
+pub struct TraitDb<'a, 'tcx> {
     traits: Vec<TraitDef<'tcx>>,
     impls: Vec<ImplDef<'tcx>>,
     /// The dense [`TraitId`] of each path-keyed trait def.
@@ -28,6 +33,7 @@ pub struct TraitDb<'tcx> {
     /// Impls bucketed by `(trait, self-head)` — the candidate index for
     /// overlap checking (and, in the selection stack, for `select`).
     by_head: FxHashMap<(TraitId, HeadKey), SmallVec<[ImplId; 2]>>,
+    externs: Option<Rc<ExternItems<'a, 'tcx>>>,
 }
 
 /// Why an obligation could not be discharged.
@@ -62,9 +68,19 @@ pub enum AssocTy<'tcx> {
     Rigid,
 }
 
-impl<'tcx> TraitDb<'tcx> {
+impl<'a, 'tcx> TraitDb<'a, 'tcx> {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(in crate::semi) fn set_externs(&mut self, externs: Rc<ExternItems<'a, 'tcx>>) {
+        self.externs = Some(externs);
+    }
+
+    fn externs(&self) -> &ExternItems<'a, 'tcx> {
+        self.externs
+            .as_deref()
+            .expect("the id is of a loaded package")
     }
 
     pub fn add_trait(&mut self, def: TraitDef<'tcx>) -> TraitId {
@@ -86,10 +102,14 @@ impl<'tcx> TraitDb<'tcx> {
     /// trait-namespace def has an entry — the elaborator registers them
     /// together.
     pub fn trait_by_def(&self, def: DefId) -> Option<TraitId> {
-        self.by_def.get(&def).copied()
+        match def.is_extern() {
+            true => self.externs().trait_by_def(def),
+            false => self.by_def.get(&def).copied(),
+        }
     }
 
-    /// Checkpoint counters for [`TraitDb::truncate`].
+    /// Checkpoint counters for [`TraitDb::truncate`]. They do not include the
+    /// loaded packages.
     pub fn traits_len(&self) -> usize {
         self.traits.len()
     }
@@ -144,19 +164,61 @@ impl<'tcx> TraitDb<'tcx> {
     }
 
     /// The impls of `trait_id` whose self head is `head`.
-    pub fn impls_for(&self, trait_id: TraitId, head: HeadKey) -> &[ImplId] {
-        self.by_head
-            .get(&(trait_id, head))
-            .map(SmallVec::as_slice)
-            .unwrap_or(&[])
+    pub fn impls_for(&self, trait_id: TraitId, head: HeadKey) -> impl Iterator<Item = ImplId> {
+        let externs = self.externs.iter();
+        let externs = externs.flat_map(move |externs| externs.impls_for(trait_id, head));
+        let own = self.by_head.get(&(trait_id, head)).into_iter().flatten();
+        externs.chain(own.copied())
     }
 
     pub fn trait_def(&self, id: TraitId) -> &TraitDef<'tcx> {
-        &self.traits[id.0 as usize]
+        match id.is_extern() {
+            true => self.externs().trait_def(id),
+            false => &self.traits[id.0 as usize],
+        }
     }
 
     pub fn impl_def(&self, id: ImplId) -> &ImplDef<'tcx> {
-        &self.impls[id.0 as usize]
+        match id.is_extern() {
+            true => self.externs().impl_def(id),
+            false => &self.impls[id.0 as usize],
+        }
+    }
+
+    /// The bounds of a type parameter. `env` has those of this package.
+    pub fn generic_bounds<'s>(&'s self, env: ParamEnv<'s>, generic: GenericId) -> &'s [TraitId] {
+        self.generic_info(env, generic)
+            .map_or(&[], |info| &info.bounds)
+    }
+
+    /// The name and the bounds of a type parameter. `env` has those of this
+    /// package.
+    pub fn generic_info<'s>(
+        &'s self,
+        env: ParamEnv<'s>,
+        generic: GenericId,
+    ) -> Option<&'s GenericInfo> {
+        match generic.is_extern() {
+            true => self.externs.as_ref()?.generic(generic),
+            false => env.get(generic.0 as usize),
+        }
+    }
+
+    /// The traits that have a method or a constant with this name. The order does
+    /// not depend on the order in which the session uses the loaded packages.
+    pub fn traits_with_member(&self, name: TokenKey) -> impl Iterator<Item = &TraitDef<'tcx>> {
+        let externs = self.externs.iter();
+        let externs = externs.flat_map(move |externs| externs.traits_with_member(name));
+        let own = self.traits.iter().filter(move |def| def.has_member(name));
+        externs.map(|id| self.trait_def(id)).chain(own)
+    }
+
+    /// Put traits in the order of [`Self::traits_with_member`].
+    pub fn sort_traits(&self, traits: &mut [TraitId]) {
+        traits.sort_by_key(|id| match id.is_extern() {
+            true => (false, self.externs().trait_position(*id)),
+            false => (true, (0, id.0 as usize)),
+        });
     }
 
     /// Mutable access for the elaborator's two-phase populate: trait stubs
@@ -335,9 +397,28 @@ impl<'tcx> TraitDb<'tcx> {
             .collect()
     }
 
-    /// All impls in registration (dense-id) order.
+    /// The traits of this package in registration (dense-id) order.
+    pub fn traits(&self) -> impl Iterator<Item = &TraitDef<'tcx>> {
+        self.traits.iter()
+    }
+
+    /// The impls of this package in registration (dense-id) order.
     pub fn impls(&self) -> impl Iterator<Item = &ImplDef<'tcx>> {
         self.impls.iter()
+    }
+
+    /// The traits of the loaded packages in the order of their interfaces, then
+    /// those of this package.
+    pub fn all_traits(&self) -> impl Iterator<Item = &TraitDef<'tcx>> {
+        let externs = self.externs.iter().flat_map(|e| e.all_traits());
+        externs.map(|id| self.trait_def(id)).chain(self.traits())
+    }
+
+    /// The impls of the loaded packages in the order of their interfaces, then
+    /// those of this package.
+    pub fn all_impls(&self) -> impl Iterator<Item = &ImplDef<'tcx>> {
+        let externs = self.externs.iter().flat_map(|e| e.all_impls());
+        externs.map(|id| self.impl_def(id)).chain(self.impls())
     }
 }
 

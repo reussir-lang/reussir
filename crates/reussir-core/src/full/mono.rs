@@ -67,10 +67,11 @@ use crate::full::mir;
 use crate::full::subst::{Grounding, Subst};
 use crate::literal;
 use crate::semi::ctxt::{
-    DefaultCap, Elaborator, FfiImport, FfiPrelude, FuncProto, Record, RecordFields, Report,
-    Severity, TrampolineRoot, TransformScript,
+    DefaultCap, Elaborator, FfiImport, FfiPrelude, Record, RecordFields, Report, Severity,
+    TrampolineRoot, TransformScript,
 };
-use crate::semi::externs::functions::{ExternFunction, ExternFunctions};
+use crate::semi::externs::items::ExternItems;
+use crate::semi::externs::table::Records;
 use crate::semi::hir::{self, CmpOp, DecisionTree, Expr, ExprKind, Function, SwitchCases};
 use crate::semi::resolve::DefTable;
 use crate::semi::traits::sync::{SyncEnv, SyncVerdict, wf_arc};
@@ -87,10 +88,10 @@ use crate::utils::string::StringToken;
 pub struct MonoInput<'a, 'tcx> {
     pub drop_order: Option<crate::drop_order::DropOrder>,
     pub tcx: &'a TyCtxt<'tcx>,
-    pub defs: &'a DefTable,
+    pub defs: &'a DefTable<'a>,
     pub resolver: &'a dyn Resolver<TokenKey>,
     pub elaborated: &'a [Function<'tcx>],
-    pub records: &'a FxHashMap<DefId, Record<'tcx>>,
+    pub records: &'a Records<'a, 'tcx>,
     pub trampolines: &'a [TrampolineRoot<'tcx>],
     pub transform_anchors: &'a [DefId],
     pub transform_scripts: &'a [TransformScript],
@@ -119,7 +120,7 @@ pub struct MonoInput<'a, 'tcx> {
 /// lowered here refers to it.
 #[derive(Default, Clone, Copy)]
 pub struct MonoFeatures<'a> {
-    /// The features each function needs ([`Elaborator::feature_requirements`]);
+    /// The features each local function needs ([`Elaborator::feature_requirements`]);
     /// `None` when every function can be lowered.
     pub requirements: Option<&'a FxHashMap<DefId, crate::feature::FeatureSet>>,
     pub lowered: crate::feature::FeatureSet,
@@ -140,14 +141,13 @@ impl MonoFeatures<'_> {
 pub struct MonoTraits<'a, 'tcx> {
     /// `None` for inputs with no trait tables — a parsed dump until the
     /// extern-reload pass rebuilds a registry from its trait items.
-    pub db: Option<&'a crate::semi::traits::TraitDb<'tcx>>,
-    /// Declared bounds per generic, dense by `GenericId`.
+    pub db: Option<&'a crate::semi::traits::TraitDb<'a, 'tcx>>,
+    /// Declared bounds per local generic, dense by `GenericId`.
     pub env: Option<&'a [crate::semi::ctxt::GenericInfo]>,
 }
 
 /// What loaded dependency interfaces contribute to monomorphization: the
-/// remapped extern tables an [`Elaborator`] collected via
-/// `declare_extern_packages`.
+/// tables that an [`Elaborator`] has after `declare_extern_packages`.
 ///
 /// Imported functions join instantiation lookup but are **never
 /// roots** — a ground import compiles in its own package and only its symbol
@@ -160,9 +160,7 @@ pub struct MonoTraits<'a, 'tcx> {
 /// artifact.
 #[derive(Default)]
 pub struct MonoExterns<'a, 'tcx> {
-    /// The defs that belong to a dependency, with the name of its package.
-    pub defs: Option<&'a FxHashMap<DefId, TokenKey>>,
-    pub functions: Option<ExternFunctions<'a, 'tcx>>,
+    pub items: Option<&'a ExternItems<'a, 'tcx>>,
     /// String literals imported bodies reference. Tokens are
     /// content-addressed, so they merge into the program's table by token.
     pub strings: &'a [(StringToken, String)],
@@ -171,26 +169,10 @@ pub struct MonoExterns<'a, 'tcx> {
     pub ffi_preludes: &'a [FfiPrelude],
 }
 
-impl<'a, 'tcx> MonoExterns<'a, 'tcx> {
-    /// The signatures of the imported functions.
-    fn signatures(&self) -> impl Iterator<Item = &'a FuncProto<'tcx>> {
-        self.functions
-            .into_iter()
-            .flat_map(ExternFunctions::signatures)
-    }
-
-    fn function(&self, def: DefId) -> Result<Option<&'a ExternFunction<'tcx>>, String> {
-        self.functions
-            .map_or(Ok(None), |functions| functions.get(def))
-    }
-}
-
 impl MonoInput<'_, '_> {
     /// Whether the item belongs to this package, not to a dependency.
     pub(super) fn declares(&self, def: DefId) -> bool {
-        self.externs
-            .defs
-            .is_none_or(|defs| !defs.contains_key(&def))
+        !def.is_extern()
     }
 }
 
@@ -211,8 +193,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             ffi_preludes: &self.ffi_preludes,
             strings: self.strings.entries(),
             externs: MonoExterns {
-                defs: Some(&self.extern_defs),
-                functions: Some(self.extern_functions()),
+                items: self.externs.as_deref(),
                 strings: &self.extern_strings,
                 ffi_preludes: &self.extern_ffi_preludes,
             },
@@ -236,7 +217,7 @@ pub struct Instance<'tcx> {
     pub def: DefId,
     pub ty_args: &'tcx [Ty<'tcx>],
     /// The atomic lifting of a built-in integer method: the instance in the
-    /// `Arc<Nat>`/`Arc<Int>` world (see [`lifted_methods`]).
+    /// `Arc<Nat>`/`Arc<Int>` world (see [`LiftedMethods`]).
     pub atomic: bool,
 }
 
@@ -249,9 +230,6 @@ pub struct Instance<'tcx> {
 /// different function that such a body calls is compiled here only, and the
 /// foreign code refers to its symbol. The bodies of the other `pub` functions
 /// do not leave this package, so their callees are not in the set.
-///
-/// The set includes the imported private functions that have a body, because
-/// their package and its other consumers can define them too.
 pub fn mono_exports(input: &MonoInput<'_, '_>) -> FxHashSet<DefId> {
     use crate::surface::Visibility::Private;
 
@@ -261,17 +239,12 @@ pub fn mono_exports(input: &MonoInput<'_, '_>) -> FxHashSet<DefId> {
     let by_def: FxHashMap<DefId, &Function<'_>> =
         input.elaborated.iter().map(|f| (f.def, f)).collect();
     let closure = super::interface::export_closure(input);
-    let exported = closure
+    closure
         .protos
         .into_iter()
         .chain(closure.bodies)
-        .filter(|def| by_def.get(def).is_some_and(|f| f.visibility == Private));
-    let imported = input
-        .externs
-        .signatures()
-        .filter(|f| f.visibility == Private && super::interface::imports_body(f))
-        .map(|f| f.def);
-    exported.chain(imported).collect()
+        .filter(|def| by_def.get(def).is_some_and(|f| f.visibility == Private))
+        .collect()
 }
 
 /// Visit every expression node under `expr` — through closure bodies, match
@@ -368,30 +341,58 @@ fn tree_exprs<'e, 'tcx>(tree: &'e DecisionTree<'tcx>, f: &mut impl FnMut(&'e Exp
 /// `Arc<Nat>`/`Arc<Int>` receiver: ground, with an integer receiver and a
 /// signature the atomic coloring maps structurally (see [`Ty::is_liftable`]).
 /// Each has an atomic instance besides its plain one.
-fn lifted_methods(input: &MonoInput<'_, '_>) -> FxHashSet<DefId> {
-    use crate::semi::lang::LangItem;
-    let enums: Vec<&[TokenKey]> = input
-        .lang
-        .iter()
-        .filter(|(_, item)| matches!(item, LangItem::Nat | LangItem::Int))
-        .map(|(def, _)| input.defs.path(*def).0.as_slice())
-        .collect();
-    let locals = input.elaborated.iter().filter(|f| {
-        let mut params = f.params.iter().map(|&(_, _, ty)| ty);
-        f.generics.is_empty() && !f.is_kernel && has_liftable_signature(&mut params, f.return_ty)
-    });
-    let imported = input.externs.signatures().filter(|f| {
-        let mut params = f.params.iter().map(|&(_, ty)| ty);
-        f.generics.is_empty() && !f.is_kernel && has_liftable_signature(&mut params, f.return_ty)
-    });
-    locals
-        .map(|f| f.def)
-        .chain(imported.map(|f| f.def))
-        .filter(|&def| {
-            let path = input.defs.path(def).0.split_last();
-            path.is_some_and(|(_, parent)| enums.contains(&parent))
-        })
-        .collect()
+struct LiftedMethods<'a, 'tcx> {
+    /// The paths of the enums.
+    enums: Vec<&'a [TokenKey]>,
+    defs: &'a DefTable<'a>,
+    externs: Option<&'a ExternItems<'a, 'tcx>>,
+    /// The methods of this package.
+    own: FxHashSet<DefId>,
+}
+
+impl<'a, 'tcx> LiftedMethods<'a, 'tcx> {
+    fn new(input: &MonoInput<'a, 'tcx>) -> Self {
+        use crate::semi::lang::LangItem;
+        let enums = input.lang.iter();
+        let enums = enums.filter(|(_, item)| matches!(item, LangItem::Nat | LangItem::Int));
+        let mut lifted = Self {
+            enums: enums
+                .map(|(def, _)| input.defs.path(*def).0.as_slice())
+                .collect(),
+            defs: input.defs,
+            externs: input.externs.items,
+            own: FxHashSet::default(),
+        };
+        let own = input.elaborated.iter().filter(|f| {
+            let mut params = f.params.iter().map(|&(_, _, ty)| ty);
+            lifted.is_method(f.def)
+                && f.generics.is_empty()
+                && !f.is_kernel
+                && has_liftable_signature(&mut params, f.return_ty)
+        });
+        let own = own.map(|f| f.def).collect();
+        lifted.own = own;
+        lifted
+    }
+
+    fn is_method(&self, def: DefId) -> bool {
+        let path = self.defs.path(def).0.split_last();
+        path.is_some_and(|(_, parent)| self.enums.contains(&parent))
+    }
+
+    fn contains(&self, def: DefId) -> bool {
+        if !def.is_extern() {
+            return self.own.contains(&def);
+        }
+        let proto = || self.externs?.proto(def);
+        self.is_method(def)
+            && proto().is_some_and(|f| {
+                let mut params = f.params.iter().map(|&(_, ty)| ty);
+                f.generics.is_empty()
+                    && !f.is_kernel
+                    && has_liftable_signature(&mut params, f.return_ty)
+            })
+    }
 }
 
 fn has_liftable_signature<'tcx>(
@@ -447,12 +448,11 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
         synthetic_fns: Vec::new(),
         inside_kernel: false,
         kernel_functions: {
-            let locals = input.elaborated.iter().filter(|f| f.is_kernel);
-            let imported = input.externs.signatures().filter(|f| f.is_kernel);
-            let locals = locals.map(|f| f.def);
-            locals.chain(imported.map(|f| f.def)).collect()
+            let kernels = input.elaborated.iter().filter(|f| f.is_kernel);
+            kernels.map(|f| f.def).collect()
         },
-        lifted: lifted_methods(input),
+        lifted: LiftedMethods::new(input),
+        externs: input.externs.items,
     };
 
     // Seed roots: every *local* non-generic function, then every trampoline
@@ -463,7 +463,7 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
             driver.enqueue(f.def, tcx.intern_tys(&[]), false, f.span);
             // A lifted method's atomic instance is compiled where its body
             // is, like its plain one; consumers only declare it.
-            if driver.lifted.contains(&f.def) {
+            if driver.lifted.contains(f.def) {
                 driver.enqueue(f.def, tcx.intern_tys(&[]), true, f.span);
             }
         }
@@ -530,7 +530,8 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
         let found = match locals.get(&inst.def) {
             Some(&func) => Ok(Some((func, input.ffi_imports.get(&inst.def)))),
             None => {
-                let imported = input.externs.function(inst.def);
+                let externs = input.externs.items;
+                let imported = externs.map_or(Ok(None), |externs| externs.function(inst.def));
                 imported.map(|f| f.map(|f| (&f.function, f.ffi_import.as_ref())))
             }
         };
@@ -774,7 +775,15 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
             inline: func.inline,
             cold: func.cold,
             visibility: func.visibility,
-            mono_exported: exports.contains(&func.def),
+            // The package of an imported function and its other consumers can
+            // define it too.
+            mono_exported: match input.declares(func.def) {
+                true => exports.contains(&func.def),
+                false => {
+                    func.visibility == crate::surface::Visibility::Private
+                        && super::interface::ships_body(func)
+                }
+            },
             is_regional: func.is_regional,
             is_kernel: func.is_kernel,
             params,
@@ -987,6 +996,10 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
 
     functions.extend(std::mem::take(&mut driver.synthetic_fns));
     driver.report_ungrounded(None);
+    for error in (input.externs.items.iter()).flat_map(|externs| externs.take_errors()) {
+        driver.cur_file = FileId::ROOT;
+        driver.error(None, error);
+    }
     let Driver {
         symbols, reports, ..
     } = driver;
@@ -1179,7 +1192,7 @@ fn is_regional_arg(ty: Ty<'_>) -> bool {
 /// incomplete fields or generics.
 struct MonoSyncEnv<'a, 'tcx> {
     ground: &'a Grounding<'a, 'tcx>,
-    record_defs: &'a FxHashMap<DefId, Record<'tcx>>,
+    record_defs: &'a Records<'a, 'tcx>,
     resolver: &'a dyn Resolver<TokenKey>,
 }
 
@@ -1254,7 +1267,7 @@ struct Driver<'a, 'tcx> {
     /// Symbol resolution for diagnostics (member labels in `Sync` witnesses).
     resolver: &'a dyn Resolver<TokenKey>,
     /// Path display for diagnostics (instance names, trait-call reports).
-    defs: &'a DefTable,
+    defs: &'a DefTable<'a>,
     /// The trait tables `TraitCall` resolution selects against.
     traits: MonoTraits<'a, 'tcx>,
     mangler: Mangler<'a>,
@@ -1273,7 +1286,7 @@ struct Driver<'a, 'tcx> {
     records: IndexSet<(DefId, &'tcx [Ty<'tcx>]), FxBuildHasher>,
     /// Record definitions (for their default capability) — the deferred `Arc`
     /// inner check needs to tell a `[shared]` record from the rest.
-    record_defs: &'a FxHashMap<DefId, Record<'tcx>>,
+    record_defs: &'a Records<'a, 'tcx>,
     /// `Arc` types already reported by the deferred inner check; cleared per
     /// function instance so an offending instantiation reports once, not once
     /// per mention in the body.
@@ -1305,7 +1318,8 @@ struct Driver<'a, 'tcx> {
     inside_kernel: bool,
     kernel_functions: FxHashSet<DefId>,
     /// The built-in integer methods that have atomic instances.
-    lifted: FxHashSet<DefId>,
+    lifted: LiftedMethods<'a, 'tcx>,
+    externs: Option<&'a ExternItems<'a, 'tcx>>,
 }
 
 /// A built-in operator applied to its lowered operands.
@@ -2260,18 +2274,16 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         args: &[Ty<'tcx>],
         span: Option<Span>,
     ) {
-        let (Some(db), Some(bounds)) = (self.traits.db, self.traits.env) else {
+        let (Some(db), Some(env)) = (self.traits.db, self.traits.env) else {
             return;
         };
         let sync_traits = self.sync_traits;
         for (&(name, gid), &ty) in generics.iter().zip(args) {
-            let needs_sync = bounds.get(gid.0 as usize).is_some_and(|info| {
-                info.bounds.iter().any(|&bound| {
-                    sync_traits
-                        .iter()
-                        .flatten()
-                        .any(|&sync| db.implies(bound, sync))
-                })
+            let needs_sync = db.generic_bounds(env, gid).iter().any(|&bound| {
+                sync_traits
+                    .iter()
+                    .flatten()
+                    .any(|&sync| db.implies(bound, sync))
             });
             if !needs_sync {
                 continue;
@@ -2627,7 +2639,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
     /// layout. Each instance's field types are substituted under its type
     /// arguments — mirroring [`resolve_layout`] — and the records they mention are
     /// added, to a fixed point.
-    fn close_records_over_fields(&mut self, records: &FxHashMap<DefId, Record<'tcx>>) {
+    fn close_records_over_fields(&mut self, records: &Records<'_, 'tcx>) {
         // `pop` takes the last one, so the first record is last.
         let mut worklist: Vec<(DefId, &'tcx [Ty<'tcx>])> =
             self.records.iter().rev().copied().collect();
@@ -2802,7 +2814,13 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
 
     /// Lower one Semi expression into a ground MIR expression.
     fn check_kernel_call(&mut self, target: DefId, result: Ty<'tcx>, span: Option<Span>) -> bool {
-        let callee_kernel = self.kernel_functions.contains(&target);
+        let callee_kernel = match target.is_extern() {
+            true => {
+                let proto = self.externs.and_then(|externs| externs.proto(target));
+                proto.is_some_and(|proto| proto.is_kernel)
+            }
+            false => self.kernel_functions.contains(&target),
+        };
         if callee_kernel == self.inside_kernel {
             return true;
         }
@@ -3230,7 +3248,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                 // `Arc`-colored integers at a lifted method's call select its
                 // atomic instance: a method called on an `Arc<Nat>`/`Arc<Int>`
                 // receiver, or any such call inside a lifted body.
-                let atomic = self.lifted.contains(target)
+                let atomic = self.lifted.contains(*target)
                     && (result_ty.mentions_bigint(true)
                         || args
                             .iter()
@@ -5637,9 +5655,9 @@ mod tests {
             let interface = if is_binary {
                 let raw = crate::semi::hir::build::parse_raw(&text).expect("interface re-parses");
                 file = interface::write(&raw).expect("the tables are complete");
-                Loaded::from_binary(tcx, None, &file)
+                Loaded::from_binary(None, &file)
             } else {
-                Loaded::from_text(tcx, &text)
+                Loaded::from_text(&text)
             };
             let interface = interface.expect("interface loads");
 
@@ -5655,14 +5673,11 @@ mod tests {
                 program: &prog,
             }];
             let mut elab = Elaborator::new(tcx, &interner);
-            elab.declare_extern_packages(
-                &mut keys,
-                &[ExternPackage {
-                    name: "dep",
-                    interface: &interface,
-                    files: &[],
-                }],
-            );
+            elab.declare_extern_packages(&[ExternPackage {
+                name: "dep",
+                interface: &interface,
+                files: &[],
+            }]);
             elab.run_package(&files);
             assert!(!elab.has_errors(), "app elab errors: {:#?}", elab.reports);
             let (full, reports) = monomorphize(&elab.mono_input());
