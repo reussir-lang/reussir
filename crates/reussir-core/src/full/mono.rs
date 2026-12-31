@@ -991,6 +991,7 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
             string_literals.push((*token, text.clone()));
         }
     }
+    string_literals.sort_by_key(|(token, _)| token.words());
 
     functions.extend(std::mem::take(&mut driver.synthetic_fns));
     driver.report_ungrounded(None);
@@ -5832,8 +5833,12 @@ mod tests {
     #[test]
     fn extern_strings_merge_by_token() {
         mono_with_dep(
-            "pub fn tagged<T : Num>(x: T) -> i64 { let s = \"from-dep\"; 0 }",
-            "pub fn go(n: i64) -> i64 { let t = \"from-dep\"; dep::tagged(n) }",
+            "pub fn tagged<T : Num>(x: T) -> i64 {
+                 let s = (\"from-dep\", \"a\", \"b\", \"c\", \"d\"); 0
+             }",
+            "pub fn go(n: i64) -> i64 {
+                 let t = (\"from-dep\", \"e\", \"f\", \"g\", \"h\"); dep::tagged(n)
+             }",
             |text| text,
             |_, full, reports| {
                 assert!(reports.is_empty(), "{reports:#?}");
@@ -5843,6 +5848,13 @@ mod tests {
                     .filter(|(_, payload)| payload == "from-dep")
                     .count();
                 assert_eq!(hits, 1, "{:?}", full.string_literals);
+                assert_eq!(full.string_literals.len(), 9);
+                assert!(
+                    full.string_literals
+                        .is_sorted_by_key(|(token, _)| token.words()),
+                    "{:?}",
+                    full.string_literals
+                );
             },
         );
     }

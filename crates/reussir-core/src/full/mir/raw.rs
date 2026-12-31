@@ -191,6 +191,7 @@ pub struct Func {
     pub inline: Option<crate::semi::hir::InlineMode>,
     pub cold: bool,
     pub is_pub: bool,
+    pub mono_exported: bool,
     pub regional: bool,
     pub kernel: bool,
     pub symbol: String,

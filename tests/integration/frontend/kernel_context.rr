@@ -19,5 +19,5 @@ pub fn host(x: i32) -> i32 { x + 1 }
 // HIR-DAG: #[kernel] pub fn #choose
 // HIR-DAG: pub fn #host
 // MIR-DAG: #[kernel] pub fn @_RC6choose
-// MIR-DAG: #[kernel] fn @_RIC8identity
+// MIR-DAG: #[kernel] #[mono_exported] fn @_RIC8identity
 // MIR-DAG: pub fn @_RC4host

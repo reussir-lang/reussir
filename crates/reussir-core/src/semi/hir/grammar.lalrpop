@@ -8,7 +8,7 @@
 use std::borrow::Cow;
 use crate::surface::CtorForm;
 
-use crate::ir_lex::{LexError, Token, unescape_debug_str};
+use crate::ir_lex::{LexError, Token};
 use crate::literal::{FloatLit, Integer};
 use crate::semi::hir::raw as raw;
 use crate::semi::const_eval::ConstScalar;
@@ -31,12 +31,12 @@ Header: raw::InterfaceHeader =
     "interface" <format:"int"> "package" <package:"quoted"> "producer" <producer:"quoted"> ";"
     => raw::InterfaceHeader {
         format: raw::small_u32(&format),
-        package: unescape_debug_str(package).into_owned(),
-        producer: unescape_debug_str(producer).into_owned(),
+        package: package.into_owned(),
+        producer: producer.into_owned(),
     };
 
 DropOrder: crate::drop_order::DropOrder = "drop_order" <l:@L> <s:"quoted"> <r:@R> ";"
-    =>? unescape_debug_str(s).parse().map_err(|_| lalrpop_util::ParseError::User { error: LexError { span: l..r } });
+    =>? s.parse().map_err(|_| lalrpop_util::ParseError::User { error: LexError { span: l..r } });
 
 Item: raw::Item = {
     <f:FileDecl> => raw::Item::File(f),
@@ -53,11 +53,11 @@ Item: raw::Item = {
 /// One source-file table entry: `0 = "src/lib.rr";`. Spans are byte offsets
 /// into these files; a `<bracketed>` name is a virtual file (unfetchable).
 FileDecl: raw::FileEntry = <id:"int"> "=" <name:"quoted"> ";"
-    => raw::FileEntry { id: raw::small_u32(&id), name: unescape_debug_str(name).into_owned() };
+    => raw::FileEntry { id: raw::small_u32(&id), name: name.into_owned() };
 
 /// One string literal table entry: `str#w0#w1#w2#w3 = "payload";`.
 StringDecl: raw::StringEntry = <token:StrWords> "=" <payload:"quoted"> ";"
-    => raw::StringEntry { token, payload: unescape_debug_str(payload).into_owned() };
+    => raw::StringEntry { token, payload: payload.into_owned() };
 
 /// A source span: `[start..end]`, byte offsets into the owning item's file.
 Span: raw::Span = "[" <s:"int"> ".." <e:"int"> "]" => (raw::small_u32(&s), raw::small_u32(&e));
@@ -66,14 +66,14 @@ Span: raw::Span = "[" <s:"int"> ".." <e:"int"> "]" => (raw::small_u32(&s), raw::
 ItemLoc: (u32, Option<raw::Span>) = "in" <f:"int"> <sp:Span?> => (raw::small_u32(&f), sp);
 
 LaunchConfig: crate::launch::LaunchConfig = "launch" <l:@L> <s:"quoted"> <r:@R>
-    =>? crate::launch::LaunchConfig::parse(&unescape_debug_str(s)).map_err(|_| lalrpop_util::ParseError::User { error: LexError { span: l..r } });
+    =>? crate::launch::LaunchConfig::parse(&s).map_err(|_| lalrpop_util::ParseError::User { error: LexError { span: l..r } });
 
 RecordDecl: raw::Record = {
     <lang:LangAttr?> <placement:("placement" <"quoted">)?> <launch:LaunchConfig?> <p:"pub"?> <default_cap:DefaultCap> "struct" "#" <path:QPath> <generics:Generics?> <loc:ItemLoc?>
     <body:StructBody> ";"
     => raw::Record {
         lang,
-        placement: placement.map(|p| unescape_debug_str(p).into_owned()), launch,
+        placement: placement.map(|p| p.into_owned()), launch,
         is_pub: p.is_some(),
         default_cap,
         repr_fixed: false,
@@ -89,7 +89,7 @@ RecordDecl: raw::Record = {
     "{" "ffi" <rust:"quoted"> "}" ";"
     => raw::Record {
         lang,
-        placement: placement.map(|p| unescape_debug_str(p).into_owned()), launch,
+        placement: placement.map(|p| p.into_owned()), launch,
         is_pub: p.is_some(),
         default_cap,
         repr_fixed: false,
@@ -98,14 +98,14 @@ RecordDecl: raw::Record = {
         generics: generics.unwrap_or_default(),
         file: loc.map(|l| l.0),
         span: loc.and_then(|l| l.1),
-        body: raw::RecordBody::Opaque(unescape_debug_str(rust).into_owned()),
+        body: raw::RecordBody::Opaque(rust.into_owned()),
     },
     // Only an enum may carry the `fixed` marker (`#[repr(fixed)]`).
     <lang:LangAttr?> <placement:("placement" <"quoted">)?> <launch:LaunchConfig?> <p:"pub"?> <default_cap:DefaultCap> "enum" <fixed:"fixed"?> "#" <path:QPath> <generics:Generics?> <loc:ItemLoc?>
     "{" <vs:Comma<Variant>> "}" ";"
     => raw::Record {
         lang,
-        placement: placement.map(|p| unescape_debug_str(p).into_owned()), launch,
+        placement: placement.map(|p| p.into_owned()), launch,
         is_pub: p.is_some(),
         default_cap,
         repr_fixed: fixed.is_some(),
@@ -169,7 +169,7 @@ TrampDecl: raw::Tramp =
 TransformDecl: raw::Transform =
     "transform" <body:"quoted"> <loc:ItemLoc?> ";"
     => raw::Transform {
-        body: unescape_debug_str(body).into_owned(),
+        body: body.into_owned(),
         file: loc.map(|l| l.0),
         span: loc.and_then(|l| l.1),
     };
@@ -179,7 +179,7 @@ FfiPreludeDecl: raw::FfiPrelude =
     "extern" <abi:"quoted"> <body:"quoted"> <loc:ItemLoc?> ";"
     => raw::FfiPrelude {
         abi: abi.into(),
-        body: unescape_debug_str(body).into_owned(),
+        body: body.into_owned(),
         file: loc.map(|l| l.0),
         span: loc.and_then(|l| l.1),
     };
@@ -217,7 +217,7 @@ LangAttr: String = "#" "[" "lang" "(" <s:"quoted"> ")" "]" => s.into();
 RequiresAttr: Vec<String> =
     <l:@L> "#" "[" <name:"ident"> "(" <features:Comma<"quoted">> ")" "]" <r:@R> =>? {
         if name == "requires" {
-            Ok(features.into_iter().map(|f| unescape_debug_str(f).into_owned()).collect())
+            Ok(features.into_iter().map(|f| f.into_owned()).collect())
         } else {
             Err(lalrpop_util::ParseError::User { error: LexError { span: l..r } })
         }
@@ -425,6 +425,7 @@ Name: &'input str = {
     "transform_anchor" => "transform_anchor",
     "inline" => "inline",
     "cold" => "cold",
+    "mono_exported" => "mono_exported",
     "import" => "import",
     "ffi" => "ffi",
     "texture" => "texture",
@@ -470,6 +471,7 @@ SegName: &'input str = {
     "poison" => "poison",
     "proj" => "proj",
     "pub" => "pub",
+    "record" => "record",
     "region" => "region",
     "regional" => "regional",
     "rigid" => "rigid",
@@ -492,14 +494,14 @@ SegName: &'input str = {
 /// `quoted` there would be ambiguous with other quoted positions.
 DebugName: Cow<'input, str> = {
     <name:Name> => Cow::Borrowed(name),
-    <q:"quoted"> => unescape_debug_str(q),
+    <q:"quoted"> => q,
 };
 
 Body: raw::FuncBody = {
     "{" <b:Block> "}" => raw::FuncBody::Expr(b),
     ";" => raw::FuncBody::None,
     // An `#[ffi(import)]` foreign body.
-    "=" "ffi" <b:"quoted"> ";" => raw::FuncBody::Ffi(unescape_debug_str(b).into_owned()),
+    "=" "ffi" <b:"quoted"> ";" => raw::FuncBody::Ffi(b.into_owned()),
 };
 
 Param: raw::Param = <var:"var"> "(" <name:DebugName> ")" ":" <ty:Ty>
@@ -810,6 +812,7 @@ extern {
         "pub" => Token::Pub,
         "regional" => Token::Regional,
         "fn" => Token::Fn,
+        "record" => Token::Record,
         "struct" => Token::Struct,
         "enum" => Token::Enum,
         "value" => Token::Value,
@@ -832,6 +835,7 @@ extern {
         "transform_anchor" => Token::TransformAnchor,
         "inline" => Token::Inline,
         "cold" => Token::Cold,
+        "mono_exported" => Token::MonoExported,
         "interface" => Token::Interface,
         "package" => Token::Package,
         "producer" => Token::Producer,
