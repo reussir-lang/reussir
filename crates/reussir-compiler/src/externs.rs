@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
+use elsa::FrozenVec;
 use reussir_core::full::interface::RRI_FORMAT;
 use reussir_core::semi::hir::interface::Loaded;
 use reussir_core::semi::ty::TyCtxt;
@@ -138,37 +139,37 @@ impl LoadedExtern<'_, '_> {
     }
 }
 
-/// Read the interface files. The content must live as long as the loaded
-/// interfaces, which get the bodies of the functions from it. The compiling
-/// package's own name is reserved.
-pub fn read(specs: &[ExternSpec], root_package: Option<&str>) -> Result<Vec<Vec<u8>>, String> {
-    let read = |spec: &ExternSpec| {
+/// Load every interface, gating each header: it must be present (a plain
+/// HIR dump is not an interface), carry the supported format, and describe
+/// the package the flag named. The compiling package's own name is reserved.
+/// `core` loads like any other dependency (rene injects the bundled one), with
+/// `core::intrinsic` calls still intercepted by the checker ahead of resolution.
+///
+/// `files` keeps the binary interfaces, because the session gets the bodies of
+/// the functions from them. The content of a text interface is not necessary
+/// after its load.
+pub fn load<'a, 'tcx>(
+    tcx: &TyCtxt<'tcx>,
+    specs: &'a [ExternSpec],
+    root_package: Option<&str>,
+    files: &'a FrozenVec<Vec<u8>>,
+) -> Result<Vec<LoadedExtern<'a, 'tcx>>, String> {
+    let mut loaded = Vec::with_capacity(specs.len());
+    for spec in specs {
         if Some(spec.name.as_str()) == root_package {
             return Err(format!(
                 "`--extern {}=...` shadows the package being compiled",
                 spec.name
             ));
         }
-        std::fs::read(&spec.path).map_err(|e| format!("cannot read `{}`: {e}", spec.path.display()))
-    };
-    specs.iter().map(read).collect()
-}
-
-/// Load every interface, gating each header: it must be present (a plain
-/// HIR dump is not an interface), carry the supported format, and describe
-/// the package the flag named. `core` loads like any other dependency (rene
-/// injects the bundled one), with `core::intrinsic` calls still intercepted by
-/// the checker ahead of resolution.
-pub fn load<'a, 'tcx>(
-    tcx: &TyCtxt<'tcx>,
-    specs: &'a [ExternSpec],
-    contents: &'a [Vec<u8>],
-) -> Result<Vec<LoadedExtern<'a, 'tcx>>, String> {
-    let mut loaded = Vec::with_capacity(specs.len());
-    for (spec, bytes) in specs.iter().zip(contents) {
-        let interface = Content::new(bytes)
-            .and_then(|content| ir_file::load_interface(tcx, content))
-            .map_err(|e| format!("`{}`: {e}", spec.path.display()))?;
+        let bytes = std::fs::read(&spec.path)
+            .map_err(|e| format!("cannot read `{}`: {e}", spec.path.display()))?;
+        let interface = match Content::new(&bytes) {
+            Ok(Content::Text(text)) => Loaded::from_text(tcx, text),
+            Ok(Content::Binary(_)) => ir_file::load_binary_interface(tcx, files.push_get(bytes)),
+            Err(error) => Err(error),
+        };
+        let interface = interface.map_err(|e| format!("`{}`: {e}", spec.path.display()))?;
         let Some(header) = &interface.parsed.header else {
             return Err(format!(
                 "`{}` is a plain HIR dump, not a package interface; \

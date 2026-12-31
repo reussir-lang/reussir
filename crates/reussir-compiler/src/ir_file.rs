@@ -33,18 +33,13 @@ impl<'a> Content<'a> {
     }
 }
 
-/// Load the interface of a dependency.
-pub fn load_interface<'a, 'tcx>(
+/// Load the interface of a dependency from a file in the binary form.
+pub fn load_binary_interface<'a, 'tcx>(
     tcx: &TyCtxt<'tcx>,
-    content: Content<'a>,
+    bytes: &'a [u8],
 ) -> Result<Loaded<'a, 'tcx>, String> {
-    match content {
-        Content::Text(text) => Loaded::from_text(tcx, text),
-        Content::Binary(bytes) => {
-            let (header, body) = decode(bytes, &[Form::Interface])?;
-            Loaded::from_binary(tcx, interface_header(header), body)
-        }
-    }
+    let (header, body) = decode(bytes, &[Form::Interface])?;
+    Loaded::from_binary(tcx, interface_header(header), body)
 }
 
 /// Read a HIR program or a package interface.

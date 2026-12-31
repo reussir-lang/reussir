@@ -41,7 +41,7 @@ struct Entry<'tcx> {
     package: usize,
     /// The position of the function in its interface.
     row: usize,
-    function: OnceCell<Box<ExternFunction<'tcx>>>,
+    function: OnceCell<Result<Box<ExternFunction<'tcx>>, String>>,
 }
 
 impl<'a, 'tcx> ExternBodies<'a, 'tcx> {
@@ -117,14 +117,14 @@ impl<'a, 'tcx> ExternFunctions<'a, 'tcx> {
         let Some(entry) = self.bodies.functions.get(&def) else {
             return Ok(None);
         };
-        if let Some(function) = entry.function.get() {
-            return Ok(Some(function));
-        }
-        let function = self.make(entry, &self.protos[&def]).map_err(|error| {
-            let path = self.defs.path(def).display(&**self.bodies.interner);
-            format!("cannot read `{path}` from the interface of its package: {error}")
-        })?;
-        Ok(Some(entry.function.get_or_init(|| Box::new(function))))
+        let function = entry.function.get_or_init(|| {
+            let function = self.make(entry, &self.protos[&def]);
+            function.map(Box::new).map_err(|error| {
+                let path = self.defs.path(def).display(&**self.bodies.interner);
+                format!("cannot read `{path}` from the interface of its package: {error}")
+            })
+        });
+        function.as_deref().map(Some).map_err(String::clone)
     }
 
     fn make(
@@ -133,9 +133,9 @@ impl<'a, 'tcx> ExternFunctions<'a, 'tcx> {
         proto: &FuncProto<'tcx>,
     ) -> Result<ExternFunction<'tcx>, String> {
         let package = &self.bodies.packages[entry.package];
-        let (vars, body) = package.source.get(entry.row)?;
+        let (vars, body) = package.source.take(entry.row)?;
         let mut ffi_import = None;
-        let body = match body.as_deref() {
+        let body = match &body {
             Some(FuncBody::Expr(body)) => {
                 let tables = &package.source.tables;
                 let mut slot = package.made.borrow_mut();

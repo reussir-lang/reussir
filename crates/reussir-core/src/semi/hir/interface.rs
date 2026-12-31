@@ -15,7 +15,7 @@
 //! The entries of the tables and the value at the end are `postcard` values. The
 //! key of an impl for a type that is not a record has an empty path.
 
-use std::borrow::Cow;
+use std::cell::Cell;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -234,7 +234,8 @@ impl<'a> Interface<'a> {
     }
 }
 
-/// An interface that a different package uses.
+/// An interface that a different package uses. It is for one session, which takes
+/// the bodies of a text interface.
 pub struct Loaded<'a, 'tcx> {
     /// The declarations. No function has a body here.
     pub parsed: Parsed<'tcx>,
@@ -244,7 +245,8 @@ pub struct Loaded<'a, 'tcx> {
 impl<'a, 'tcx> Loaded<'a, 'tcx> {
     pub fn from_text(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Self, String> {
         let mut program = parse_raw(text)?;
-        let bodies = Bodies::Decoded(std::mem::take(&mut program.bodies));
+        let bodies = std::mem::take(&mut program.bodies).into_iter();
+        let bodies = Bodies::Decoded(bodies.map(|body| Cell::new(Some(body))).collect());
         Self::new(tcx, program, bodies)
     }
 
@@ -283,7 +285,8 @@ pub struct Functions<'a> {
 }
 
 enum Bodies<'a> {
-    Decoded(Vec<FuncBody>),
+    /// Each body until its first use, because the session makes its own form of it.
+    Decoded(Vec<Cell<Option<FuncBody>>>),
     InFile(Box<Interface<'a>>),
 }
 
@@ -294,23 +297,21 @@ impl Functions<'_> {
     }
 
     /// The variables of the parameters and the body of the function at `row`. A
-    /// prototype has no body.
-    pub fn get(
+    /// prototype has no body. Use this one time for each function: a text interface
+    /// does not keep the body.
+    pub fn take(
         &self,
         row: usize,
-    ) -> Result<(impl Iterator<Item = VarId>, Option<Cow<'_, FuncBody>>), String> {
+    ) -> Result<(impl Iterator<Item = VarId>, Option<FuncBody>), String> {
         let func = &self.signatures[row];
         let body = match (func.body, &self.bodies) {
             (None, _) => None,
             (Some(BodyId(id)), Bodies::Decoded(bodies)) => {
-                let body = bodies.get(id as usize);
-                Some(Cow::Borrowed(
-                    body.ok_or_else(|| format!("body {id} is not in the file"))?,
-                ))
+                let body = bodies.get(id as usize).and_then(Cell::take);
+                Some(body.ok_or_else(|| format!("body {id} is not in the file"))?)
             }
             (Some(id), Bodies::InFile(interface)) => {
-                let body = interface.body(id).map_err(|error| error.to_string())?;
-                Some(Cow::Owned(body))
+                Some(interface.body(id).map_err(|error| error.to_string())?)
             }
         };
         Ok((func.params.iter().map(|param| VarId(param.var)), body))

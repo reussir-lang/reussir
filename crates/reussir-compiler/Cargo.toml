@@ -30,6 +30,8 @@ reussir-codegen = { path = "../reussir-codegen" }
 # The frontend: parse → elaborate → monomorphize.
 reussir-core = { path = "../reussir-core" }
 reussir-syntax = { path = "../reussir-syntax" }
+# Keeps the interface files that the session reads on demand.
+elsa.workspace = true
 palc.workspace = true
 # The interface emission filters the ffi/prelude tables with the same hashers
 # reussir-core's public types use.

@@ -1817,10 +1817,10 @@ mod tests {
                 .with_ffi_metadata(&elab.ffi_preludes, &elab.ffi_imports)
                 .with_traits(&traits, &impls)
                 .program(&elab.elaborated, &strings, &elab.records, &elab.trampolines);
-            let interface = Loaded::from_text(tcx, &text).expect("re-parse");
-            assert_eq!(interface.parsed.files, ["lib.rr"], "table travels");
 
             let with_declared = |files: &[FileId], check: &dyn Fn(&Elaborator)| {
+                let interface = Loaded::from_text(tcx, &text).expect("re-parse");
+                assert_eq!(interface.parsed.files, ["lib.rr"], "table travels");
                 let interner = Arc::new(reussir_syntax::new_threaded_interner());
                 let mut keys = interner.clone();
                 let mut elab = Elaborator::new(tcx, &interner);

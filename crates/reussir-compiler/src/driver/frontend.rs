@@ -67,8 +67,8 @@ pub(crate) fn frontend_package<'c, 'tcx>(
     // Dependency interfaces load and gate first — their tables must exist
     // before any consumer resolution runs.
     let extern_specs = crate::externs::join_specs(&cli.externs, &cli.extern_srcs)?;
-    let extern_contents = crate::externs::read(&extern_specs, Some(pkg_name))?;
-    let externs = crate::externs::load(tcx, &extern_specs, &extern_contents)?;
+    let extern_files = elsa::FrozenVec::new();
+    let externs = crate::externs::load(tcx, &extern_specs, Some(pkg_name), &extern_files)?;
 
     // Extern sources join the consumer's cache only when the pipeline runs
     // into monomorphization: that is where reports and debug locations can
