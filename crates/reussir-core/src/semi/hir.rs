@@ -306,6 +306,21 @@ pub enum ExprKind<'tcx> {
     Poison,
 }
 
+impl<'tcx> ExprKind<'tcx> {
+    /// The type arguments of a call, a constructor or an associated constant.
+    pub fn ty_args(&self) -> &[Ty<'tcx>] {
+        match self {
+            ExprKind::Launch { ty_args, .. }
+            | ExprKind::FuncCall { ty_args, .. }
+            | ExprKind::TraitCall { ty_args, .. }
+            | ExprKind::TraitConst { ty_args, .. }
+            | ExprKind::CompoundCall { ty_args, .. }
+            | ExprKind::VariantCall { ty_args, .. } => ty_args,
+            _ => &[],
+        }
+    }
+}
+
 // ===== decision trees (compiled pattern matches) =====
 
 /// A path from the scrutinee to a sub-value: a sequence of field indices.
