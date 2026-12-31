@@ -1,0 +1,15 @@
+pub trait Digest {
+    fn digest(self: Self) -> i64;
+}
+
+pub struct Square {
+    pub side: i64,
+}
+
+impl Digest for Square {
+    fn digest(self: Self) -> i64 { self.side }
+}
+
+impl Digest for i64 {
+    fn digest(self: Self) -> i64 { self }
+}

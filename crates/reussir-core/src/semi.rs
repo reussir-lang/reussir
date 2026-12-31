@@ -87,6 +87,9 @@ pub fn elaborate_package<'a, 'tcx>(
 /// in-package scan, see [`externs`]), so consumer references `dep::item`
 /// resolve during the same run — `pub` items only. Extern paths re-intern
 /// into the session table. The package may use only `features`.
+///
+/// `externs` must have each package that its interfaces name. If one is
+/// missing, the result has only the errors that report it.
 pub fn elaborate_package_with_externs<'a, 'tcx>(
     tcx: &'a TyCtxt<'tcx>,
     files: &[PackageFile<'_>],
@@ -96,13 +99,14 @@ pub fn elaborate_package_with_externs<'a, 'tcx>(
 ) -> Elaborator<'a, 'tcx> {
     let mut elab = Elaborator::new(tcx, interner);
     elab.features = features;
-    for ext in externs {
-        // The extern declare pass is generic over `&mut impl Interner` (it
-        // also serves owned tables); the session table satisfies that
-        // spelling by a handle copy — an `Arc` clone, not a table copy.
-        let mut handle = interner.clone();
-        elab.declare_extern_package(&mut handle, ext);
+    if elab.report_missing_packages(externs) {
+        return elab;
     }
+    // The extern declare pass is generic over `&mut impl Interner` (it
+    // also serves owned tables); the session table satisfies that
+    // spelling by a handle copy — an `Arc` clone, not a table copy.
+    let mut handle = interner.clone();
+    elab.declare_extern_packages(&mut handle, externs);
     elab.run_package(files);
     elab
 }

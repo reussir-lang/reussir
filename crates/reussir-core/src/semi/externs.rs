@@ -17,16 +17,18 @@
 //! (`ctxt::resolve_extern`).
 
 use reussir_syntax::Interner;
-use reussir_syntax::kind::{InternKey, TokenKey};
+use reussir_syntax::kind::{InternKey, Resolver, TokenKey};
 use reussir_syntax::source::FileId;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeMap;
 
 use crate::semi::const_eval::ConstValue;
 use crate::semi::ctxt::{Elaborator, FuncProto, Record, RecordFields, Variant};
 use crate::semi::hir::build::Parsed;
 use crate::semi::hir::{ClosureExpr, DecisionTree, Expr, ExprKind, Function, SwitchCases};
+use crate::semi::lang::LangItemKind;
 use crate::semi::resolve::DefKind;
-use crate::semi::traits::coherence::{alpha_renaming, head_key, unify_args};
+use crate::semi::traits::coherence::{head_key, unify_args};
 use crate::semi::traits::def::MethodSig;
 use crate::semi::traits::{AssocConstDef, AssocTyDef};
 use crate::semi::traits::{ImplDef, ImplId, Obligation, TraitDef, TraitId, TraitRef};
@@ -51,24 +53,148 @@ pub struct ExternPackage<'p, 'tcx> {
     pub files: &'p [FileId],
 }
 
+impl ExternPackage<'_, '_> {
+    /// Producer-relative file ids → consumer-cache ids (spans are byte
+    /// offsets into the same content, so they carry over untouched). An
+    /// id outside the map (no map given, or a table-less interface) stays
+    /// as-is: nothing renders it.
+    fn file_of(&self, old: FileId) -> FileId {
+        self.files.get(old.index()).copied().unwrap_or(old)
+    }
+
+    /// The names of the packages that the paths of this interface start with.
+    /// A path with one segment names an item of the compiler.
+    fn named_packages(&self) -> impl Iterator<Item = &str> {
+        let parsed = self.parsed;
+        let items = parsed.defs.modules().filter(|module| module.len() == 1);
+        let items = items.map(|module| parsed.names.resolve(module[0]));
+        let bounds = parsed.generic_bounds.values().flatten();
+        let bounds = bounds.filter_map(|bound| match bound.trait_path().segments.as_slice() {
+            [package, _, ..] => Some(package.as_str()),
+            _ => None,
+        });
+        let supers = parsed.traits.iter().flat_map(|t| &t.supers);
+        let supers = supers.filter_map(|(path, _)| Some(path.split_once("::")?.0));
+        items.chain(bounds).chain(supers)
+    }
+}
+
+/// A package with its names and defs mapped to those of the consumer.
+struct MappedPackage<'e, 'p, 'tcx> {
+    ext: &'e ExternPackage<'p, 'tcx>,
+    /// The consumer key of each producer key.
+    keys: Vec<TokenKey>,
+    /// The consumer def of each producer def.
+    defs: Vec<DefId>,
+}
+
 impl<'tcx> Elaborator<'_, 'tcx> {
-    /// Declare `ext`'s items into the consumer's tables, under paths rooted
-    /// at the extern package name. Must run before the consumer's own items
-    /// are declared; `interner` must back the elaborator's own resolver
+    /// Report each package that an interface of `externs` names and that is
+    /// not in `externs`. Returns whether there is one.
+    pub(super) fn report_missing_packages(&mut self, externs: &[ExternPackage<'_, 'tcx>]) -> bool {
+        let loaded: FxHashSet<&str> = externs.iter().map(|ext| ext.name).collect();
+        let mut missing = BTreeMap::new();
+        for ext in externs {
+            for package in ext.named_packages().filter(|name| !loaded.contains(name)) {
+                missing.entry(package).or_insert(ext.name);
+            }
+        }
+        for (package, dependent) in &missing {
+            self.error(
+                None,
+                format!(
+                    "cannot find package `{package}`, which package `{dependent}` needs; \
+                     add `--extern {package}=...`"
+                ),
+            );
+        }
+        !missing.is_empty()
+    }
+
+    /// Declare the items of `externs` into the consumer's tables, under paths
+    /// rooted at the extern package names. Must run before the consumer's own
+    /// items are declared; `interner` must back the elaborator's own resolver
     /// (cross-space resolution compares interned keys).
-    pub fn declare_extern_package(
+    ///
+    /// An interface has only the items of its own package and refers to all
+    /// others by path. Each pass thus covers all packages before the next one
+    /// starts, and the order of `externs` has no effect.
+    pub fn declare_extern_packages(
         &mut self,
         interner: &mut impl Interner<TokenKey>,
-        ext: &ExternPackage<'_, 'tcx>,
+        externs: &[ExternPackage<'_, 'tcx>],
     ) {
-        let head = interner.get_or_intern(ext.name);
-        self.extern_heads.insert(head);
+        let packages: Vec<MappedPackage<'_, '_, 'tcx>> = externs
+            .iter()
+            .map(|ext| self.map_extern_package(interner, ext))
+            .collect();
+        for package in &packages {
+            self.declare_extern_traits(package);
+        }
+        // A bound on a built-in trait resolves to the declaration in `core`.
+        for package in &packages {
+            self.declare_extern_lang_items(package);
+        }
+        for package in &packages {
+            self.populate_extern_traits(interner, package);
+        }
+        for package in &packages {
+            self.declare_extern_records(interner, package);
+        }
+        for package in &packages {
+            self.declare_extern_impls(interner, package);
+        }
+        for package in &packages {
+            self.declare_extern_functions(interner, package);
+        }
+        self.report_missing_items(&packages);
+    }
+
+    /// Report each item that an interface names and that the interface of its
+    /// package does not have.
+    /// This occurs if a dependency changed after the compile of a package that
+    /// uses it.
+    fn report_missing_items(&mut self, packages: &[MappedPackage<'_, '_, 'tcx>]) {
+        let mut missing = BTreeMap::new();
+        for package in packages {
+            for &def in &package.defs {
+                let owner = self.extern_defs.get(&def).map(|&owner| self.sym(owner));
+                let Some(owner) = owner.filter(|&owner| owner != package.ext.name) else {
+                    continue;
+                };
+                let info = self.defs.info(def);
+                let is_declared = match info.kind {
+                    DefKind::Trait => self.traits.trait_by_def(def).is_some(),
+                    DefKind::Record => self.records.contains_key(&def),
+                    DefKind::Function => self.functions.contains_key(&def),
+                };
+                if !is_declared {
+                    missing
+                        .entry(info.path.display(self.resolver))
+                        .or_insert((package.ext.name, owner.to_owned()));
+                }
+            }
+        }
+        for (item, (dependent, owner)) in missing {
+            self.error(
+                None,
+                format!(
+                    "cannot find `{item}`, which package `{dependent}` needs; \
+                     the interfaces of `{dependent}` and `{owner}` do not match"
+                ),
+            );
+        }
+    }
+
+    /// Map the names and the item paths of `ext` to the consumer's keys and
+    /// defs.
+    fn map_extern_package<'e, 'p>(
+        &mut self,
+        interner: &mut impl Interner<TokenKey>,
+        ext: &'e ExternPackage<'p, 'tcx>,
+    ) -> MappedPackage<'e, 'p, 'tcx> {
+        self.extern_heads.insert(interner.get_or_intern(ext.name));
         let parsed = ext.parsed;
-        // Producer-relative file ids → consumer-cache ids (spans are byte
-        // offsets into the same content, so they carry over untouched). An
-        // id outside the map (no map given, or a table-less interface) stays
-        // as-is: nothing renders it.
-        let file_of = |old: FileId| ext.files.get(old.index()).copied().unwrap_or(old);
 
         // One consumer key per producer key, densely indexed, so the remap
         // below never threads the interner.
@@ -80,8 +206,8 @@ impl<'tcx> Elaborator<'_, 'tcx> {
             .collect();
 
         // Map every producer def to a consumer def under its re-interned
-        // qualified path — lookup-first, so a path an earlier extern already
-        // declared unifies instead of clashing.
+        // qualified path — lookup-first, so a path that a different extern
+        // names too unifies instead of clashing.
         let module = self.defs.module().to_vec();
         let defs: Vec<DefId> = (0..parsed.defs.len())
             .map(|i| {
@@ -107,60 +233,90 @@ impl<'tcx> Elaborator<'_, 'tcx> {
                     }
                     .expect("a missed lookup cannot clash")
                 });
-                self.extern_defs.entry(def).or_insert(head);
+                if let [package, _, ..] = segs[..] {
+                    self.extern_defs.insert(def, package);
+                }
                 def
             })
             .collect();
         self.defs.set_module(module);
+        MappedPackage { ext, keys, defs }
+    }
 
-        // Trait items: rebuild each declaration in consumer space and
-        // register it in the session TraitDb — so bounds on imported
-        // binders resolve (the records and funcs loops below read them),
-        // methods
-        // dispatch, and coherence sees the dependency's impls. Two passes,
-        // because a super-trait may be declared later in the dump than its
-        // sub-trait (exactly like the elaborator's stub/populate split).
-        // Registration is idempotent: a def-unified trait (the same package
-        // loaded twice, or a transitive re-ship) keeps its first
-        // registration.
-        let mut pending: Vec<(
-            TraitId,
-            &crate::semi::hir::TraitText<'tcx>,
-            FxHashMap<GenericId, GenericId>,
-        )> = Vec::new();
-        for t in &parsed.traits {
-            let def = defs[t.def.0 as usize];
-            if self.traits.trait_by_def(def).is_some() {
-                continue;
-            }
-            let mut ids = FxHashMap::default();
-            let binder =
-                self.remap_text_generics(&t.generics, &parsed.generic_bounds, interner, &mut ids);
-            let (&(_, self_param), params) = binder
-                .split_first()
-                .expect("trait binders carry `Self` first");
-            let id = TraitId(self.traits.traits_len() as u32);
+    /// Register the traits of a package in the session TraitDb, without their
+    /// binders and members: these can name a trait that comes later (exactly
+    /// like the elaborator's stub/populate split).
+    fn declare_extern_traits(&mut self, package: &MappedPackage<'_, '_, 'tcx>) {
+        for t in &package.ext.parsed.traits {
             self.traits.add_trait(TraitDef {
-                id,
-                def,
+                id: TraitId(self.traits.traits_len() as u32),
+                def: package.defs[t.def.0 as usize],
                 visibility: if t.is_pub {
                     crate::surface::Visibility::Public
                 } else {
                     crate::surface::Visibility::Private
                 },
                 sealed: t.sealed,
-                self_param,
-                params: params.to_vec(),
+                // Placeholder until `populate_extern_traits`.
+                self_param: GenericId(0),
+                params: Vec::new(),
                 supertraits: Vec::new(),
                 methods: Vec::new(),
                 assoc_tys: Vec::new(),
                 assoc_consts: Vec::new(),
                 span: t.span,
-                file: file_of(t.file),
+                file: package.ext.file_of(t.file),
             });
-            pending.push((id, t, ids));
         }
-        for (id, t, ids) in pending {
+    }
+
+    /// Bind the lang markers of a package into the session registry.
+    fn declare_extern_lang_items(&mut self, package: &MappedPackage<'_, '_, 'tcx>) {
+        for (&pdef, &item) in &package.ext.parsed.lang {
+            let def = package.defs[pdef.0 as usize];
+            let actual = match self.defs.info(def).kind {
+                DefKind::Trait => LangItemKind::Trait,
+                DefKind::Record => LangItemKind::Record,
+                DefKind::Function => LangItemKind::Function,
+            };
+            self.declare_lang(item, def, actual, None);
+        }
+    }
+
+    /// Rebuild the binder and the members of each trait of a package in
+    /// consumer space.
+    fn populate_extern_traits(
+        &mut self,
+        interner: &mut impl Interner<TokenKey>,
+        package: &MappedPackage<'_, '_, 'tcx>,
+    ) {
+        let MappedPackage { ext, keys, defs } = package;
+        let parsed = ext.parsed;
+        let traits: Vec<_> = parsed
+            .traits
+            .iter()
+            .map(|t| {
+                let mut ids = FxHashMap::default();
+                let binder = self.remap_text_generics(
+                    &t.generics,
+                    &parsed.generic_bounds,
+                    interner,
+                    &mut ids,
+                );
+                let (&(_, self_param), params) = binder
+                    .split_first()
+                    .expect("trait binders carry `Self` first");
+                let id = self
+                    .traits
+                    .trait_by_def(defs[t.def.0 as usize])
+                    .expect("`declare_extern_traits` registers each trait");
+                let def = self.traits.trait_def_mut(id);
+                def.self_param = self_param;
+                def.params = params.to_vec();
+                (id, t, ids)
+            })
+            .collect();
+        for (id, t, ids) in traits {
             let supertraits: Vec<TraitRef<'tcx>> = t
                 .supers
                 .iter()
@@ -185,8 +341,8 @@ impl<'tcx> Elaborator<'_, 'tcx> {
                     }
                     let remap = Remapper {
                         tcx: self.tcx,
-                        defs: &defs,
-                        keys: &keys,
+                        defs,
+                        keys,
                         generics: &ids,
                     };
                     Some(TraitRef {
@@ -208,8 +364,8 @@ impl<'tcx> Elaborator<'_, 'tcx> {
                     );
                     let remap = Remapper {
                         tcx: self.tcx,
-                        defs: &defs,
-                        keys: &keys,
+                        defs,
+                        keys,
                         generics: &mids,
                     };
                     MethodSig {
@@ -228,8 +384,8 @@ impl<'tcx> Elaborator<'_, 'tcx> {
             // the dependency's records.
             let remap = Remapper {
                 tcx: self.tcx,
-                defs: &defs,
-                keys: &keys,
+                defs,
+                keys,
                 generics: &ids,
             };
             let assoc_tys: Vec<AssocTyDef<'tcx>> = t
@@ -257,22 +413,28 @@ impl<'tcx> Elaborator<'_, 'tcx> {
             def.assoc_tys = assoc_tys;
             def.assoc_consts = assoc_consts;
         }
+    }
 
-        // Record items. After the traits above: a record binder's bounds may
-        // name a trait this same interface declares (`struct Holder<T :
-        // dep::Digest>`), and `remap_generics` resolves every bound through
-        // the TraitDb. The loop makes the generic ids that a print of this
-        // package contains, so it must not follow the order of the hash map.
+    /// Declare the records of a package. The loop makes the generic ids that a
+    /// print of the consumer contains, so it must not follow the order of the
+    /// hash map.
+    fn declare_extern_records(
+        &mut self,
+        interner: &mut impl Interner<TokenKey>,
+        package: &MappedPackage<'_, '_, 'tcx>,
+    ) {
+        let MappedPackage { ext, keys, defs } = package;
+        let parsed = ext.parsed;
         let mut records: Vec<_> = parsed.records.values().collect();
         records.sort_by_cached_key(|rec| parsed.defs.path(rec.def).display(&parsed.names));
         for rec in records {
             let def = defs[rec.def.0 as usize];
             let generics =
-                self.remap_generics(&rec.ty_params, &keys, &parsed.generic_bounds, interner);
+                self.remap_generics(&rec.ty_params, keys, &parsed.generic_bounds, interner);
             let remap = Remapper {
                 tcx: self.tcx,
-                defs: &defs,
-                keys: &keys,
+                defs,
+                keys,
                 generics: &generics.map,
             };
             let record = Record {
@@ -289,22 +451,28 @@ impl<'tcx> Elaborator<'_, 'tcx> {
                 fields: rec.fields.as_ref().map(|f| remap.fields(f)),
                 regional_generics: remap.generic_ids(&rec.regional_generics),
                 span: rec.span,
-                file: file_of(rec.file),
+                file: ext.file_of(rec.file),
             };
-            self.records.entry(def).or_insert(record);
+            self.records.insert(def, record);
         }
+    }
 
-        // Impl items. An impl identical to a registered one (same trait and
-        // the same method defs — paths unify across loads) is a re-ship and
-        // is skipped; a genuinely overlapping one is a load-time coherence
-        // error.
+    /// Register the impls of a package. An impl that overlaps a registered one
+    /// is a load-time coherence error.
+    fn declare_extern_impls(
+        &mut self,
+        interner: &mut impl Interner<TokenKey>,
+        package: &MappedPackage<'_, '_, 'tcx>,
+    ) {
+        let MappedPackage { ext, keys, defs } = package;
+        let parsed = ext.parsed;
         for i in &parsed.impls {
             let tdef = defs[i.trait_def.0 as usize];
             let Some(tid) = self.traits.trait_by_def(tdef) else {
                 self.error(
                     None,
                     format!(
-                        "package `{}` ships an impl of `{}`, which it does not declare; \
+                        "package `{}` ships an impl of the unknown trait `{}`; \
                          the dependency set is inconsistent",
                         ext.name, i.trait_path
                     ),
@@ -316,8 +484,8 @@ impl<'tcx> Elaborator<'_, 'tcx> {
                 self.remap_text_generics(&i.generics, &parsed.generic_bounds, interner, &mut ids);
             let remap = Remapper {
                 tcx: self.tcx,
-                defs: &defs,
-                keys: &keys,
+                defs,
+                keys,
                 generics: &ids,
             };
             let args: Vec<Ty<'tcx>> = i.args.iter().map(|&a| remap.ty(a)).collect();
@@ -375,30 +543,6 @@ impl<'tcx> Elaborator<'_, 'tcx> {
                 continue;
             };
             let head = head_key(self_ty).expect("shipped impls have ground heads");
-            // A method-less impl has no method defs to identify it, so a
-            // re-ship is recognized by an alpha-equivalent head with the same
-            // bounds: the loaded generics are fresh ids on every load.
-            let fresh: rustc_hash::FxHashSet<GenericId> = binder.iter().map(|&(_, g)| g).collect();
-            let duplicate = self.traits.impls_for(tid, head).iter().any(|&e| {
-                let other = self.traits.impl_def(e);
-                if other.methods != methods {
-                    return false;
-                }
-                if !methods.is_empty() {
-                    return true;
-                }
-                let registered = other.generics.iter().copied().collect();
-                alpha_renaming(&other.trait_ref.args, &args, &registered, &fresh).is_some_and(
-                    |renaming| {
-                        renaming
-                            .iter()
-                            .all(|(&g, &h)| self.generic_bounds(g) == self.generic_bounds(h))
-                    },
-                )
-            });
-            if duplicate {
-                continue;
-            }
             let mut conflict = false;
             for &e in self.traits.impls_for(tid, head) {
                 let other = self.traits.impl_def(e);
@@ -457,32 +601,28 @@ impl<'tcx> Elaborator<'_, 'tcx> {
                 assoc_consts,
                 assoc_tys,
                 span: i.span,
-                file: file_of(i.file),
+                file: ext.file_of(i.file),
             });
         }
+    }
 
-        // Lang markers: bind the loaded declarations into the session
-        // registry (kind re-derived from what the def actually is here).
-        for (&pdef, &item) in &parsed.lang {
-            let def = defs[pdef.0 as usize];
-            let actual = if self.traits.trait_by_def(def).is_some() {
-                crate::semi::lang::LangItemKind::Trait
-            } else if self.records.contains_key(&def) {
-                crate::semi::lang::LangItemKind::Record
-            } else {
-                crate::semi::lang::LangItemKind::Function
-            };
-            self.declare_lang(item, def, actual, None);
-        }
-
+    /// Declare the functions of a package, with the strings and the foreign
+    /// texts that their bodies use.
+    fn declare_extern_functions(
+        &mut self,
+        interner: &mut impl Interner<TokenKey>,
+        package: &MappedPackage<'_, '_, 'tcx>,
+    ) {
+        let MappedPackage { ext, keys, defs } = package;
+        let parsed = ext.parsed;
         for func in &parsed.funcs {
             let def = defs[func.def.0 as usize];
             let generics =
-                self.remap_generics(&func.generics, &keys, &parsed.generic_bounds, interner);
+                self.remap_generics(&func.generics, keys, &parsed.generic_bounds, interner);
             let remap = Remapper {
                 tcx: self.tcx,
-                defs: &defs,
-                keys: &keys,
+                defs,
+                keys,
                 generics: &generics.map,
             };
             let function = Function {
@@ -503,9 +643,9 @@ impl<'tcx> Elaborator<'_, 'tcx> {
                 cold: func.cold,
                 body: func.body.as_ref().map(|b| remap.expr(b)),
                 span: func.span,
-                file: file_of(func.file),
+                file: ext.file_of(func.file),
             };
-            self.functions.entry(def).or_insert_with(|| FuncProto {
+            let proto = FuncProto {
                 def,
                 name: function.name,
                 visibility: function.visibility,
@@ -526,13 +666,14 @@ impl<'tcx> Elaborator<'_, 'tcx> {
                 cold: function.cold,
                 span: function.span,
                 file: function.file,
-            });
+            };
+            self.functions.insert(def, proto);
             if let Some(&needed) = parsed.requirements.get(&func.def) {
                 self.feature_requirements.insert(def, needed);
             }
             if let Some(import) = parsed.ffi_imports.get(&func.def) {
                 let mut import = import.clone();
-                import.file = file_of(import.file);
+                import.file = ext.file_of(import.file);
                 self.extern_ffi_imports.insert(def, import);
             }
             self.extern_functions.push(function);
@@ -543,7 +684,7 @@ impl<'tcx> Elaborator<'_, 'tcx> {
         self.extern_ffi_preludes
             .extend(parsed.ffi_preludes.iter().map(|prelude| {
                 let mut prelude = prelude.clone();
-                prelude.file = file_of(prelude.file);
+                prelude.file = ext.file_of(prelude.file);
                 prelude
             }));
         // Transform metadata of shipped bodies is not carried yet —
@@ -1041,7 +1182,6 @@ impl<'tcx> Remapper<'_, '_, 'tcx> {
 mod tests {
     use std::sync::Arc;
 
-    use reussir_syntax::Interner as _;
     use reussir_syntax::source::FileId;
 
     use super::*;
@@ -1127,13 +1267,13 @@ mod tests {
                 })
                 .collect();
             let mut elab = Elaborator::new(tcx, &interner);
-            elab.declare_extern_package(
+            elab.declare_extern_packages(
                 &mut keys,
-                &ExternPackage {
+                &[ExternPackage {
                     name: "dep",
                     parsed: &parsed,
                     files: &[],
-                },
+                }],
             );
             elab.run_package(&files);
             f(&elab);
@@ -1205,13 +1345,13 @@ mod tests {
             let program = surface::program(&parse.root);
             let mut elab = Elaborator::new(tcx, &interner);
             let source_file = FileId::from_index(7);
-            elab.declare_extern_package(
+            elab.declare_extern_packages(
                 &mut keys,
-                &ExternPackage {
+                &[ExternPackage {
                     name: "core",
                     parsed: &parsed,
                     files: &[source_file],
-                },
+                }],
             );
             elab.run_package(&[PackageFile {
                 file: FileId::ROOT,
@@ -1272,13 +1412,13 @@ mod tests {
             let mut keys = interner.clone();
             let mut elab = Elaborator::new(tcx, &interner);
             let mapped_file = FileId::from_index(17);
-            elab.declare_extern_package(
+            elab.declare_extern_packages(
                 &mut keys,
-                &ExternPackage {
+                &[ExternPackage {
                     name: "core",
                     parsed: &parsed,
                     files: &[mapped_file],
-                },
+                }],
             );
             for former in [FormerItem::DevArray, FormerItem::DefaultPlacement] {
                 let item = LangItem::Former(former);
@@ -1393,29 +1533,6 @@ mod tests {
                 );
             },
         );
-    }
-
-    /// Loading the same package twice re-registers nothing: trait defs
-    /// unify by path and impls dedupe by their method defs.
-    #[test]
-    fn twice_loaded_trait_packages_are_idempotent() {
-        with_tcx(|tcx| {
-            let parsed = dep_interface(tcx, TRAIT_DEP);
-            let interner = Arc::new(reussir_syntax::new_threaded_interner());
-            let mut keys = interner.clone();
-            let mut elab = Elaborator::new(tcx, &interner);
-            let ext = ExternPackage {
-                name: "dep",
-                parsed: &parsed,
-                files: &[],
-            };
-            elab.declare_extern_package(&mut keys, &ext);
-            let (traits, impls) = (elab.traits.traits_len(), elab.traits.impls_len());
-            elab.declare_extern_package(&mut keys, &ext);
-            assert_eq!(elab.traits.traits_len(), traits, "traits re-registered");
-            assert_eq!(elab.traits.impls_len(), impls, "impls re-registered");
-            assert!(!elab.has_errors(), "{:#?}", elab.reports);
-        });
     }
 
     const DEP: &str = "pub struct Point { pub x: i64, pub y: i64 }\n\
@@ -1609,13 +1726,13 @@ mod tests {
             let interner = Arc::new(reussir_syntax::new_threaded_interner());
             let mut keys = interner.clone();
             let mut elab = Elaborator::new(tcx, &interner);
-            elab.declare_extern_package(
+            elab.declare_extern_packages(
                 &mut keys,
-                &ExternPackage {
+                &[ExternPackage {
                     name: "dep",
                     parsed: &parsed,
                     files: &[],
-                },
+                }],
             );
             assert!(
                 elab.reports
@@ -1630,6 +1747,36 @@ mod tests {
         });
     }
 
+    /// Without the error, the consumer would use an empty layout for `Square`.
+    #[test]
+    fn an_item_that_its_package_does_not_have_reports() {
+        with_tcx(|tcx| {
+            let parse = |text| crate::semi::hir::build::parse_program(tcx, text).expect("parse");
+            let shape = parse("pub [shared] struct #shape::Circle { \"radius\": i64 };");
+            let geom = parse(
+                "pub [shared] struct #geom::Holder { \"c\": #shape::Circle, \"s\": #shape::Square };",
+            );
+            let interner = Arc::new(reussir_syntax::new_threaded_interner());
+            let mut keys = interner.clone();
+            let mut elab = Elaborator::new(tcx, &interner);
+            let package = |name, parsed| ExternPackage {
+                name,
+                parsed,
+                files: &[],
+            };
+            elab.declare_extern_packages(
+                &mut keys,
+                &[package("geom", &geom), package("shape", &shape)],
+            );
+            let messages: Vec<_> = elab.reports.iter().map(|r| r.message.as_str()).collect();
+            assert_eq!(
+                messages,
+                ["cannot find `shape::Square`, which package `geom` needs; \
+                  the interfaces of `geom` and `shape` do not match"]
+            );
+        });
+    }
+
     #[test]
     fn extern_boundless_dump_still_loads() {
         with_tcx(|tcx| {
@@ -1638,13 +1785,13 @@ mod tests {
             let interner = Arc::new(reussir_syntax::new_threaded_interner());
             let mut keys = interner.clone();
             let mut elab = Elaborator::new(tcx, &interner);
-            elab.declare_extern_package(
+            elab.declare_extern_packages(
                 &mut keys,
-                &ExternPackage {
+                &[ExternPackage {
                     name: "dep",
                     parsed: &parsed,
                     files: &[],
-                },
+                }],
             );
             assert!(elab.reports.is_empty(), "{:#?}", elab.reports);
             let id = &elab.extern_functions[0];
@@ -1862,13 +2009,13 @@ mod tests {
                 let interner = Arc::new(reussir_syntax::new_threaded_interner());
                 let mut keys = interner.clone();
                 let mut elab = Elaborator::new(tcx, &interner);
-                elab.declare_extern_package(
+                elab.declare_extern_packages(
                     &mut keys,
-                    &ExternPackage {
+                    &[ExternPackage {
                         name: "dep",
                         parsed: &parsed,
                         files,
-                    },
+                    }],
                 );
                 check(&elab);
             };

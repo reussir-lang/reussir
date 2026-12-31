@@ -1,0 +1,57 @@
+// An interface has only the items that its own package declares. The package
+// `geom` uses a trait and a type of the package `shape`, and this file uses
+// both packages.
+
+// RUN: %rrc --package-root %S/extern_own_items/shape --package-name shape --emit rri -o %t.shape.rri
+// RUN: %rrc --package-root %S/extern_own_items/geom --package-name geom --extern shape=%t.shape.rri \
+// RUN:   --emit rri -o %t.geom.rri
+// RUN: %FileCheck %s --check-prefix=OWN < %t.geom.rri
+// RUN: %FileCheck %s --check-prefix=FOREIGN < %t.geom.rri
+
+// An impl ships with the package that has the impl block. Its trait or its
+// self type can belong to a dependency.
+// OWN: struct #geom::Point
+// OWN: pub trait #geom::Area
+// OWN: impl #shape::Digest::<#geom::Point>
+// OWN: impl #geom::Area::<#shape::Square>
+// OWN: pub fn #geom::total<{{.*}} (T): shape::Digest>
+
+// FOREIGN-NOT: struct #shape::
+// FOREIGN-NOT: trait #shape::
+// FOREIGN-NOT: impl #shape::Digest::<#shape::Square>
+// FOREIGN-NOT: impl #shape::Digest::<i64>
+
+// The order of the interfaces has no effect.
+// RUN: %rrc %s --package-name app --extern shape=%t.shape.rri --extern geom=%t.geom.rri \
+// RUN:   --emit mir --no-source-locations -o %t.mir
+// RUN: %rrc %s --package-name app --extern geom=%t.geom.rri --extern shape=%t.shape.rri \
+// RUN:   --emit mir --no-source-locations -o %t.reverse.mir
+// RUN: diff %t.mir %t.reverse.mir
+// RUN: %FileCheck %s --check-prefix=MIR < %t.mir
+
+// MIR-DAG: pub fn @{{.*}}4geom5total{{.*}}(v0 (a): #geom::Point, v1 (b): #geom::Point) -> i64 {
+// MIR-DAG: pub fn @{{.*}}4geom5total{{.*}}(v0 (a): i64, v1 (b): i64) -> i64 {
+// MIR-DAG: pub fn @{{.*}}4geom{{.*}}4Area6Square4area(v0 (self): #shape::Square) -> i64;
+
+// A consumer must load all transitive dependencies. There is one error for
+// each missing package, although two interfaces need it.
+// RUN: %rrc --package-root %S/extern_own_items/geom --package-name twin --extern shape=%t.shape.rri \
+// RUN:   --emit rri -o %t.twin.rri
+// RUN: %not %rrc %s --package-name app --extern geom=%t.geom.rri --extern twin=%t.twin.rri \
+// RUN:   --emit mir -o - 2>&1 | %FileCheck %s --check-prefix=MISSING
+
+// MISSING-NOT: error
+// MISSING: error: cannot find package `shape`, which package `geom` needs; add `--extern shape=...`
+// MISSING-NOT: error
+
+pub fn points(p: geom::Point) -> i64 {
+    geom::total(p, geom::Point { x: 1, y: 2 })
+}
+
+pub fn numbers(x: i64) -> i64 {
+    geom::total(x, x)
+}
+
+pub fn area(s: shape::Square) -> i64 {
+    s.area()
+}

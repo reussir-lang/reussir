@@ -587,10 +587,10 @@ pub struct Elaborator<'a, 'tcx> {
     pub imports: Vec<ImportBinding>,
     pub generics: Vec<GenericInfo>,
     pub strings: StringUniqifier,
-    /// Heads of loaded extern packages ([`Elaborator::declare_extern_package`]):
-    /// a reference path led by one resolves in that package's table only —
-    /// never module-relatively — so an extern head and a local module cannot
-    /// shadow one another.
+    /// Heads of loaded extern packages
+    /// ([`Elaborator::declare_extern_packages`]): a reference path led by one
+    /// resolves in that package's table only — never module-relatively — so an
+    /// extern head and a local module cannot shadow one another.
     pub extern_heads: FxHashSet<TokenKey>,
     /// Extern-owned defs and the package head that owns each. The `pub` gate
     /// keys on this, and the HIR dump excludes these
@@ -1694,11 +1694,15 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         segments: &[TokenKey],
         span: Option<Span>,
     ) -> Option<TraitId> {
-        let def = self.defs.lookup_trait(segments).map(|def| match segments {
-            [_] => self.lang.override_builtin(def, &self.traits),
-            _ => def,
-        });
-        let Some(def) = def else {
+        let trait_id = self
+            .defs
+            .lookup_trait(segments)
+            .map(|def| match segments {
+                [_] => self.lang.override_builtin(def, &self.traits),
+                _ => def,
+            })
+            .and_then(|def| self.traits.trait_by_def(def));
+        if trait_id.is_none() {
             let shown = segments
                 .iter()
                 .map(|&s| self.sym(s))
@@ -1710,13 +1714,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 String::new()
             };
             self.error(span, format!("unknown trait bound `{shown}`{hint}"));
-            return None;
-        };
-        Some(
-            self.traits
-                .trait_by_def(def)
-                .expect("every trait-namespace def has a TraitDb entry"),
-        )
+        }
+        trait_id
     }
 
     fn resolve_bounds(&mut self, bounds: &[surface::TraitRef], span: Option<Span>) -> Vec<TraitId> {

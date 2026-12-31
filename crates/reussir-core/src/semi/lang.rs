@@ -706,8 +706,7 @@ impl LangItems {
     }
 
     /// Bind `item` to `def`. `Err` returns the prior declaration for the
-    /// duplicate diagnostic (re-declaring the *same* def is idempotent —
-    /// the same interface loaded twice).
+    /// duplicate diagnostic (re-declaring the *same* def is idempotent).
     pub fn declare(&mut self, item: LangItem, def: DefId) -> Result<(), DefId> {
         match self.get(item) {
             None => {
