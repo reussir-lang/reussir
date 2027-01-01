@@ -37,7 +37,7 @@ use crate::ir::{IrVisitable, IrVisitor};
 use crate::semi::hir::Function;
 use crate::semi::resolve::DefKind;
 use crate::semi::traits::{ImplDef, ImplId, TraitDb, TraitDef, TraitId};
-use crate::semi::ty::{DefId, GenericId, Ty, TyCtxt, TyKind};
+use crate::semi::ty::{DefId, GenericId, Ty, TyKind};
 use crate::surface::Visibility;
 use crate::utils::string::StringToken;
 
@@ -57,8 +57,9 @@ fn exportable(input: &MonoInput<'_, '_>, t: &TraitDef<'_>) -> bool {
 /// the package of its trait or of its self type, and no dependency can name an
 /// item of this package.
 fn declares_impl(input: &MonoInput<'_, '_>, db: &TraitDb<'_, '_>, imp: &ImplDef<'_>) -> bool {
-    input.declares(db.trait_def(imp.trait_ref.trait_id).def)
-        || matches!(*imp.self_ty.kind(), TyKind::Record { def, .. } if input.declares(def))
+    !imp.compiler_provided()
+        && (input.declares(db.trait_def(imp.trait_ref.trait_id).def)
+            || matches!(*imp.self_ty.kind(), TyKind::Record { def, .. } if input.declares(def)))
 }
 
 /// The `.rri` format integer, bumped on any change to the textual grammar or
@@ -222,11 +223,6 @@ impl<'a, 'tcx> Exports<'_, 'a, 'tcx> {
 
 impl<'ir, 'tcx: 'ir> IrVisitor<'ir, 'tcx> for Exports<'_, '_, 'tcx> {
     type Break = Infallible;
-    type Context = TyCtxt<'tcx>;
-
-    fn tcx(&self) -> &Self::Context {
-        self.input.tcx
-    }
 
     fn visit_ty(&mut self, ty: Ty<'tcx>) -> ControlFlow<Self::Break> {
         if self.types.insert(ty) {
@@ -273,6 +269,32 @@ mod tests {
     use super::*;
     use crate::semi::elaborate;
     use crate::{surface, with_tcx};
+
+    #[test]
+    fn comparison_impls_stay_in_the_compiler() {
+        let source = r#"
+            #[lang("partial_eq")]
+            pub trait PartialEq { fn eq(self: Self, other: Self) -> bool; }
+        "#;
+        with_tcx(|tcx| {
+            let interner = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
+            let parse = reussir_syntax::parse_with_interner(source, interner.clone());
+            assert!(parse.ok(), "{:#?}", parse.errors);
+            let prog = surface::program(&parse.root);
+            let elab = elaborate(tcx, &prog, &interner);
+            assert!(!elab.has_errors(), "{:#?}", elab.reports);
+            let input = elab.mono_input();
+            let db = input.traits.db.unwrap();
+            let closure = export_closure(&input);
+            assert!(db.impls().any(|imp| {
+                imp.compiler_provided()
+                    && closure
+                        .traits
+                        .contains(&db.trait_def(imp.trait_ref.trait_id).def)
+            }));
+            assert!(closure.impls.is_empty());
+        });
+    }
 
     #[test]
     fn export_follows_bounds_on_records_methods_and_impls() {
