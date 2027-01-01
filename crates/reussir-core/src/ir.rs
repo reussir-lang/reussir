@@ -117,8 +117,7 @@ pub trait IrFolder<'tcx>: Sized {
     }
 
     fn fold_const_seq(&mut self, values: &'tcx [ConstValue<'tcx>]) -> &'tcx [ConstValue<'tcx>] {
-        let folded = values.to_vec().fold_with(self);
-        self.tcx().alloc(folded).as_slice()
+        values.super_fold_with(self)
     }
 
     fn fold_ty(&mut self, ty: Ty<'tcx>) -> Ty<'tcx> {
@@ -139,19 +138,24 @@ pub trait IrFolder<'tcx>: Sized {
 }
 
 macro_rules! leaf {
-    ($ty:ty, $visit:ident, $fold:ident) => {
+    ($ty:ty $(, $visit:ident, $fold:ident)?) => {
         impl<'ir, 'tcx: 'ir> IrVisitable<'ir, 'tcx> for $ty {
-            fn super_visit_with<V: IrVisitor<'ir, 'tcx>>(
-                &'ir self,
-                v: &mut V,
-            ) -> ControlFlow<V::Break> {
-                v.$visit(*self)
+            $(
+                fn visit_with<V: IrVisitor<'ir, 'tcx>>(&'ir self, v: &mut V) -> ControlFlow<V::Break> {
+                    v.$visit(*self)
+                }
+            )?
+            fn super_visit_with<V: IrVisitor<'ir, 'tcx>>(&'ir self, _: &mut V) -> ControlFlow<V::Break> {
+                ControlFlow::Continue(())
             }
         }
         impl<'tcx> IrFoldable<'tcx> for $ty {
-            fn super_fold_with<F: IrFolder<'tcx>>(self, f: &mut F) -> Self {
-                f.$fold(self)
-            }
+            $(
+                fn fold_with<F: IrFolder<'tcx>>(self, f: &mut F) -> Self {
+                    f.$fold(self)
+                }
+            )?
+            fn super_fold_with<F: IrFolder<'tcx>>(self, _: &mut F) -> Self { self }
         }
     };
 }
@@ -163,28 +167,14 @@ leaf!(DefId, visit_def, fold_def);
 leaf!(StringToken, visit_string, fold_string);
 
 // Metadata in tuples with IR fields.
-macro_rules! metadata {
-    ($($ty:ty),*) => {$(
-        impl<'ir, 'tcx: 'ir> IrVisitable<'ir, 'tcx> for $ty {
-            fn super_visit_with<V: IrVisitor<'ir, 'tcx>>(&'ir self, _: &mut V) -> ControlFlow<V::Break> {
-                ControlFlow::Continue(())
-            }
-        }
-        impl<'tcx> IrFoldable<'tcx> for $ty {
-            fn super_fold_with<F: IrFolder<'tcx>>(self, _: &mut F) -> Self { self }
-        }
-    )*};
-}
-metadata!(
-    bool,
-    u32,
-    Integer,
-    TokenKey,
-    Visibility,
-    hir::VarId,
-    hir::IntRange<'tcx>,
-    String
-);
+leaf!(bool);
+leaf!(u32);
+leaf!(Integer);
+leaf!(TokenKey);
+leaf!(Visibility);
+leaf!(hir::VarId);
+leaf!(hir::IntRange<'tcx>);
+leaf!(String);
 
 impl<'tcx> IrFoldable<'tcx> for &'tcx Integer {
     fn super_fold_with<F: IrFolder<'tcx>>(self, _: &mut F) -> Self {
@@ -193,8 +183,12 @@ impl<'tcx> IrFoldable<'tcx> for &'tcx Integer {
 }
 
 impl<'tcx> IrFoldable<'tcx> for &'tcx [ConstValue<'tcx>] {
-    fn super_fold_with<F: IrFolder<'tcx>>(self, folder: &mut F) -> Self {
+    fn fold_with<F: IrFolder<'tcx>>(self, folder: &mut F) -> Self {
         folder.fold_const_seq(self)
+    }
+    fn super_fold_with<F: IrFolder<'tcx>>(self, folder: &mut F) -> Self {
+        let values = self.to_vec().fold_with(folder);
+        folder.tcx().alloc(values).as_slice()
     }
 }
 
@@ -358,6 +352,7 @@ mod tests {
                 self.0
             }
             fn fold_ty(&mut self, ty: Ty<'tcx>) -> Ty<'tcx> {
+                assert_eq!(ty.super_fold_with(self), ty);
                 if ty == self.0.mk_bool() {
                     self.0.mk_char()
                 } else {
