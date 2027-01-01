@@ -248,6 +248,19 @@ pub fn ifrt_hlo_sharding<'c>(array: Type<'c>) -> Option<melior::ir::Attribute<'c
     }
 }
 
+/// Creates a 1D Shardy mesh attribute `<["d"=num_devices]>`.
+pub fn sdy_mesh<'c>(context: &'c Context, num_devices: i64) -> Option<melior::ir::Attribute<'c>> {
+    let raw = unsafe { sys::reussirSdyMeshAttrGet(context.to_raw(), num_devices) };
+    (!raw.ptr.is_null()).then(|| unsafe { melior::ir::Attribute::from_raw(raw) })
+}
+
+/// Converts an `!ifrt.array` sharding to a closed `#sdy.sharding` attribute.
+pub fn ifrt_sdy_sharding<'c>(array: Type<'c>, mesh: &str) -> Option<melior::ir::Attribute<'c>> {
+    let mesh = melior::StringRef::new(mesh).to_raw();
+    let raw = unsafe { sys::reussirIfrtArrayGetSdySharding(array.to_raw(), mesh) };
+    (!raw.ptr.is_null()).then(|| unsafe { melior::ir::Attribute::from_raw(raw) })
+}
+
 /// Creates a `!reussir.array<shape x element>` type.
 pub fn array<'c>(shape: &[i64], element: Type<'c>) -> Type<'c> {
     unsafe {
