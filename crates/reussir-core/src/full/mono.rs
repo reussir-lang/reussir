@@ -2327,7 +2327,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             }
             TyKind::Nullable(inner) => self.note_records(inner),
             TyKind::Cell { elem: inner, .. } => self.note_records(inner),
-            TyKind::Arc(inner) => self.note_records(inner),
+            TyKind::Arc(inner) | TyKind::ConstSeq(inner) => self.note_records(inner),
             TyKind::DevArray {
                 elem, placement, ..
             } => {
@@ -2617,7 +2617,9 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             }
             TyKind::Nullable(inner) => self.discover_records(inner, span, worklist),
             TyKind::Cell { elem: inner, .. } => self.discover_records(inner, span, worklist),
-            TyKind::Arc(inner) => self.discover_records(inner, span, worklist),
+            TyKind::Arc(inner) | TyKind::ConstSeq(inner) => {
+                self.discover_records(inner, span, worklist)
+            }
             TyKind::DevArray {
                 elem, placement, ..
             } => {
