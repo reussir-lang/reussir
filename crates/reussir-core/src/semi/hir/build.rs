@@ -24,10 +24,10 @@ use smallvec::SmallVec;
 
 use crate::intrinsic::{ArrayFn, TensorFn};
 use crate::ir_lex::lex;
+use crate::ir_raw::Build;
 use crate::ir_table::{
     Entries, NameId, PathId, PerEntry, Segments, TableBuilder, Tables, TokenId, TyId,
 };
-use crate::semi::const_eval::ConstValue;
 use crate::semi::ctxt::{
     DefaultCap, FfiImport, FfiPrelude, Record, RecordFields, TrampolineRoot, TransformScript,
     Variant,
@@ -42,7 +42,7 @@ use crate::semi::hir::{
 };
 use crate::semi::resolve::{DefKind, DefTable};
 use crate::semi::traits::{ImplId, TraitDb, TraitId};
-use crate::semi::ty::{DefId, Flexivity, FpTy, GenericId, IntTy, Ty, TyCtxt, TyKind};
+use crate::semi::ty::{DefId, GenericId, Ty, TyCtxt, TyKind};
 use crate::surface::{self, RecordKind};
 use crate::utils::string::StringToken;
 
@@ -1018,163 +1018,6 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
         }
     }
 
-    fn const_value(&mut self, value: &raw::ConstValue) -> ConstValue<'tcx> {
-        match value {
-            raw::ConstValue::Scalar(scalar) => ConstValue::Scalar(scalar.clone()),
-            raw::ConstValue::Seq { elem, elems } => ConstValue::Seq {
-                elem: self.ty(*elem),
-                elems: elems.iter().map(|e| self.const_value(e)).collect(),
-            },
-            raw::ConstValue::Record {
-                path,
-                variant,
-                fields,
-            } => match self.item_def(DefKind::Record, *path) {
-                Some(def) => ConstValue::Record {
-                    def,
-                    variant: *variant,
-                    fields: fields.iter().map(|f| self.const_value(f)).collect(),
-                },
-                None => ConstValue::Seq {
-                    elem: self.tcx.mk_unit(),
-                    elems: Vec::new(),
-                },
-            },
-        }
-    }
-
-    fn ty(&mut self, id: TyId) -> Ty<'tcx> {
-        if let Some(&Some(ty)) = self.made.tys.get(id.index()) {
-            return ty;
-        }
-        if id.index() >= self.ty_limit {
-            self.fail(format!(
-                "type {} is not in the table or comes after its use",
-                id.index()
-            ));
-            return self.tcx.mk_unit();
-        }
-        let entry = match self.tables.ty(id) {
-            Ok(entry) => entry,
-            Err(error) => {
-                self.fail(error);
-                return self.tcx.mk_unit();
-            }
-        };
-        let limit = std::mem::replace(&mut self.ty_limit, id.index());
-        let ty = self.new_ty(&entry);
-        self.ty_limit = limit;
-        self.made.tys[id.index()] = Some(ty);
-        if ty.any(&mut |ty| matches!(ty.kind(), TyKind::Generic(_))) {
-            self.open_tys.push(id);
-        }
-        ty
-    }
-
-    /// Make one entry of the type table.
-    fn new_ty(&mut self, t: &raw::Ty) -> Ty<'tcx> {
-        match t {
-            raw::Ty::Signed(w) => self.tcx.mk_int(IntTy::Signed(*w)),
-            raw::Ty::Unsigned(w) => self.tcx.mk_int(IntTy::Unsigned(*w)),
-            raw::Ty::Ieee(w) => self.tcx.mk_fp(FpTy::Ieee(*w)),
-            raw::Ty::BFloat16 => self.tcx.mk_fp(FpTy::BFloat16),
-            raw::Ty::Bool => self.tcx.mk_bool(),
-            raw::Ty::Str => self.tcx.mk_str(),
-            raw::Ty::Char => self.tcx.mk_char(),
-            raw::Ty::Unit => self.tcx.mk_unit(),
-            raw::Ty::Tuple(fields) => {
-                let fields = self.tys(fields);
-                self.tcx.mk_tuple(&fields)
-            }
-            raw::Ty::Bottom => self.tcx.mk(TyKind::Bottom),
-            raw::Ty::Generic(position) => match self.scope.get(*position as usize) {
-                Some(&generic) => self.tcx.mk_generic(generic),
-                None => {
-                    self.fail(format!(
-                        "type parameter {position} is not in the list of its item"
-                    ));
-                    self.tcx.mk_unit()
-                }
-            },
-            raw::Ty::Assoc { path, args, name } => {
-                let Some(trait_def) = self.item_def(DefKind::Trait, *path) else {
-                    return self.tcx.mk_unit();
-                };
-                let args = self.tys(args);
-                self.tcx.mk_assoc(trait_def, self.key(*name), &args)
-            }
-            raw::Ty::Nullable(inner) => {
-                let inner = self.ty(*inner);
-                self.tcx.mk_nullable(inner)
-            }
-            raw::Ty::ConstSeq(elem) => {
-                let elem = self.ty(*elem);
-                self.tcx.mk_const_seq(elem)
-            }
-            raw::Ty::BigInt(b) => self.tcx.mk(TyKind::BigInt(*b)),
-            raw::Ty::Cell { inner, kind } => {
-                let inner = self.ty(*inner);
-                self.tcx.mk_cell(inner, *kind)
-            }
-            raw::Ty::Arc(inner) => {
-                let inner = self.ty(*inner);
-                self.tcx.mk_arc(inner)
-            }
-            raw::Ty::Record { cap, path, args } => {
-                let Some(def) = self.item_def(DefKind::Record, *path) else {
-                    return self.tcx.mk_unit();
-                };
-                let args = self.tys(args);
-                self.tcx.mk_record(def, &args, flexivity(*cap))
-            }
-            raw::Ty::Closure { params, ret } => {
-                let params = self.tys(params);
-                let ret = self.ty(*ret);
-                self.tcx.mk_closure(&params, ret)
-            }
-            raw::Ty::Array { elem, dims } => {
-                let elem = self.ty(*elem);
-                self.tcx.mk_array(elem, dims)
-            }
-            raw::Ty::DefaultPlacement => self.tcx.mk(TyKind::DefaultPlacement),
-            raw::Ty::GenericAddrSpace => self.tcx.mk(TyKind::GenericAddrSpace),
-            raw::Ty::Simd {
-                elem,
-                dims,
-                scalable,
-            } => {
-                let elem = self.ty(*elem);
-                self.tcx.mk_simd(elem, dims, *scalable)
-            }
-            raw::Ty::Ptr { space, kind } => {
-                let space = self.ty(*space);
-                self.tcx.mk_ptr(space, *kind)
-            }
-            raw::Ty::DevArray {
-                elem,
-                dims,
-                placement,
-            } => {
-                let elem = self.ty(*elem);
-                let placement = placement.map(|p| self.ty(p));
-                self.tcx.mk_devarray(elem, dims, placement)
-            }
-            raw::Ty::Token => self.tcx.mk(TyKind::Token),
-            raw::Ty::Future(payloads) => {
-                let payloads = self.tys(payloads);
-                self.tcx.mk_future(&payloads)
-            }
-            raw::Ty::Tensor { elem, dims } => {
-                let elem = self.ty(*elem);
-                self.tcx.mk_tensor(elem, dims)
-            }
-        }
-    }
-
-    fn tys(&mut self, ids: &[TyId]) -> Vec<Ty<'tcx>> {
-        ids.iter().map(|&id| self.ty(id)).collect()
-    }
-
     fn boxed(&mut self, e: &raw::Expr) -> Box<Expr<'tcx>> {
         Box::new(self.expr(e))
     }
@@ -1546,12 +1389,64 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
     }
 }
 
-fn flexivity(c: raw::Cap) -> Flexivity {
-    match c {
-        raw::Cap::None => Flexivity::Irrelevant,
-        raw::Cap::Flex => Flexivity::Flex,
-        raw::Cap::Rigid => Flexivity::Rigid,
-        raw::Cap::Regional => Flexivity::Regional,
+impl<'tcx, S: Space> Build<'tcx> for Builder<'_, 'tcx, S> {
+    type Param = u32;
+    type TraitPath = PathId;
+
+    fn tcx(&self) -> &TyCtxt<'tcx> {
+        self.tcx
+    }
+
+    fn lookup_record(&mut self, path: PathId) -> Option<DefId> {
+        self.item_def(DefKind::Record, path)
+    }
+
+    fn param_ty(&mut self, position: u32) -> Ty<'tcx> {
+        match self.scope.get(position as usize) {
+            Some(&generic) => self.tcx.mk_generic(generic),
+            None => {
+                self.fail(format!(
+                    "type parameter {position} is not in the list of its item"
+                ));
+                self.tcx.mk_unit()
+            }
+        }
+    }
+
+    fn assoc_ty(&mut self, path: PathId, args: &[TyId], name: NameId) -> Ty<'tcx> {
+        let Some(trait_def) = self.item_def(DefKind::Trait, path) else {
+            return self.tcx.mk_unit();
+        };
+        let args = self.tys(args);
+        self.tcx.mk_assoc(trait_def, self.key(name), &args)
+    }
+
+    fn ty(&mut self, id: TyId) -> Ty<'tcx> {
+        if let Some(&Some(ty)) = self.made.tys.get(id.index()) {
+            return ty;
+        }
+        if id.index() >= self.ty_limit {
+            self.fail(format!(
+                "type {} is not in the table or comes after its use",
+                id.index()
+            ));
+            return self.tcx.mk_unit();
+        }
+        let entry = match self.tables.ty(id) {
+            Ok(entry) => entry,
+            Err(error) => {
+                self.fail(error);
+                return self.tcx.mk_unit();
+            }
+        };
+        let limit = std::mem::replace(&mut self.ty_limit, id.index());
+        let ty = self.table_ty(&entry);
+        self.ty_limit = limit;
+        self.made.tys[id.index()] = Some(ty);
+        if ty.any(&mut |ty| matches!(ty.kind(), TyKind::Generic(_))) {
+            self.open_tys.push(id);
+        }
+        ty
     }
 }
 
