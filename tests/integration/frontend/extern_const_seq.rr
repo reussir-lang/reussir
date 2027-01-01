@@ -1,0 +1,22 @@
+// A function body from a different package can have a constant sequence of
+// records. Each record is a record of that package.
+
+// RUN: %rrc --package-root %S/extern_const_seq_dep --package-name dep --emit rri -o %t.rri
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit mir --ir-format text --no-source-locations -o %t.mir
+// RUN: %FileCheck %s < %t.mir
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit obj -o %t.o
+
+// CHECK-DAG: ConstSeq[#dep::Tile{8}, #dep::Tile{9}] : ConstSeq<#dep::Tile>
+// CHECK-DAG: ConstSeq[ConstSeq[#dep::Shape#0(), #dep::Shape#1(#dep::Tile{7})] : ConstSeq<#dep::Shape>] : ConstSeq<ConstSeq<#dep::Shape>>
+
+pub fn first() -> i64 {
+    core::intrinsic::const_seq::get(dep::tiles(), 0).n
+}
+
+pub fn second() -> i64 {
+    let row = core::intrinsic::const_seq::get(dep::shapes(), 0);
+    match core::intrinsic::const_seq::get(row, 1) {
+        dep::Shape::Point => 0,
+        dep::Shape::Line(tile) => tile.n,
+    }
+}
