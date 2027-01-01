@@ -261,9 +261,12 @@ impl<'tcx> Elaborator<'_, 'tcx> {
         // Record items. After the traits above: a record binder's bounds may
         // name a trait this same interface declares (`struct Holder<T :
         // dep::Digest>`), and `remap_generics` resolves every bound through
-        // the TraitDb.
-        for (pdef, rec) in &parsed.records {
-            let def = defs[pdef.0 as usize];
+        // the TraitDb. The loop makes the generic ids that a print of this
+        // package contains, so it must not follow the order of the hash map.
+        let mut records: Vec<_> = parsed.records.values().collect();
+        records.sort_by_cached_key(|rec| parsed.defs.path(rec.def).display(&parsed.names));
+        for rec in records {
+            let def = defs[rec.def.0 as usize];
             let generics =
                 self.remap_generics(&rec.ty_params, &keys, &parsed.generic_bounds, interner);
             let remap = Remapper {
@@ -1134,6 +1137,25 @@ mod tests {
             );
             elab.run_package(&files);
             f(&elab);
+        });
+    }
+
+    #[test]
+    fn generics_of_records_are_numbered_in_path_order() {
+        let source: String = ('a'..='p')
+            .rev()
+            .map(|name| format!("pub struct R{name}<T> {{ x: T }}\n"))
+            .collect();
+        check_with_dep(&source, &[], |elab| {
+            let mut records: Vec<_> = elab
+                .records
+                .values()
+                .map(|rec| (rec.ty_params[0].1.0, elab.defs.path(rec.def)))
+                .collect();
+            records.sort_by_key(|(id, _)| *id);
+            let paths = records.iter().map(|(_, path)| path.display(elab.resolver));
+            assert_eq!(records.len(), 16);
+            assert!(paths.is_sorted());
         });
     }
 
