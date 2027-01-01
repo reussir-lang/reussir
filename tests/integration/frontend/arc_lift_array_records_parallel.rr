@@ -1,0 +1,96 @@
+// One `Arc` record with an array of records and a tree of arrays, shared
+// across OS threads. Each thread reads every element many times and writes
+// to the shared array, which makes a copy that retains each element. The
+// main thread keeps no reference, so a worker thread frees the record. The
+// sanitizer leg reports a count that is not atomic as a race
+// (*agentic-note*: design-thread-safety-s3-5).
+
+// REQUIRES: openmp
+// RUN: %rrc %s -o %t.o --relocation-mode pic
+// RUN: %cc %openmp_flags %t.o %S/arc_lift_array_records_parallel.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.exe | %FileCheck %s
+// RUN: %rrc %s -o %t.opt.o --relocation-mode pic -Oaggressive
+// RUN: %cc %openmp_flags %t.opt.o %S/arc_lift_array_records_parallel.c -o %t.opt.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe | %FileCheck %s
+
+// CHECK: shared Arc arrays: 1096040
+
+import core::intrinsic::array;
+
+pub struct Label { id: i64 }
+pub enum Node { Leaf(Label), Branch([Node; 2]) }
+pub struct Config { labels: [Label; 4], tree: Node }
+
+fn label(n: i64) -> Arc<Label> { Arc<Label> { id: n } }
+fn leaf(n: i64) -> Arc<Node> { Arc<Node>::Leaf(label(n)) }
+
+fn pair(l: Arc<Node>, r: Arc<Node>) -> Arc<Node> {
+    Arc<Node>::Branch(array::set(array::splat<Arc<[Node; 2]>>(l), 1, r))
+}
+
+pub fn make() -> Arc<Config> {
+    let a = array::splat<Arc<[Label; 4]>>(label(1));
+    let b = array::set(a, 1, label(2));
+    let c = array::set(b, 2, label(3));
+    Arc<Config> {
+        labels: array::set(c, 3, label(4)),
+        tree: pair(pair(leaf(5), leaf(6)), leaf(7))
+    }
+}
+extern "C" trampoline "make_ffi" = make;
+
+// Splits one reference into two, so that each thread owns one.
+pub struct [value] Pair { keep: Arc<Config>, extra: Arc<Config> }
+
+pub fn dup(c: Arc<Config>) -> Pair {
+    Pair { keep: c, extra: c }
+}
+extern "C" trampoline "dup_ffi" = dup;
+
+fn sum_labels(a: Arc<[Label; 4]>, i: i64, acc: i64) -> i64 {
+    if i < 4 {
+        sum_labels(a, i + 1, acc + array::get(a, i).id)
+    } else {
+        acc
+    }
+}
+
+fn sum_tree(n: Arc<Node>) -> i64 {
+    match n {
+        Node::Leaf(l) => l.id,
+        Node::Branch(kids) => sum_tree(array::get(kids, 0)) + sum_tree(array::get(kids, 1))
+    }
+}
+
+// Reads each element. Each read retains the element box, and the end of the
+// function releases it. The sum is 10 + 18.
+fn read_all(c: Arc<Config>) -> i64 {
+    sum_labels(c.labels, 0, 0) + sum_tree(c.tree)
+}
+
+// A write to the shared array makes a copy: the copy retains each element
+// that the other threads use at the same time. The sum is 100 + 2 + 3 + 4.
+fn replaced(c: Arc<Config>, n: i64) -> i64 {
+    sum_labels(array::set(c.labels, 0, label(n)), 0, 0)
+}
+
+fn go(c: Arc<Config>, n: i64, acc: i64) -> i64 {
+    if n > 0 {
+        go(c, n - 1, acc + read_all(c) + replaced(c, 100))
+    } else {
+        acc
+    }
+}
+
+// Keeps the array after the release of the record: a different thread can
+// release its reference to the record first.
+fn tail(c: Arc<Config>) -> i64 {
+    let a = c.labels;
+    sum_labels(a, 0, 0)
+}
+
+// Consumes the reference of the thread.
+pub fn worker(c: Arc<Config>, steps: i64) -> i64 {
+    go(c, steps, 0) + tail(c)
+}
+extern "C" trampoline "worker_ffi" = worker;

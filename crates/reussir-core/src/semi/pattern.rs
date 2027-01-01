@@ -982,7 +982,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             }
             _ => (Ctor::Product, None, decl.struct_form()),
         };
-        let types = self.pattern_field_types(&record, args, ty, variant, arced);
+        let types = self.pattern_field_types(&record, args, ty, variant, arced, span);
         let (indices, _) =
             self.match_ctor_fields(path.basename, form, &types, CtorUse::Pattern(ctor), span);
         let private = !self.may_access_private_fields(def);
@@ -1023,6 +1023,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         ty: Ty<'tcx>,
         variant: Option<usize>,
         arced: bool,
+        span: Option<Span>,
     ) -> Vec<(Option<reussir_syntax::kind::TokenKey>, Ty<'tcx>)> {
         let inst = Instantiation::from_pairs(
             record
@@ -1035,7 +1036,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             TyKind::Record { flex, .. } => flex,
             _ => Flexivity::Irrelevant,
         };
-        self.ctor_field_types(record, variant, &inst, flex, arced)
+        self.ctor_field_types(record, variant, &inst, flex, arced, span)
     }
 
     /// `Nullable::NonNull(p)` / `Nullable::Null` patterns against a
@@ -1694,7 +1695,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let Some(record) = self.records.get(&def).cloned() else {
             return Vec::new();
         };
-        self.pattern_field_types(&record, args, ty, variant, arced)
+        self.pattern_field_types(&record, args, ty, variant, arced, None)
             .into_iter()
             .map(|(_, t)| t)
             .collect()

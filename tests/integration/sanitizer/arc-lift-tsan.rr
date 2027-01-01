@@ -1,0 +1,20 @@
+// REQUIRES: tsan, openmp, rcgmp
+// TSan leg for the members that an `Arc` lifts: the threads of
+// `arc_lift_parallel.rr` retain and release the boxes below one shared
+// `Arc<Config>`. A count that is not atomic on one of these boxes is a data
+// race. Only reports from inside libomp are suppressed, as in
+// atomic-rc-omp-tsan.mlir.
+
+// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri -o %t.core.rri
+// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin -o %t.core.ll -t llvm-ir --relocation-mode pic --sanitizer thread --nullary-variant-encoding arch-independent
+// RUN: %cc %tsan_flags -c -x ir %t.core.ll -o %t.core.o
+
+// RUN: %rrc %S/../frontend/arc_lift_parallel.rr --package-name arclift --extern core=%t.core.rri -o %t.none.ll -t llvm-ir --relocation-mode pic -Onone --sanitizer thread --nullary-variant-encoding arch-independent
+// RUN: %cc %tsan_flags -c -x ir %t.none.ll -o %t.none.o
+// RUN: %cc %tsan_flags %openmp_flags %t.none.o %t.core.o %S/../frontend/arc_lift_parallel.c %reussir_rt_tsan %rcgmp_runtime -o %t.none.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: TSAN_OPTIONS=abort_on_error=1:halt_on_error=1:ignore_noninstrumented_modules=1:suppressions=%S/Inputs/tsan-libomp.supp %t.none.exe
+
+// RUN: %rrc %S/../frontend/arc_lift_parallel.rr --package-name arclift --extern core=%t.core.rri -o %t.aggr.ll -t llvm-ir --relocation-mode pic -Oaggressive --sanitizer thread --nullary-variant-encoding arch-independent
+// RUN: %cc %tsan_flags -c -x ir %t.aggr.ll -o %t.aggr.o
+// RUN: %cc %tsan_flags %openmp_flags %t.aggr.o %t.core.o %S/../frontend/arc_lift_parallel.c %reussir_rt_tsan %rcgmp_runtime -o %t.aggr.exe %rpath_flag %rpath_san_flag %extra_sys_libs
+// RUN: TSAN_OPTIONS=abort_on_error=1:halt_on_error=1:ignore_noninstrumented_modules=1:suppressions=%S/Inputs/tsan-libomp.supp %t.aggr.exe

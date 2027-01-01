@@ -13,7 +13,7 @@ use std::cell::RefCell;
 
 use rustc_hash::FxHashMap;
 
-use crate::semi::traits::{AssocError, TraitDb};
+use crate::semi::traits::{AssocError, ParamEnv, TraitDb};
 use crate::semi::ty::{GenericId, Ty, TyCtxt, TyKind, mentions_assoc};
 
 /// A ground assignment for a function's generic parameters, and whether the
@@ -91,6 +91,18 @@ impl<'a, 'tcx> Grounding<'a, 'tcx> {
             self.failed.borrow_mut().get_or_insert(failure);
             self.tcx.mk(TyKind::Bottom)
         })
+    }
+
+    /// `ty` as generic code reads it: each associated type that an impl
+    /// decides is replaced by its type. One that only a bound in `env`
+    /// proves stays as written.
+    pub fn written(&self, env: ParamEnv<'_>, ty: Ty<'tcx>) -> Ty<'tcx> {
+        if !mentions_assoc(ty) {
+            return ty;
+        }
+        self.traits
+            .and_then(|db| db.normalize(self.tcx, env, ty).ok())
+            .unwrap_or(ty)
     }
 
     pub fn take_failure(&self) -> Option<(Ty<'tcx>, AssocError<'tcx>)> {

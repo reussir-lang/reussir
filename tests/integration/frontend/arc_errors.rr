@@ -42,14 +42,14 @@ struct [regional] BadLink { value: [field] Arc<Shared> }
 // CHECK-DAG: `Arc` inner type `Arc<Shared>` is not a `[shared]` record, array, closure, or built-in integer (already an `Arc`)
 fn nested_inner(a: Arc<Arc<Shared>>) -> i64 { 0 }
 
-// The stratified wf rule: the arc colors exactly one box, so a bare shared
-// member *outside the recursive group* must be `Sync` on its own — §3.3 SCC
-// promotion covers only the arc'd spine itself (see arc.rr for the accepted
-// recursive shape).
+// A `[shared]` record member lifts to its `Arc` form. A member of a
+// `[value]` record does not lift: it must be `Sync` as written.
 struct Outside { value: i64 }
-struct Carrier { o: Outside }
-// CHECK-DAG: `Arc<Carrier>` is ill-formed: member `o` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
-fn non_group_member(c: Arc<Carrier>) -> i64 { 0 }
+struct [value] Mid { o: Outside }
+struct Carrier { m: Mid }
+// CHECK-DAG: `Arc<Carrier>` is ill-formed: member `m.o` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+// CHECK-DAG: Note: `Outside` does not lift to its `Arc` form at this position; write the type `Arc<Outside>` there
+fn value_record_member(c: Arc<Carrier>) -> i64 { 0 }
 
 // The arc constructors demand an explicit `[shared]` record inner.
 // CHECK-DAG: `Arc` construction takes exactly one explicit type argument
@@ -65,11 +65,10 @@ fn ctor_value_inner() -> i64 { Arc<Flat> { value: 1 }; 0 }
 fn ctor_is_colored() -> Shared { Arc<Shared> { value: 1 } }
 
 enum List<T> { Nil, Cons(T, List<T>) }
-// The recursive case names the strongly connected component and the §3.3
-// promotion, on both sides of the confusion: feeding a bare value into the
-// atomic world …
+// The report names the lift on both sides of the confusion: feeding a bare
+// value into the atomic world …
 // CHECK-DAG: cannot reconcile thread-safety: expected `Arc<List<i64>>`, found `List<i64>`
-// CHECK-DAG: fields of the recursive group `List` are promoted to `Arc`
+// CHECK-DAG: below an `Arc`, a member of type `List<i64>` is lifted to its `Arc` form, `Arc<List<i64>>`
 // CHECK-DAG: construct it as `Arc<List<i64>>::…` from the start
 fn bare_into_atomic() -> i64 { Arc<List<i64>>::Cons(1, List::Nil); 0 }
 

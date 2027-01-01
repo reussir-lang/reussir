@@ -1,0 +1,122 @@
+// One `Arc<Config>` shared across OS threads. Each member of `Config` but
+// `leaf` and `hits` is a plain box as written, and the `Arc` of the root
+// lifts it: a record of another definition, a generic instance, a `Nullable`
+// link, a heap `Nat`, an array and a closure. Each step on a thread retains
+// and releases each of these boxes, at the same time as the other threads.
+// The sum proves each read saw intact data; the sanitizer leg reports a
+// count that is not atomic as a race.
+
+// REQUIRES: rcgmp, openmp
+// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri -o %t.core.rri
+// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin -o %t.core.o --relocation-mode pic
+// RUN: %rrc %s --package-name arclift --extern core=%t.core.rri -o %t.mlir -t mlir --relocation-mode pic
+// RUN: %FileCheck %s --check-prefix=MLIR < %t.mlir
+// RUN: %rrc %s --package-name arclift --extern core=%t.core.rri -o %t.o --relocation-mode pic
+// RUN: %cc %openmp_flags %t.o %t.core.o %S/arc_lift_parallel.c -o %t.exe -L%library_path -lreussir_rt %rcgmp_runtime %rpath_flag %extra_sys_libs
+// RUN: %t.exe
+// RUN: %rrc %s --package-name arclift --extern core=%t.core.rri -o %t.opt.o --relocation-mode pic -Oaggressive
+// RUN: %cc %openmp_flags %t.opt.o %t.core.o %S/arc_lift_parallel.c -o %t.opt.exe -L%library_path -lreussir_rt %rcgmp_runtime %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe
+
+import core::intrinsic::array;
+import core::intrinsic::cell;
+
+pub struct Label { id: i64 }
+pub enum Option<T> { None, Some(T) }
+pub struct Leaf { v: i64 }
+
+pub struct Config {
+    tag: Label,
+    name: Option<Label>,
+    next: Nullable<Label>,
+    big: Nat,
+    table: [i64; 8],
+    scale: (i64) -> i64,
+    leaf: Arc<Leaf>,
+    hits: Atomic<i64>,
+}
+
+// The record type keeps each member as written. The box of the root is
+// atomic, and each member that the constructor takes has the atomic kind.
+// MLIR-LABEL: func.func{{.*}}@{{.*}}4make
+// MLIR: rcgmp.constant 2305843009213693952 : <atomic>
+// MLIR: reussir.record.compound({{.*}} : !reussir.rc<{{.*}}Label{{.*}} atomic>, !reussir.rc<{{.*}}Option{{.*}} atomic>, !reussir.nullable<!reussir.rc<{{.*}}Label{{.*}} atomic>>, !rcgmp.mpz<atomic>, !reussir.rc<!reussir.array<8 x i64> atomic>, !reussir.rc<!reussir.closure<(i64) -> i64> atomic>, !reussir.rc<{{.*}}Leaf{{.*}} atomic>, !reussir.rc<!reussir.cell<i64 atomic> atomic>) : !reussir.record<compound "{{.*}}Config" {!reussir.record<compound "{{.*}}Label" {i64}>, !reussir.record<variant "{{.*}}Option{{.*}}" {{.*}}>, !reussir.nullable<!reussir.rc<!reussir.record<compound "{{.*}}Label" {i64}>>>, !rcgmp.mpz, !reussir.array<8 x i64>, !reussir.closure<(i64) -> i64>, !reussir.rc<{{.*}}Leaf{{.*}} atomic>, !reussir.cell<i64 atomic>}>
+// MLIR: reussir.rc.create value({{.*}}) : !reussir.rc<{{.*}}Config{{.*}} atomic>
+pub fn make() -> Arc<Config> {
+    Arc<Config> {
+        tag: Arc<Label> { id: 1 },
+        name: Arc<Option<Label>>::Some(Arc<Label> { id: 2 }),
+        next: Nullable::NonNull(Arc<Label> { id: 3 }),
+        big: 2305843009213693952,
+        table: array::splat<Arc<[i64; 8]>>(4),
+        scale: |x : i64| x * 5,
+        leaf: Arc<Leaf> { v: 6 },
+        hits: cell::alloc<Atomic<i64>>(0),
+    }
+}
+extern "C" trampoline "make_ffi" = make;
+
+// Splits one reference into two, so that each thread owns one.
+pub struct [value] Pair { keep: Arc<Config>, extra: Arc<Config> }
+
+pub fn dup(c : Arc<Config>) -> Pair {
+    Pair { keep: c, extra: c }
+}
+extern "C" trampoline "dup_ffi" = dup;
+
+fn label_id(l : Arc<Label>) -> i64 { l.id }
+
+fn name_id(o : Arc<Option<Label>>) -> i64 {
+    match o {
+        Option::Some(l) => label_id(l),
+        Option::None => 0
+    }
+}
+
+fn next_id(n : Nullable<Arc<Label>>) -> i64 {
+    match n {
+        Nullable::NonNull(l) => label_id(l),
+        Nullable::Null => 0
+    }
+}
+
+fn heap_seven(b : Arc<Nat>) -> i64 {
+    if b + 1 > b { 7 } else { 0 }
+}
+
+fn entry(t : Arc<[i64; 8]>, n : i64) -> i64 { array::get(t, n % 8) }
+
+fn scaled(f : Arc<(i64) -> i64>) -> i64 { f(1) }
+
+// Each read of a member through the atomic box gives the atomic kind.
+// MLIR-LABEL: func.func{{.*}}@{{.*}}4step
+// MLIR: reussir.ref.project({{.*}}) [0] : !reussir.ref<!reussir.rc<{{.*}}Label{{.*}} atomic> shared atomic>
+// MLIR: reussir.ref.project({{.*}}) [1] : !reussir.ref<!reussir.rc<{{.*}}Option{{.*}} atomic> shared atomic>
+// MLIR: reussir.ref.project({{.*}}) [2] : !reussir.ref<!reussir.nullable<!reussir.rc<{{.*}}Label{{.*}} atomic>> shared atomic>
+// MLIR: reussir.ref.project({{.*}}) [3] : !reussir.ref<!rcgmp.mpz<atomic> shared atomic>
+// MLIR: rcgmp.retain {{.*}} : <atomic>
+// MLIR: reussir.ref.project({{.*}}) [4] : !reussir.ref<!reussir.rc<!reussir.array<8 x i64> atomic> shared atomic>
+// MLIR: reussir.ref.project({{.*}}) [5] : !reussir.ref<!reussir.rc<!reussir.closure<(i64) -> i64> atomic> shared atomic>
+fn step(c : Arc<Config>, n : i64) -> i64 {
+    label_id(c.tag) + name_id(c.name) + next_id(c.next) + heap_seven(c.big)
+        + entry(c.table, n) + scaled(c.scale) + c.leaf.v + cell::get(c.hits)
+}
+
+fn go(c : Arc<Config>, n : i64, acc : i64) -> i64 {
+    if n > 0 {
+        go(c, n - 1, acc + step(c, n))
+    } else {
+        acc
+    }
+}
+
+pub fn worker(c : Arc<Config>, steps : i64) -> i64 {
+    go(c, steps, 0)
+}
+extern "C" trampoline "worker_ffi" = worker;
+
+// One more step, which consumes the last reference.
+pub fn finish(c : Arc<Config>) -> i64 {
+    step(c, 0)
+}
+extern "C" trampoline "finish_ffi" = finish;

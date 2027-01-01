@@ -42,6 +42,9 @@ pub struct FulfillCtxt<'tcx> {
     /// Those already reported in this function.
     pub(super) reported_assoc: rustc_hash::FxHashSet<crate::semi::ty::Ty<'tcx>>,
     pub(super) shapes: super::shape_constraints::ShapeConstraints<'tcx>,
+    /// The members used through an `Arc` box while their type was an
+    /// inference hole, each with the span of the use.
+    pub(super) arc_member_holes: Vec<(crate::semi::ty::Ty<'tcx>, Option<Span>)>,
 }
 
 /// Associated types whose trait reference still holds an inference hole,
@@ -188,6 +191,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         for (_, hole) in self.fulfill.deferred.take_all() {
             self.mark_reported(hole);
         }
+        self.check_arc_member_holes();
     }
 
     /// Count the holes left in `ty` as reported: an error already covers

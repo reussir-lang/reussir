@@ -1,0 +1,99 @@
+// One `Arc<Table>` shared across OS threads. Each member of `Table` is a
+// plain array as written, with elements that are plain boxes as written: a
+// record or a heap `Nat`. The `Arc` of the root lifts each array, and each
+// element below it. Each step on a thread retains and releases the
+// elements, and copies one array, at the same time as the other threads.
+// The sum proves each read saw intact data; the sanitizer leg reports a
+// count that is not atomic as a race. The driver is that of
+// `arc_lift_parallel.rr`.
+
+// REQUIRES: rcgmp, openmp
+// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri -o %t.core.rri
+// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin -o %t.core.o --relocation-mode pic
+// RUN: %rrc %s --package-name arcarr --extern core=%t.core.rri -o %t.mlir -t mlir --relocation-mode pic
+// RUN: %FileCheck %s --check-prefix=MLIR < %t.mlir
+// RUN: %rrc %s --package-name arcarr --extern core=%t.core.rri -o %t.o --relocation-mode pic
+// RUN: %cc %openmp_flags %t.o %t.core.o %S/arc_lift_parallel.c -o %t.exe -L%library_path -lreussir_rt %rcgmp_runtime %rpath_flag %extra_sys_libs
+// RUN: %t.exe
+// RUN: %rrc %s --package-name arcarr --extern core=%t.core.rri -o %t.opt.o --relocation-mode pic -Oaggressive
+// RUN: %cc %openmp_flags %t.opt.o %t.core.o %S/arc_lift_parallel.c -o %t.opt.exe -L%library_path -lreussir_rt %rcgmp_runtime %rpath_flag %extra_sys_libs
+// RUN: %t.opt.exe
+
+import core::intrinsic::array;
+
+pub struct Node { v: i64 }
+
+pub struct Table {
+    nodes: [Node; 4],
+    marks: [Node; 2],
+    bigs: [Nat; 2],
+    grid: [Node; 2, 2],
+}
+
+// The record type keeps each array as written. The constructor takes each
+// array with its elements in the atomic form.
+// MLIR-LABEL: func.func{{.*}}@{{.*}}4make
+// MLIR: reussir.record.compound({{.*}} : !reussir.rc<!reussir.array<4 x !reussir.rc<{{.*}}Node{{.*}} atomic>> atomic>, !reussir.rc<!reussir.array<2 x !reussir.rc<{{.*}}Node{{.*}} atomic>> atomic>, !reussir.rc<!reussir.array<2 x !rcgmp.mpz<atomic>> atomic>, !reussir.rc<!reussir.array<2 x 2 x !reussir.rc<{{.*}}Node{{.*}} atomic>> atomic>) : !reussir.record<compound "{{.*}}Table" {!reussir.array<4 x !reussir.rc<!reussir.record<compound "{{.*}}Node" {i64}>>>, !reussir.array<2 x !reussir.rc<!reussir.record<compound "{{.*}}Node" {i64}>>>, !reussir.array<2 x !rcgmp.mpz>, !reussir.array<2 x 2 x !reussir.rc<!reussir.record<compound "{{.*}}Node" {i64}>>>}>
+pub fn make() -> Arc<Table> {
+    Arc<Table> {
+        nodes: array::splat<Arc<[Node; 4]>>(Arc<Node> { v: 1 }),
+        marks: array::splat<Arc<[Node; 2]>>(Arc<Node> { v: 2 }),
+        bigs: array::splat<Arc<[Nat; 2]>>(2305843009213693952),
+        grid: array::splat<Arc<[Node; 2, 2]>>(Arc<Node> { v: 22 }),
+    }
+}
+extern "C" trampoline "make_ffi" = make;
+
+// Splits one reference into two, so that each thread owns one.
+pub struct [value] Pair { keep: Arc<Table>, extra: Arc<Table> }
+
+pub fn dup(t : Arc<Table>) -> Pair {
+    Pair { keep: t, extra: t }
+}
+extern "C" trampoline "dup_ffi" = dup;
+
+fn node_v(n : Arc<Node>) -> i64 { n.v }
+
+fn heap_three(b : Arc<Nat>) -> i64 {
+    if b + 1 > b { 3 } else { 0 }
+}
+
+// A write to an array that has other owners copies it. The copy retains
+// each element.
+fn copied_v(nodes : Arc<[Node; 4]>, n : i64) -> i64 {
+    let copy = array::set(nodes, n % 4, Arc<Node> { v: 1 });
+    node_v(array::get(copy, (n + 1) % 4))
+}
+
+// Each element read through the atomic box has the atomic kind.
+// MLIR-LABEL: func.func{{.*}}@{{.*}}4step
+// MLIR: reussir.array.view({{.*}}) : memref<2x!reussir.rc<{{.*}}Node{{.*}} atomic>>
+// MLIR: reussir.rc.inc({{.*}} : !reussir.rc<{{.*}}Node{{.*}} atomic>)
+// MLIR: reussir.array.view({{.*}}) : memref<2x!rcgmp.mpz<atomic>>
+// MLIR: rcgmp.retain {{.*}} : <atomic>
+// MLIR: reussir.array.view({{.*}}) : memref<2x2x!reussir.rc<{{.*}}Node{{.*}} atomic>>
+fn step(t : Arc<Table>, n : i64) -> i64 {
+    copied_v(t.nodes, n)
+        + node_v(array::get(t.marks, n % 2))
+        + heap_three(array::get(t.bigs, n % 2))
+        + node_v(array::get(t.grid, n % 2, (n + 1) % 2))
+}
+
+fn go(t : Arc<Table>, n : i64, acc : i64) -> i64 {
+    if n > 0 {
+        go(t, n - 1, acc + step(t, n))
+    } else {
+        acc
+    }
+}
+
+pub fn worker(t : Arc<Table>, steps : i64) -> i64 {
+    go(t, steps, 0)
+}
+extern "C" trampoline "worker_ffi" = worker;
+
+// One more step, which consumes the last reference.
+pub fn finish(t : Arc<Table>) -> i64 {
+    step(t, 0)
+}
+extern "C" trampoline "finish_ffi" = finish;

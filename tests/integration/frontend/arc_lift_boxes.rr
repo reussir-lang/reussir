@@ -1,0 +1,59 @@
+// An array member and a closure member are one box each, so they lift below
+// an `Arc` box as a record member does (*agentic-note*:
+// design-thread-safety-s3-5). The signature of the closure stays as written.
+
+// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
+// RUN: %rrc %s --emit mlir --no-source-locations -o - | %FileCheck %s --check-prefix=MLIR
+// RUN: %rrc %s -o %t.o --relocation-mode pic
+
+import core::intrinsic::array;
+
+pub struct Label { id: i64 }
+pub struct Config {
+    table: [i64; 4],
+    labels: [Arc<Label>; 4],
+    rows: [i64; ?],
+    scale: (i64) -> i64,
+    make: (i64) -> Label
+}
+
+// HIR: pub fn #table(v0 (c): Arc<#Config>) -> Arc<[i64; 4]>
+// HIR-NEXT: proj(v0 : Arc<#Config>, 0) : Arc<[i64; 4]>
+// MLIR-DAG: reussir.ref.load({{.*}}) : !reussir.rc<!reussir.array<4 x i64> atomic>
+pub fn table(c: Arc<Config>) -> Arc<[i64; 4]> { c.table }
+
+// HIR: pub fn #first(v0 (c): Arc<#Config>) -> i64
+pub fn first(c: Arc<Config>) -> i64 { array::get(c.table, 0) }
+
+// HIR: pub fn #labels(v0 (c): Arc<#Config>) -> Arc<[Arc<#Label>; 4]>
+pub fn labels(c: Arc<Config>) -> Arc<[Arc<Label>; 4]> { c.labels }
+
+// HIR: pub fn #rows(v0 (c): Arc<#Config>) -> Arc<[i64; ?]>
+pub fn rows(c: Arc<Config>) -> Arc<[i64; ?]> { c.rows }
+
+// HIR: pub fn #scale(v0 (c): Arc<#Config>) -> Arc<(i64) -> i64>
+// HIR-NEXT: proj(v0 : Arc<#Config>, 3) : Arc<(i64) -> i64>
+// MLIR-DAG: reussir.ref.load({{.*}}) : !reussir.rc<!reussir.closure<(i64) -> i64> atomic>
+pub fn scale(c: Arc<Config>) -> Arc<(i64) -> i64> { c.scale }
+
+// HIR: pub fn #call(v0 (c): Arc<#Config>, v1 (x): i64) -> i64
+pub fn call(c: Arc<Config>, x: i64) -> i64 { (c.scale)(x) }
+
+// The result type of a closure has no condition: the thread that calls the
+// closure owns the result.
+// HIR: pub fn #make_label(v0 (c): Arc<#Config>, v1 (x): i64) -> #Label
+pub fn make_label(c: Arc<Config>, x: i64) -> Label { (c.make)(x) }
+
+// The constructor takes each box in its `Arc` form. A closure literal takes
+// the form from the member.
+// HIR: pub fn #build() -> Arc<#Config>
+// MLIR-DAG: reussir.closure.create -> !reussir.rc<!reussir.closure<(i64) -> i64> atomic>
+pub fn build() -> Arc<Config> {
+    Arc<Config> {
+        table: array::splat<Arc<[i64; 4]>>(1),
+        labels: array::splat<Arc<[Arc<Label>; 4]>>(Arc<Label> { id: 2 }),
+        rows: array::splat<Arc<[i64; ?]>>(3, 3),
+        scale: |x: i64| x * 4,
+        make: |x: i64| Label { id: x }
+    }
+}

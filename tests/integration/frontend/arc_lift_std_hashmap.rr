@@ -1,0 +1,26 @@
+// The pure hash map of the standard library holds the children of a trie
+// node in arrays of nodes. Below an `Arc`, each array and each node lifts
+// (*agentic-note*: design-thread-safety-s3-5). The bucket entry of the map is
+// a `[value]` record, so a value type that is a plain record stays refused.
+
+// REQUIRES: rcgmp
+// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri -o %t.core.rri
+// RUN: %rrc --package-root %S/../../../library/std/src --package-name std --builtin --extern core=%t.core.rri --emit rri -o %t.std.rri
+// RUN: %rrc %s --package-name arclift --extern core=%t.core.rri --extern std=%t.std.rri --emit hir --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %s --package-name arclift --extern core=%t.core.rri --extern std=%t.std.rri -o %t.o --relocation-mode pic
+// RUN: echo 'import std::collections::pure::hashmap::HashMap; pub struct Label { id: i64 } pub struct Config { map: HashMap<i64, Label> } pub fn f(c: Arc<Config>) -> i64 { 0 }' > %t.bad.rr
+// RUN: %not %rrc %t.bad.rr --package-name arclift --extern core=%t.core.rri --extern std=%t.std.rri --emit hir -o - 2>&1 | %FileCheck %s --check-prefix=BAD
+
+// BAD: `Arc<arclift::Config>` is ill-formed: member `map.root.Bucket.1.Cons.0.value` is a plain `[shared]` rc box whose refcount is not atomic; every member of an `Arc` inner must be `Sync`
+
+import std::collections::pure::hashmap::HashMap;
+
+pub struct Label { id: i64 }
+pub struct Config { map: HashMap<i64, i64>, labels: HashMap<i64, Arc<Label>> }
+
+// CHECK: pub fn #arclift::map(v0 (c): Arc<#arclift::Config>) -> Arc<#std::collections::pure::hashmap::HashMap::<i64, i64>>
+// CHECK-NEXT: proj(v0 : Arc<#arclift::Config>, 0) : Arc<#std::collections::pure::hashmap::HashMap::<i64, i64>>
+pub fn map(c: Arc<Config>) -> Arc<HashMap<i64, i64>> { c.map }
+
+// CHECK: pub fn #arclift::labels(v0 (c): Arc<#arclift::Config>) -> Arc<#std::collections::pure::hashmap::HashMap::<i64, Arc<#arclift::Label>>>
+pub fn labels(c: Arc<Config>) -> Arc<HashMap<i64, Arc<Label>>> { c.labels }
