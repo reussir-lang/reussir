@@ -39,7 +39,7 @@ fn derive_visit(mut s: Structure<'_>) -> Result<TokenStream> {
     let dispatch = prepare(&mut s)?.map(|name| {
         let hook = format_ident!("visit_{}", name);
         quote! {
-            fn visit_with<V: crate::ir::IrVisitor<'ir, 'tcx>>(
+            fn visit_with<V: ::reussir_core::ir::IrVisitor<'ir, 'tcx>>(
                 &'ir self, visitor: &mut V,
             ) -> ::core::ops::ControlFlow<V::Break> {
                 visitor.#hook(self)
@@ -47,14 +47,14 @@ fn derive_visit(mut s: Structure<'_>) -> Result<TokenStream> {
         }
     });
     let arms = s.filter(|b| !skipped(b.ast())).each(
-        |b| quote_spanned!(b.ast().ty.span()=> crate::ir::IrVisitable::visit_with(#b, visitor)?;),
+        |b| quote_spanned!(b.ast().ty.span()=> ::reussir_core::ir::IrVisitable::visit_with(#b, visitor)?;),
     );
     let name = &s.ast().ident;
     let (_, args, clause) = s.ast().generics.split_for_impl();
     Ok(quote! {
-        impl<'ir, 'tcx: 'ir> crate::ir::IrVisitable<'ir, 'tcx> for #name #args #clause {
+        impl<'ir, 'tcx: 'ir> ::reussir_core::ir::IrVisitable<'ir, 'tcx> for #name #args #clause {
             #dispatch
-            fn super_visit_with<V: crate::ir::IrVisitor<'ir, 'tcx>>(
+            fn super_visit_with<V: ::reussir_core::ir::IrVisitor<'ir, 'tcx>>(
                 &'ir self, visitor: &mut V,
             ) -> ::core::ops::ControlFlow<V::Break> {
                 match self { #arms }
@@ -68,7 +68,7 @@ fn derive_fold(mut s: Structure<'_>) -> Result<TokenStream> {
     let dispatch = prepare(&mut s)?.map(|name| {
         let hook = format_ident!("fold_{}", name);
         quote! {
-            fn fold_with<F: crate::ir::IrFolder<'tcx>>(self, folder: &mut F) -> Self {
+            fn fold_with<F: ::reussir_core::ir::IrFolder<'tcx>>(self, folder: &mut F) -> Self {
                 folder.#hook(self)
             }
         }
@@ -79,16 +79,16 @@ fn derive_fold(mut s: Structure<'_>) -> Result<TokenStream> {
             if skipped(field) {
                 quote!(#binding)
             } else {
-                quote_spanned!(field.ty.span()=> crate::ir::IrFoldable::fold_with(#binding, folder))
+                quote_spanned!(field.ty.span()=> ::reussir_core::ir::IrFoldable::fold_with(#binding, folder))
             }
         })
     });
     let name = &s.ast().ident;
     let (_, args, clause) = s.ast().generics.split_for_impl();
     Ok(quote! {
-        impl<'tcx> crate::ir::IrFoldable<'tcx> for #name #args #clause {
+        impl<'tcx> ::reussir_core::ir::IrFoldable<'tcx> for #name #args #clause {
             #dispatch
-            fn super_fold_with<F: crate::ir::IrFolder<'tcx>>(self, folder: &mut F) -> Self {
+            fn super_fold_with<F: ::reussir_core::ir::IrFolder<'tcx>>(self, folder: &mut F) -> Self {
                 match self { #arms }
             }
         }

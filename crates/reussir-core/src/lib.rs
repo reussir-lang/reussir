@@ -8,6 +8,8 @@
 //! representation that downstream lowering targets; it reuses the Semi type
 //! interner and adds the ground-only invariant and v0 symbol mangling.
 
+extern crate self as reussir_core;
+
 pub mod async_check;
 pub mod drop_order;
 pub mod feature;
