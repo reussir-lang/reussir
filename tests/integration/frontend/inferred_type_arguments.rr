@@ -1,7 +1,7 @@
 // `_` as a type argument is a type that inference finds, also in a nested type.
-// RUN: %rrc %s --emit hir --no-source-locations -o %t.hir
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o %t.hir
 // RUN: %FileCheck %s < %t.hir
-// RUN: %rrc %t.hir --emit hir --no-source-locations -o - | diff %t.hir -
+// RUN: %rrc %t.hir --emit hir --ir-format text --no-source-locations -o - | diff %t.hir -
 // RUN: %rrc %s --emit llvm-ir -Onone -o %t.ll
 // RUN: %not %rrc %S/Inputs/inferred_type_arguments_errors.rr --emit hir -o - 2>&1 | %FileCheck %S/Inputs/inferred_type_arguments_errors.rr
 

@@ -1,4 +1,4 @@
-// RUN: %rrc %s --package-name demo --emit mir --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %s --package-name demo --emit mir --ir-format text --no-source-locations -o - | %FileCheck %s
 // RUN: %rrc %s --package-name demo -o %t.o
 
 // Method symbols use the ordinary instance form: the type name is a plain

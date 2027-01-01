@@ -6,7 +6,7 @@
 // nullable that is bound and dropped without being matched. A name for the
 // whole nullable keeps the nullable type next to a `NonNull` case.
 
-// RUN: %rrc %s --emit mir -o - | %FileCheck %s --check-prefix=MIR
+// RUN: %rrc %s --emit mir --ir-format text -o - | %FileCheck %s --check-prefix=MIR
 // RUN: %rrc %s --emit mlir -O none -o - | %FileCheck %s --check-prefix=MLIR
 // RUN: %rrc %s -o %t.o --relocation-mode pic
 // RUN: %cc %t.o %S/nullable_match.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs

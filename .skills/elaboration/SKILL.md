@@ -6,7 +6,8 @@ license: MPL-2.0
 
 You can use `rrc` (built with `cmake --build build --target rrc`) to inspect the
 type-checking and lowering of Reussir source code by dumping an intermediate
-stage with `--emit`:
+stage with `--emit`. These stages are binary files by default; add
+`--ir-format text` to read them:
 
 - `--emit hir`: the **Semi** IR. Local expression types are inferred and
   checked, but generic substitutions are not attempted — generics stay open
@@ -18,7 +19,7 @@ stage with `--emit`:
 Add `--no-source-locations` for a structural dump (no file table / byte spans);
 use `-o -` to stream to stdout.
 
-For example, `build/bin/rrc tests/integration/frontend/region.rr --emit hir --no-source-locations -o -`
+For example, `build/bin/rrc tests/integration/frontend/region.rr --emit hir --ir-format text --no-source-locations -o -`
 generates:
 
 ```rust
@@ -39,7 +40,7 @@ regional fn #regional_function(v0 (x): u64) -> [flex] #Cell::<u64> {
 }
 ```
 
-While `build/bin/rrc tests/integration/frontend/region.rr --emit mir --no-source-locations -o -`
+While `build/bin/rrc tests/integration/frontend/region.rr --emit mir --ir-format text --no-source-locations -o -`
 generates the monomorphized, mangled Full IR:
 
 ```rust

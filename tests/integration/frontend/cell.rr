@@ -4,8 +4,8 @@
 // namespace and dispatch on the operand's cell flavor: get/set work on both,
 // while the guarded rmw and the in_use flag read require a RefCell.
 
-// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
-// RUN: %rrc %s --emit mir --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
+// RUN: %rrc %s --emit mir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
 // RUN: %rrc %s --emit mlir --no-source-locations -o - | %FileCheck %s --check-prefix=MLIR
 // RUN: %rrc %s --emit mlir-llvm --no-source-locations -Oaggressive -o - | %FileCheck %s --check-prefix=FUSED
 

@@ -3,7 +3,7 @@
 // `mod` declarations discover sibling files, and every item lands under the
 // package's module path instead of the anonymous top level.
 
-// RUN: %rrc %S/module_root_file/main.rr --package-name app --emit hir --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %S/module_root_file/main.rr --package-name app --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s
 // RUN: %rrc %S/module_root_file/main.rr --package-name app -o %t.o --relocation-mode pic
 // RUN: %cc %t.o %S/module_root_file/driver.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
 // RUN: %t.exe

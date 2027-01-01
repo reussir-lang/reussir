@@ -1,7 +1,7 @@
 //! A readable, **round-trippable** textual rendering of the Full (MIR) program.
 //!
-//! This is the `rrc --emit mir` output and the *serialization* direction of
-//! the textual IR: a Rust-ish dump of each ground function keyed by its v0
+//! This is the `rrc --emit mir --ir-format text` output and the
+//! *serialization* direction of the textual IR: a Rust-ish dump of each ground function keyed by its v0
 //! symbol. The spelling is a contract — the lalrpop grammar (the
 //! deserializer) mirrors it, and round-trip tests gate the two against each
 //! other.
@@ -39,7 +39,8 @@ pub struct Printer<'a> {
     resolver: &'a dyn Resolver<TokenKey>,
     /// When present, the dump carries source locations: the file table
     /// (`0 = "path";`), each function's `in <file> [span]`, and every node's
-    /// `[start..end]` span — the lossless round-trip form (`rrc --emit mir`).
+    /// `[start..end]` span — the lossless round-trip form
+    /// (`rrc --emit mir --ir-format text`).
     /// Without it the dump is the bare program (human display).
     sources: Option<&'a SourceCache>,
 }

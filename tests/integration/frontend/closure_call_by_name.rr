@@ -3,7 +3,7 @@
 // function `f`". The parser emits a `FuncCall` for every bare-name application,
 // so the checker disambiguates: a name that binds a local value is a closure
 // application (a local binding shadows a same-named function).
-// RUN: %rrc %s --emit hir -o - | %FileCheck %s
+// RUN: %rrc %s --emit hir --ir-format text -o - | %FileCheck %s
 
 // Closure passed as a parameter, then applied by name.
 fn run_it(g : i32 -> i32, x : i32) -> i32 {

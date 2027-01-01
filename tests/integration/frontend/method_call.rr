@@ -1,4 +1,4 @@
-// RUN: %rrc %s --package-name demo --emit hir --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %s --package-name demo --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s
 // RUN: %rrc %s --package-name demo -o %t.o
 
 // Method-call dispatch, Rust-style: `e.m(args)` resolves the method under

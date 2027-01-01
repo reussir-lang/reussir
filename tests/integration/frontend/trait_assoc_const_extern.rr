@@ -5,7 +5,7 @@
 // implements the extern trait for a local type, and monomorphizes the
 // dependency's generics at that local type.
 
-// RUN: %rrc --package-root %S/trait_assoc_const_extern_dep --package-name dep --emit rri -o %t.rri
+// RUN: %rrc --package-root %S/trait_assoc_const_extern_dep --package-name dep --emit rri --ir-format text -o %t.rri
 // RUN: %FileCheck %s --check-prefix=RRI < %t.rri
 
 // RRI-DAG: const ARITY : i64 {{\[[0-9.]+\]}};
@@ -16,7 +16,7 @@
 // RRI-DAG: trait#dep::Arity::<${{[0-9]+}}>#ARITY : i64
 
 // RUN: %rrc %s --package-name app --extern dep=%t.rri --extern-src dep=%S/trait_assoc_const_extern_dep \
-// RUN:   --emit mir --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
+// RUN:   --emit mir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
 
 // MIR: pub fn @_RINvC3dep10offsets_ofNvC3app6TripleE(v0 (x): #app::Triple) -> ConstSeq<i32> {
 // MIR-NEXT: ConstSeq[-1, 0, 1] : ConstSeq<i32>

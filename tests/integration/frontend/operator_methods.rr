@@ -1,6 +1,6 @@
-// RUN: %rrc %s --emit hir --no-source-locations -o %t.hir
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o %t.hir
 // RUN: %FileCheck %s --check-prefix=HIR < %t.hir
-// RUN: %rrc %t.hir --emit mir --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
+// RUN: %rrc %t.hir --emit mir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
 
 // An operator is a call of its trait's method. On a number the call is the
 // built-in operation at once; on a generic operand it is a trait call, which

@@ -44,7 +44,8 @@ pub struct Printer<'a> {
     resolver: &'a dyn Resolver<TokenKey>,
     /// When present, the dump carries source locations: the file table
     /// (`0 = "path";`), each item's `in <file> [span]`, and every node's
-    /// `[start..end]` span — the lossless round-trip form (`rrc --emit hir`).
+    /// `[start..end]` span — the lossless round-trip form
+    /// (`rrc --emit hir --ir-format text`).
     /// Without it the dump is the bare program (human display, e.g. the
     /// REPL's `:dump context`).
     sources: Option<&'a SourceCache>,

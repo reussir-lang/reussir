@@ -3,11 +3,11 @@
 // wording (distinct from not-found), field visibility holds across the
 // boundary, and an instantiated generic method links weak_odr.
 
-// RUN: %rrc --package-root %S/extern_methods_dep --package-name dep --emit rri -o %t.rri
+// RUN: %rrc --package-root %S/extern_methods_dep --package-name dep --emit rri --ir-format text -o %t.rri
 
 // (1) Dot and path calls both target `#dep::Point::scale`; the Arc-receiver
 // and bounded-generic methods elaborate from the interface.
-// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit hir --no-source-locations -o - \
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit hir --ir-format text --no-source-locations -o - \
 // RUN:   | %FileCheck %s --check-prefix=HIR
 
 pub fn dot_call(p: dep::Point) -> i64 {
@@ -79,7 +79,7 @@ pub fn generic_call(b: dep::Box<i64>) -> i64 {
 // (6) Interface emission is deterministic and ships the method surface: the
 // ground method as a bodyless prototype, the generic method whole with its
 // serialized bound, and the mixed-visibility fields.
-// RUN: %rrc --package-root %S/extern_methods_dep --package-name dep --emit rri -o %t.b.rri
+// RUN: %rrc --package-root %S/extern_methods_dep --package-name dep --emit rri --ir-format text -o %t.b.rri
 // RUN: diff %t.rri %t.b.rri
 // RUN: %FileCheck %s --check-prefix=RRI < %t.rri
 // RRI-DAG: pub [shared] struct #dep::Point

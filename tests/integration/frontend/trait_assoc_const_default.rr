@@ -3,12 +3,12 @@
 // on the trait and lists only the values each impl writes; monomorphization
 // substitutes the impl's value, or the default when the impl has none.
 
-// RUN: %rrc %s --emit hir --no-source-locations -o %t.a.hir
-// RUN: %rrc %t.a.hir --emit hir --no-source-locations -o %t.b.hir
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o %t.a.hir
+// RUN: %rrc %t.a.hir --emit hir --ir-format text --no-source-locations -o %t.b.hir
 // RUN: diff %t.a.hir %t.b.hir
 // RUN: %FileCheck %s --check-prefix=HIR --input-file=%t.a.hir
-// RUN: %rrc %s --emit mir --no-source-locations -o %t.direct.mir
-// RUN: %rrc %t.a.hir --emit mir --no-source-locations -o %t.via.mir
+// RUN: %rrc %s --emit mir --ir-format text --no-source-locations -o %t.direct.mir
+// RUN: %rrc %t.a.hir --emit mir --ir-format text --no-source-locations -o %t.via.mir
 // RUN: diff %t.direct.mir %t.via.mir
 // RUN: %FileCheck %s --check-prefix=MIR --input-file=%t.direct.mir
 // RUN: %rrc %s -o %t.o --relocation-mode pic

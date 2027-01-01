@@ -3,10 +3,10 @@
 // global per distinct contents, and an end-to-end run that prints the reads
 // and panics on an out-of-bounds `get`.
 
-// RUN: %rrc %s --emit hir --no-source-locations -o %t.hir
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o %t.hir
 // RUN: %FileCheck %s --check-prefix=HIR --input-file=%t.hir
-// RUN: %rrc %s --emit mir --no-source-locations -o %t.direct.mir
-// RUN: %rrc %t.hir --emit mir --no-source-locations -o %t.via.mir
+// RUN: %rrc %s --emit mir --ir-format text --no-source-locations -o %t.direct.mir
+// RUN: %rrc %t.hir --emit mir --ir-format text --no-source-locations -o %t.via.mir
 // RUN: diff %t.direct.mir %t.via.mir
 // RUN: %FileCheck %s --check-prefix=MIR --input-file=%t.direct.mir
 // RUN: %rrc %s --emit mlir --no-source-locations -o %t.mlir

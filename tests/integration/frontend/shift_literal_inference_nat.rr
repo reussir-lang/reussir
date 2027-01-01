@@ -3,7 +3,7 @@
 
 // REQUIRES: rcgmp
 // RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri -o %t.core.rri
-// RUN: %rrc %s --package-name shifts --extern core=%t.core.rri --emit hir --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %s --package-name shifts --extern core=%t.core.rri --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s
 
 // CHECK-LABEL: fn #shifts::natural
 // CHECK: (1 : Nat << v0 : i64) : Nat

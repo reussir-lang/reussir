@@ -57,13 +57,24 @@ fn assert_recorded_target(log: &Path, target: &str) {
 
 /// Compile `input` to `target` (`--emit target`), writing `out`; assert success.
 fn emit(input: &Path, target: &str, out: &Path) {
-    let output = rrc(&[
+    emit_with(input, target, out, &[]);
+}
+
+/// Like [`emit`], for a `hir`, `rri` or `mir` output that the test reads.
+fn emit_text(input: &Path, target: &str, out: &Path) {
+    emit_with(input, target, out, &["--ir-format", "text"]);
+}
+
+fn emit_with(input: &Path, target: &str, out: &Path, options: &[&str]) {
+    let mut args = vec![
         input,
         Path::new("-o"),
         out,
         Path::new("--emit"),
         Path::new(target),
-    ]);
+    ];
+    args.extend(options.iter().map(Path::new));
+    let output = rrc(&args);
     assert!(
         output.status.success(),
         "rrc {} -> {target} failed:\n{}",
@@ -130,13 +141,13 @@ fn dumps_hir_mir_and_mlir_from_source() {
     let (dir, src) = source("dumps");
 
     let hir = dir.path().join("prog.hir");
-    emit(&src, "hir", &hir);
+    emit_text(&src, "hir", &hir);
     let hir_text = read(&hir);
     assert!(hir_text.contains("fn #sum"), "hir:\n{hir_text}");
     assert!(hir_text.contains("match"), "hir:\n{hir_text}");
 
     let mir = dir.path().join("prog.mir");
-    emit(&src, "mir", &mir);
+    emit_text(&src, "mir", &mir);
     let mir_text = read(&mir);
     // The MIR is mangled and monomorphized.
     assert!(mir_text.contains("sum"), "mir:\n{mir_text}");
@@ -335,16 +346,16 @@ fn mir_and_hir_round_trip_by_reprinting() {
 
     // print(parse(t)) == t for MIR: dumping, re-parsing, and re-dumping is stable.
     let mir1 = dir.path().join("one.mir");
-    emit(&src, "mir", &mir1);
+    emit_text(&src, "mir", &mir1);
     let mir2 = dir.path().join("two.mir");
-    emit(&mir1, "mir", &mir2);
+    emit_text(&mir1, "mir", &mir2);
     assert_eq!(read(&mir1), read(&mir2), "MIR is not print/parse stable");
 
     // Same for HIR.
     let hir1 = dir.path().join("one.hir");
-    emit(&src, "hir", &hir1);
+    emit_text(&src, "hir", &hir1);
     let hir2 = dir.path().join("two.hir");
-    emit(&hir1, "hir", &hir2);
+    emit_text(&hir1, "hir", &hir2);
     assert_eq!(read(&hir1), read(&hir2), "HIR is not print/parse stable");
 }
 
@@ -1154,6 +1165,7 @@ fn emits_a_package_interface() {
         Path::new("demo"),
         Path::new("--emit"),
         Path::new("rri"),
+        Path::new("--ir-format=text"),
         Path::new("-o"),
         &out,
     ]);
@@ -1388,7 +1400,7 @@ fn borrow_params_keeps_reuse_decisions() {
 fn drop_order_defaults_validates_and_survives_resume() {
     let (dir, src) = source("drop-order");
     let initial = dir.path().join("backward.hir");
-    emit(&src, "hir", &initial);
+    emit_text(&src, "hir", &initial);
     assert!(read(&initial).starts_with("drop_order \"backward\";"));
     let forward = dir.path().join("forward.hir");
     let output = rrc(&[
@@ -1407,6 +1419,7 @@ fn drop_order_defaults_validates_and_survives_resume() {
         &src,
         Path::new("--package-name=demo"),
         Path::new("--emit=rri"),
+        Path::new("--ir-format=text"),
         Path::new("--drop-order=forward"),
         Path::new("-o"),
         &interface,
@@ -1420,12 +1433,13 @@ fn drop_order_defaults_validates_and_survives_resume() {
     let mut input = forward;
     for stage in ["hir", "mir", "mlir"] {
         let out = dir.path().join(format!("resume.{stage}"));
-        emit(&input, stage, &out);
-        assert!(read(&out).contains(if stage == "mlir" {
-            "reussir.drop_order = \"forward\""
+        let (emit, marker): (fn(&Path, &str, &Path), _) = if stage == "mlir" {
+            (emit, "reussir.drop_order = \"forward\"")
         } else {
-            "drop_order \"forward\";"
-        }));
+            (emit_text, "drop_order \"forward\";")
+        };
+        emit(&input, stage, &out);
+        assert!(read(&out).contains(marker));
         let output = rrc(&[
             &out,
             Path::new("-o"),

@@ -50,7 +50,8 @@ pub(crate) fn backend(
 ) -> Result<bool, String> {
     let (modules, partitioned, exports) = match produced {
         Produced::Text(text) => {
-            write_output(output, &serialize(text, target, cli.ir_format)?)?;
+            let contents = serialize(text, target, cli.ir_format.unwrap_or_default())?;
+            write_output(output, &contents)?;
             return Ok(true);
         }
         Produced::Units(units, exports) => (units, true, exports),

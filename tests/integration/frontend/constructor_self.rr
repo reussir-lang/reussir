@@ -1,4 +1,4 @@
-// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s
 
 // In an impl, `Self` names the constructors of the receiver type.
 // Expressions and patterns accept type arguments on a constructor path.

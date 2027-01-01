@@ -83,7 +83,7 @@ fn path_str(path: &Path) -> &str {
     path.to_str().expect("a path in UTF-8")
 }
 
-const BINARY: [&str; 2] = ["--ir-format", "binary"];
+const TEXT: [&str; 2] = ["--ir-format", "text"];
 
 /// A build of the same version with different sources.
 const OTHER_PRODUCER: &str = concat!("rrc ", env!("CARGO_PKG_VERSION"), " (0123456789abcdef)");
@@ -94,11 +94,15 @@ fn programs_change_form_without_a_difference() {
     for stage in ["hir", "mir"] {
         let [text, binary, back, again] =
             ["text", "binary", "back", "again"].map(|name| format!("{name}.{stage}"));
-        let from_source = dir.emit("prog.rr", &text, &[]);
-        let direct = dir.emit("prog.rr", &binary, &BINARY);
-        assert!(direct.len() < from_source.len());
-        assert_eq!(dir.emit(&binary, &back, &[]), from_source);
-        assert_eq!(dir.emit(&text, &again, &BINARY), direct);
+        let from_source = dir.emit("prog.rr", &text, &TEXT);
+        let direct = dir.emit("prog.rr", &binary, &[]);
+        assert!(ir_binary::is_binary(&direct) && direct.len() < from_source.len());
+        assert_eq!(dir.emit(&binary, &back, &TEXT), from_source);
+        assert_eq!(dir.emit(&text, &again, &[]), direct);
+
+        let source = dir.path("prog.rr");
+        let printed = rrc(&[path_str(&source), "--emit", stage, "-o", "-"]);
+        assert_eq!(printed.stdout, direct);
 
         let mlir = dir.emit(&text, "text.mlir", &[]);
         assert_eq!(dir.emit(&binary, "binary.mlir", &[]), mlir);
@@ -109,10 +113,10 @@ fn programs_change_form_without_a_difference() {
 fn an_interface_loads_from_both_forms() {
     let dir = Scratch::new();
     let package = ["--package-name", "dep"];
-    let text = dir.emit("dep.rr", "text.rri", &package);
-    let binary = dir.emit("dep.rr", "binary.rri", &[&package[..], &BINARY].concat());
-    assert_eq!(dir.emit("binary.rri", "back.rri", &[]), text);
-    assert_eq!(dir.emit("text.rri", "again.rri", &BINARY), binary);
+    let text = dir.emit("dep.rr", "text.rri", &[&package[..], &TEXT].concat());
+    let binary = dir.emit("dep.rr", "binary.rri", &package);
+    assert_eq!(dir.emit("binary.rri", "back.rri", &TEXT), text);
+    assert_eq!(dir.emit("text.rri", "again.rri", &[]), binary);
 
     std::fs::write(
         dir.path("app.rr"),
@@ -131,7 +135,7 @@ fn an_interface_loads_from_both_forms() {
 #[test]
 fn only_an_interface_must_come_from_the_same_compiler() {
     let dir = Scratch::new();
-    let file = dir.emit("prog.rr", "prog.mir", &BINARY);
+    let file = dir.emit("prog.rr", "prog.mir", &[]);
     let (mut header, body) = ir_binary::decode(&file).expect("decode");
     header.producer = OTHER_PRODUCER.to_owned();
     std::fs::write(dir.path("old.mir"), ir_binary::encode(&header, body)).expect("write file");
@@ -228,7 +232,7 @@ fn a_dump_has_the_traits_of_a_dependency_without_their_locations() {
 #[test]
 fn wrong_binary_files_are_errors() {
     let dir = Scratch::new();
-    let mir = dir.emit("prog.rr", "prog.mir", &BINARY);
+    let mir = dir.emit("prog.rr", "prog.mir", &[]);
 
     std::fs::write(dir.path("mir.hir"), &mir).expect("write file");
     let message = dir.error("mir.hir", &["--emit", "hir"]);
@@ -245,6 +249,8 @@ fn wrong_binary_files_are_errors() {
     let message = dir.error("damaged.mir", &["--emit", "mir"]);
     assert!(message.contains("checksum"), "{message}");
 
-    let message = dir.error("prog.rr", &["--emit", "mlir", "--ir-format", "binary"]);
-    assert!(message.contains("--ir-format applies to"), "{message}");
+    for format in ["text", "binary"] {
+        let message = dir.error("prog.rr", &["--emit", "mlir", "--ir-format", format]);
+        assert!(message.contains("--ir-format applies to"), "{message}");
+    }
 }

@@ -1,8 +1,8 @@
-// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
 // Roundtrip: emit HIR, re-parse it (`--from hir`), and re-emit — the per-field
 // `pub` marker must survive print -> parse -> print unchanged.
 // RUN: %rrc %s --emit hir --no-source-locations -o %t.hir
-// RUN: %rrc %t.hir --from hir --emit hir --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
+// RUN: %rrc %t.hir --from hir --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
 // RUN: %rrc %s -o %t.o
 
 // Per-field `pub` visibility threads surface -> HIR text and stays

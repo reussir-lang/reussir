@@ -3,7 +3,7 @@
 // its impl writes. Both the dependency's impl and the consumer's impl of the
 // extern trait fall back to the dependency's defaults.
 
-// RUN: %rrc --package-root %S/trait_assoc_const_default_extern_dep --package-name dep --emit rri -o %t.rri
+// RUN: %rrc --package-root %S/trait_assoc_const_default_extern_dep --package-name dep --emit rri --ir-format text -o %t.rri
 // RUN: %FileCheck %s --check-prefix=RRI < %t.rri
 
 // RRI-DAG: const LEVEL : i64 = 7 {{\[[0-9.]+\]}};
@@ -11,7 +11,7 @@
 // RRI-DAG: impl #dep::Mode::<#dep::Base> in 0 {{\[[0-9.]+\]}} { const LEVEL = 1; }
 
 // RUN: %rrc %s --package-name app --extern dep=%t.rri --extern-src dep=%S/trait_assoc_const_default_extern_dep \
-// RUN:   --emit mir --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
+// RUN:   --emit mir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
 
 // MIR: pub fn @_RINvC3dep8level_ofNvC3app5LocalE(v0 (x): #app::Local) -> i64 {
 // MIR-NEXT: 7 : i64

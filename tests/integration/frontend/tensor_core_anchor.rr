@@ -1,8 +1,8 @@
 // The actual core package exports Tensor's lang anchor and source location.
 // Importing that declaration must still produce builtin Tensor types.
-// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri -o %t.rri
+// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri --ir-format text -o %t.rri
 // RUN: %FileCheck %s --check-prefix=RRI < %t.rri
-// RUN: %rrc %s --package-name app --extern core=%t.rri --emit hir --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
+// RUN: %rrc %s --package-name app --extern core=%t.rri --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=HIR
 // RUN: %rrc %s --package-name app --extern core=%t.rri --emit mlir --no-source-locations -o - | %FileCheck %s --check-prefix=MLIR
 // RUN: echo 'pub fn bad() { let x = core::intrinsic::tensor::Tensor { }; }' > %t.bad.rr
 // RUN: %not %rrc %t.bad.rr --package-name app --extern core=%t.rri --emit hir -o - 2>&1 | %FileCheck %s --check-prefix=BAD

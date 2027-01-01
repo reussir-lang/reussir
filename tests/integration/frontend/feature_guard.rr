@@ -4,7 +4,7 @@
 // function that the interface ships with its body has the mark too.
 
 // UNSUPPORTED: rcgmp
-// RUN: %rrc --package-root %S/Inputs/feature_guard_core --package-name core --builtin --emit rri -o %t.rri
+// RUN: %rrc --package-root %S/Inputs/feature_guard_core --package-name core --builtin --emit rri --ir-format text -o %t.rri
 // RUN: %FileCheck %s --check-prefix=RRI < %t.rri
 // RUN: %rrc --package-root %S/Inputs/feature_guard_core --package-name core --builtin --emit obj -o %t.o
 // RUN: %not %rrc %s --package-name app --extern core=%t.rri --emit hir -o /dev/null 2>&1 | %FileCheck %s

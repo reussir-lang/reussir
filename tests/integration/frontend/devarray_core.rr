@@ -1,6 +1,6 @@
-// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri -o %t.core.rri
+// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri --ir-format text -o %t.core.rri
 // RUN: %FileCheck %s --check-prefix=CORE < %t.core.rri
-// RUN: %rrc %s --package-name app --extern core=%t.core.rri --emit hir -o - | %FileCheck %s --check-prefix=HIR
+// RUN: %rrc %s --package-name app --extern core=%t.core.rri --emit hir --ir-format text -o - | %FileCheck %s --check-prefix=HIR
 // RUN: %rrc %s --package-name app --extern core=%t.core.rri --emit llvm-ir -o %t.ll
 // CORE-DAG: #[lang("dev_array")] pub [shared] struct #core::intrinsic::pjrt::DevArray<{{.*}}(T), {{.*}}(P)> in {{[0-9]+}} [{{[0-9]+}}..{{[0-9]+}}] {  };
 // CORE-DAG: #[lang("default_placement")] pub [value] struct #core::intrinsic::pjrt::DefaultPlacement in {{[0-9]+}} [{{[0-9]+}}..{{[0-9]+}}] {  };
