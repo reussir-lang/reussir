@@ -18,8 +18,31 @@ fn attribute(attrs: &[Attribute]) -> Result<Option<Ident>> {
 }
 
 fn prepare(s: &mut Structure<'_>) -> Result<Option<Ident>> {
+    let ast = s.ast();
+    for param in &ast.generics.params {
+        if !matches!(param, syn::GenericParam::Lifetime(l) if l.lifetime.ident == "tcx" && l.bounds.is_empty())
+        {
+            return Err(syn::Error::new_spanned(
+                param,
+                "IR derives accept only the lifetime parameter `'tcx`",
+            ));
+        }
+    }
+    let is_enum = matches!(ast.data, syn::Data::Enum(_));
     s.bind_with(|_| BindStyle::Move);
     for variant in s.variants() {
+        if is_enum
+            && let Some(attr) = variant
+                .ast()
+                .attrs
+                .iter()
+                .find(|a| a.path().is_ident("visit"))
+        {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "enum variants cannot have a #[visit] attribute",
+            ));
+        }
         for binding in variant.bindings() {
             if let Some(attr) = attribute(&binding.ast().attrs)?
                 && attr != "skip"
@@ -93,4 +116,44 @@ fn derive_fold(mut s: Structure<'_>) -> Result<TokenStream> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syn::{DeriveInput, parse_quote};
+
+    fn rejects(input: DeriveInput, expected: &str) {
+        for derive in [derive_visit, derive_fold] {
+            let error = derive(Structure::new(&input)).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+    }
+
+    #[test]
+    fn rejects_variant_attribute() {
+        rejects(
+            parse_quote! {
+                enum Node<'tcx> { #[visit(skip)] Hidden(Ty<'tcx>) }
+            },
+            "enum variant",
+        );
+    }
+
+    #[test]
+    fn rejects_unsupported_generic_parameters() {
+        for input in [
+            parse_quote!(
+                struct Node<'tcx, 'extra>(&'extra Ty<'tcx>);
+            ),
+            parse_quote!(
+                struct Node<T>(T);
+            ),
+            parse_quote!(
+                struct Node<const N: usize>;
+            ),
+        ] {
+            rejects(input, "only the lifetime parameter `'tcx`");
+        }
+    }
 }

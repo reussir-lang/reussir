@@ -1,5 +1,6 @@
 //! Structural traversal of typed HIR and MIR.
 //!
+//! IR types can have an optional lifetime parameter `'tcx`.
 //! Derives process fields in declaration order. `#[visit(skip)]` leaves a field
 //! unchanged. On a type, `#[visit(expr)]` selects the `visit_expr` and
 //! `fold_expr` methods. Call `super_visit_with` or `super_fold_with` from a
@@ -9,16 +10,14 @@
 //!
 //! ```compile_fail,E0277
 //! use reussir_core::ir::IrVisitable;
-//! struct Metadata;
 //! #[derive(IrVisitable)]
-//! struct Node { extra: Metadata }
+//! struct Node { extra: u32 }
 //! ```
 //!
 //! ```
 //! use reussir_core::ir::IrVisitable;
-//! struct Metadata;
 //! #[derive(IrVisitable)]
-//! struct Node { #[visit(skip)] extra: Metadata }
+//! struct Node { #[visit(skip)] extra: u32 }
 //! ```
 
 use std::ops::ControlFlow;
@@ -50,9 +49,6 @@ pub trait IrVisitable<'ir, 'tcx: 'ir> {
 /// Inspect IR. A break stops the traversal at once.
 pub trait IrVisitor<'ir, 'tcx: 'ir>: Sized {
     type Break;
-    /// Use `TyCtxt<'tcx>` for type operations and `()` for structural walks.
-    type Context: ?Sized;
-    fn tcx(&self) -> &Self::Context;
 
     fn visit_expr(&mut self, expr: &'ir hir::Expr<'tcx>) -> ControlFlow<Self::Break> {
         expr.super_visit_with(self)
@@ -138,24 +134,25 @@ pub trait IrFolder<'tcx>: Sized {
 }
 
 macro_rules! leaf {
-    ($ty:ty $(, $visit:ident, $fold:ident)?) => {
+    ($ty:ty, $visit:ident, $fold:ident) => {
         impl<'ir, 'tcx: 'ir> IrVisitable<'ir, 'tcx> for $ty {
-            $(
-                fn visit_with<V: IrVisitor<'ir, 'tcx>>(&'ir self, v: &mut V) -> ControlFlow<V::Break> {
-                    v.$visit(*self)
-                }
-            )?
-            fn super_visit_with<V: IrVisitor<'ir, 'tcx>>(&'ir self, _: &mut V) -> ControlFlow<V::Break> {
+            fn visit_with<V: IrVisitor<'ir, 'tcx>>(&'ir self, v: &mut V) -> ControlFlow<V::Break> {
+                v.$visit(*self)
+            }
+            fn super_visit_with<V: IrVisitor<'ir, 'tcx>>(
+                &'ir self,
+                _: &mut V,
+            ) -> ControlFlow<V::Break> {
                 ControlFlow::Continue(())
             }
         }
         impl<'tcx> IrFoldable<'tcx> for $ty {
-            $(
-                fn fold_with<F: IrFolder<'tcx>>(self, f: &mut F) -> Self {
-                    f.$fold(self)
-                }
-            )?
-            fn super_fold_with<F: IrFolder<'tcx>>(self, _: &mut F) -> Self { self }
+            fn fold_with<F: IrFolder<'tcx>>(self, f: &mut F) -> Self {
+                f.$fold(self)
+            }
+            fn super_fold_with<F: IrFolder<'tcx>>(self, _: &mut F) -> Self {
+                self
+            }
         }
     };
 }
@@ -165,22 +162,6 @@ leaf!(GenericId, visit_generic, fold_generic);
 leaf!(TraitId, visit_trait_id, fold_trait_id);
 leaf!(DefId, visit_def, fold_def);
 leaf!(StringToken, visit_string, fold_string);
-
-// Metadata in tuples with IR fields.
-leaf!(bool);
-leaf!(u32);
-leaf!(Integer);
-leaf!(TokenKey);
-leaf!(Visibility);
-leaf!(hir::VarId);
-leaf!(hir::IntRange<'tcx>);
-leaf!(String);
-
-impl<'tcx> IrFoldable<'tcx> for &'tcx Integer {
-    fn super_fold_with<F: IrFolder<'tcx>>(self, _: &mut F) -> Self {
-        self
-    }
-}
 
 impl<'tcx> IrFoldable<'tcx> for &'tcx [ConstValue<'tcx>] {
     fn fold_with<F: IrFolder<'tcx>>(self, folder: &mut F) -> Self {
@@ -238,33 +219,39 @@ impl<'tcx, T: IrFoldable<'tcx>> IrFoldable<'tcx> for Option<T> {
     }
 }
 
+// Each index selects an IR field. Keep the other fields of the tuple unchanged.
 macro_rules! tuple {
-    ($($ty:ident: $index:tt),*) => {
-        impl<'ir, 'tcx: 'ir, $($ty: IrVisitable<'ir, 'tcx>),*> IrVisitable<'ir, 'tcx> for ($($ty,)*) {
+    ($tuple:ty, $($ty:ident: $index:tt),+) => {
+        impl<'ir, 'tcx: 'ir, $($ty: IrVisitable<'ir, 'tcx>),*> IrVisitable<'ir, 'tcx> for $tuple {
             fn super_visit_with<V: IrVisitor<'ir, 'tcx>>(&'ir self, v: &mut V) -> ControlFlow<V::Break> {
                 $(self.$index.visit_with(v)?;)*
                 ControlFlow::Continue(())
             }
         }
-        impl<'tcx, $($ty: IrFoldable<'tcx>),*> IrFoldable<'tcx> for ($($ty,)*) {
-            fn super_fold_with<F: IrFolder<'tcx>>(self, f: &mut F) -> Self {
-                ($(self.$index.fold_with(f),)*)
+        impl<'tcx, $($ty: IrFoldable<'tcx>),*> IrFoldable<'tcx> for $tuple {
+            fn super_fold_with<F: IrFolder<'tcx>>(mut self, f: &mut F) -> Self {
+                $(self.$index = self.$index.fold_with(f);)*
+                self
             }
         }
     };
 }
-tuple!(A: 0, B: 1);
-tuple!(A: 0, B: 1, C: 2);
-tuple!(A: 0, B: 1, C: 2, D: 3);
+tuple!((A, B), A: 0, B: 1);
+tuple!((TokenKey, T), T: 1);
+tuple!((hir::VarId, T), T: 1);
+tuple!((TokenKey, hir::VarId, T), T: 2);
+tuple!((TokenKey, T, bool, Visibility), T: 1);
+tuple!((T, bool, Visibility), T: 0);
+tuple!((&'tcx Integer, T), T: 1);
+tuple!((hir::IntRange<'tcx>, T), T: 1);
+tuple!((u32, T), T: 1);
+tuple!((String, T), T: 1);
+tuple!((T, Option<String>), T: 0);
 
 struct Expressions<F>(F);
 
 impl<'ir, 'tcx: 'ir, F: FnMut(&'ir hir::Expr<'tcx>)> IrVisitor<'ir, 'tcx> for Expressions<F> {
-    type Context = ();
     type Break = std::convert::Infallible;
-    fn tcx(&self) -> &() {
-        &()
-    }
     fn visit_expr(&mut self, expr: &'ir hir::Expr<'tcx>) -> ControlFlow<Self::Break> {
         self.0(expr);
         expr.super_visit_with(self)
@@ -284,11 +271,7 @@ struct MirExpressions<F>(F);
 impl<'ir, 'tcx: 'ir, B, F: FnMut(&'ir mir::Expr<'tcx>) -> ControlFlow<B>> IrVisitor<'ir, 'tcx>
     for MirExpressions<F>
 {
-    type Context = ();
     type Break = B;
-    fn tcx(&self) -> &() {
-        &()
-    }
     fn visit_mir_expr(&mut self, expr: &'ir mir::Expr<'tcx>) -> ControlFlow<B> {
         self.0(expr)?;
         expr.super_visit_with(self)

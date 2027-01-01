@@ -412,19 +412,19 @@ pub enum ExprKind<'tcx> {
     },
     GlobalStr(StringToken),
     /// A Unicode scalar value, stored as its 32-bit code point.
-    ConstChar(u32),
+    ConstChar(#[visit(skip)] u32),
     /// An integer literal, arbitrary-precision (arena-allocated to keep the
     /// node `Copy`); range-checked against its ground type at
     /// monomorphization and emitted at full width by codegen.
-    ConstInt(&'tcx Integer),
+    ConstInt(#[visit(skip)] &'tcx Integer),
     /// A floating-point literal, still the *exact* decimal value: codegen
     /// performs the single correctly-rounded conversion to the ground format.
     ConstFloat(#[visit(skip)] &'tcx FloatLit),
-    ConstBool(bool),
+    ConstBool(#[visit(skip)] bool),
     /// A `ConstSeq<T>` constant; codegen emits its elements as an immutable
     /// global.
     ConstSeq(&'tcx [ConstValue<'tcx>]),
-    Var(VarId),
+    Var(#[visit(skip)] VarId),
     Negate(&'tcx Expr<'tcx>),
     Not(&'tcx Expr<'tcx>),
     Arith(&'tcx Expr<'tcx>, #[visit(skip)] ArithOp, &'tcx Expr<'tcx>),
@@ -436,9 +436,9 @@ pub enum ExprKind<'tcx> {
     /// A `region-run` body; its result has been frozen to a rigid capability.
     RegionRun(&'tcx Expr<'tcx>),
     /// A nested field projection (a path of field indices).
-    Proj(&'tcx Expr<'tcx>, Path<'tcx>),
+    Proj(&'tcx Expr<'tcx>, #[visit(skip)] Path<'tcx>),
     /// Assign `src` into field `field` of the flex record `dst`.
-    Assign(&'tcx Expr<'tcx>, u32, &'tcx Expr<'tcx>),
+    Assign(&'tcx Expr<'tcx>, #[visit(skip)] u32, &'tcx Expr<'tcx>),
     Let {
         #[visit(skip)]
         var: VarId,
