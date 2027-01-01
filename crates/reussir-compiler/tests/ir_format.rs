@@ -4,7 +4,6 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use reussir_core::full::mir;
 use reussir_core::ir_binary::{self, Form};
 use tempfile::TempDir;
 
@@ -133,14 +132,14 @@ fn an_interface_loads_from_both_forms() {
 fn only_an_interface_must_come_from_the_same_compiler() {
     let dir = Scratch::new();
     let file = dir.emit("prog.rr", "prog.mir", &BINARY);
-    let (mut header, program): (_, mir::raw::Program) = ir_binary::decode(&file).expect("decode");
+    let (mut header, body) = ir_binary::decode(&file).expect("decode");
     header.producer = OTHER_PRODUCER.to_owned();
-    std::fs::write(dir.path("old.mir"), ir_binary::encode(&header, &program)).expect("write file");
+    std::fs::write(dir.path("old.mir"), ir_binary::encode(&header, body)).expect("write file");
     let mlir = dir.emit("prog.mir", "prog.mlir", &[]);
     assert_eq!(dir.emit("old.mir", "old.mlir", &[]), mlir);
 
     header.form = Form::Interface;
-    std::fs::write(dir.path("old.rri"), ir_binary::encode(&header, &())).expect("write file");
+    std::fs::write(dir.path("old.rri"), ir_binary::encode(&header, &[])).expect("write file");
     let message = dir.error("old.rri", &["--emit", "rri"]);
     let expected = format!("the binary interface is from {OTHER_PRODUCER}");
     assert!(message.contains(&expected), "{message}");

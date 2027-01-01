@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use reussir_core::full::{interface::RRI_FORMAT, mir};
 use reussir_core::ir_binary::{self, Form, Header, SOURCE_HASH};
 use reussir_core::semi::hir;
-use serde::de::DeserializeOwned;
+use reussir_core::semi::hir::interface::{self, Interface};
 
 /// The name of this compiler in the files that it writes. The version is equal
 /// for all builds between two releases, but the hash is not.
@@ -36,8 +36,9 @@ pub fn read_hir(content: Content<'_>) -> Result<hir::raw::Program, String> {
     match content {
         Content::Text(text) => hir::build::parse_raw(text),
         Content::Binary(bytes) => {
-            let (header, mut program): (_, hir::raw::Program) =
-                decode(bytes, &[Form::Hir, Form::Interface])?;
+            let (header, body) = decode(bytes, &[Form::Hir, Form::Interface])?;
+            let program = Interface::new(body).and_then(|file| file.program());
+            let mut program = program.map_err(|e| e.to_string())?;
             program.header = header.package.map(|package| hir::raw::InterfaceHeader {
                 format: RRI_FORMAT,
                 package,
@@ -52,7 +53,10 @@ pub fn read_hir(content: Content<'_>) -> Result<hir::raw::Program, String> {
 pub fn read_mir(content: Content<'_>) -> Result<mir::raw::Program, String> {
     match content {
         Content::Text(text) => mir::build::parse_raw(text),
-        Content::Binary(bytes) => Ok(decode(bytes, &[Form::Mir])?.1),
+        Content::Binary(bytes) => {
+            let (_, body) = decode(bytes, &[Form::Mir])?;
+            mir::raw::Program::read(body).map_err(|e| e.to_string())
+        }
     }
 }
 
@@ -65,7 +69,7 @@ pub fn hir_to_binary(text: &str) -> Result<Vec<u8>, String> {
         package,
         producer: PRODUCER.clone(),
     };
-    Ok(ir_binary::encode(&header, &program))
+    Ok(ir_binary::encode(&header, &interface::write(&program)?))
 }
 
 /// The binary form of the text of a MIR program.
@@ -76,13 +80,13 @@ pub fn mir_to_binary(text: &str) -> Result<Vec<u8>, String> {
         package: None,
         producer: PRODUCER.clone(),
     };
-    Ok(ir_binary::encode(&header, &program))
+    Ok(ir_binary::encode(&header, &program.write()))
 }
 
-/// Decode a program in one of `forms`. An interface describes an object file, and
-/// two compilers can compile the same item differently, so it must be from this
-/// compiler.
-fn decode<T: DeserializeOwned>(bytes: &[u8], forms: &[Form]) -> Result<(Header, T), String> {
+/// Read the body of a program in one of `forms`. An interface describes an object
+/// file, and two compilers can compile the same item differently, so it must be
+/// from this compiler.
+fn decode<'a>(bytes: &'a [u8], forms: &[Form]) -> Result<(Header, &'a [u8]), String> {
     let header = ir_binary::read_header(bytes).map_err(|e| e.to_string())?;
     if header.form == Form::Interface && header.producer != *PRODUCER {
         return Err(format!(

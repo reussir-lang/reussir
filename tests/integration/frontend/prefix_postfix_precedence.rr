@@ -20,6 +20,6 @@ impl<T> Option<T> {
     }
 }
 
-// CHECK: pub fn #precedence::Option::is_none<$1 (T)>(v0 (self): #precedence::Option::<$1>) -> bool {
-// CHECK-NEXT:     !(#precedence::Option::is_some::<$1>(v0 : #precedence::Option::<$1>) : bool) : bool
+// CHECK: pub fn #precedence::Option::is_none<$0 (T)>(v0 (self): #precedence::Option::<$0>) -> bool {
+// CHECK-NEXT:     !(#precedence::Option::is_some::<$0>(v0 : #precedence::Option::<$0>) : bool) : bool
 // CHECK-NEXT: }

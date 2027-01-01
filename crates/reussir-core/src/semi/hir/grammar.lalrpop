@@ -4,19 +4,20 @@
 //! generics (`$n`) but no inference holes (a fully elaborated HIR has none).
 //! Builds the owned `semi::hir::raw` AST, which
 //! `semi::hir::build` re-interns into the HIR. The actions put the names, the
-//! types and the string tokens in `tables`.
+//! paths, the types and the string literals in `tables`. `scope` has the numbers of
+//! the type parameters of the present item.
 
 use std::borrow::Cow;
 use crate::surface::CtorForm;
 
 use crate::ir_lex::{LexError, Token};
 use crate::literal::{FloatLit, Integer};
-use crate::semi::hir::raw::{self, NameId, TokenId, TyId};
+use crate::semi::hir::raw::{self, NameId, PathId, TokenId, TyId};
 use crate::semi::const_eval::ConstScalar;
 use crate::semi::hir::InlineMode;
 use crate::semi::ty::{BigIntTy, CellKind, PtrKind};
 
-grammar<'input, 't>(tables: &'t mut raw::TableBuilder<raw::Ty>);
+grammar<'input, 't>(tables: &'t mut raw::TableBuilder<raw::Ty>, scope: &'t mut Vec<u32>);
 
 pub Program: (Option<raw::InterfaceHeader>, Option<crate::drop_order::DropOrder>, Vec<raw::Item>) =
     <header:Header?> <drop_order:DropOrder?> <items:Item*> => (header, drop_order, items);
@@ -35,7 +36,12 @@ Header: raw::InterfaceHeader =
 DropOrder: crate::drop_order::DropOrder = "drop_order" <l:@L> <s:"quoted"> <r:@R> ";"
     =>? s.parse().map_err(|_| lalrpop_util::ParseError::User { error: LexError { span: l..r } });
 
-Item: raw::Item = {
+Item: raw::Item = <item:AnyItem> => {
+    scope.clear();
+    item
+};
+
+AnyItem: raw::Item = {
     <f:FileDecl> => raw::Item::File(f),
     StringDecl => raw::Item::String,
     <r:RecordDecl> => raw::Item::Record(r),
@@ -44,7 +50,7 @@ Item: raw::Item = {
     <p:FfiPreludeDecl> => raw::Item::FfiPrelude(p),
     <t:TraitDecl> => raw::Item::Trait(t),
     <i:ImplDecl> => raw::Item::Impl(i),
-    <f:Func> => raw::Item::Func(f),
+    <f:Func> => raw::Item::Func(f.0, f.1),
 };
 
 /// One source-file table entry: `0 = "src/lib.rr";`. Spans are byte offsets
@@ -181,12 +187,12 @@ FfiPreludeDecl: raw::FfiPrelude =
         span: loc.and_then(|l| l.1),
     };
 
-Func: raw::Func =
+Func: (raw::Func, Option<raw::FuncBody>) =
     <kernel:KernelAttr?> <lang:LangAttr?> <a:("#" "[" "transform_anchor" "]")?> <inline:InlineAttr?> <cold:("#" "[" "cold" "]")?> <requires:RequiresAttr?>
     <p:"pub"?> <r:"regional"?>
     "fn" "#" <path:QPath> <generics:Generics?>
     "(" <params:Comma<Param>> ")" "->" <ret:Ty> <loc:ItemLoc?> <body:Body>
-    => raw::Func {
+    => (raw::Func {
         lang,
         transform_anchor: a.is_some(),
         inline,
@@ -201,8 +207,8 @@ Func: raw::Func =
         ret,
         file: loc.map(|l| l.0),
         span: loc.and_then(|l| l.1),
-        body,
-    };
+        body: None,
+    }, body);
 
 /// The `#[lang("…")]` marker: the item is a language item the loading
 /// compiler wires into checking.
@@ -243,7 +249,7 @@ TraitDecl: raw::TraitItem =
         span: loc.and_then(|l| l.1),
     };
 
-SuperRef: (NameId, Vec<TyId>) = "#" <p:PathArgs> => p;
+SuperRef: (PathId, Vec<TyId>) = "#" <p:PathArgs> => p;
 
 /// A trait method signature: positional parameter types (params[0] is the
 /// receiver), with an `Arc`/`flex` tag disambiguating the receiver form
@@ -251,15 +257,19 @@ SuperRef: (NameId, Vec<TyId>) = "#" <p:PathArgs> => p;
 TraitMethodSig: raw::TraitMethodItem =
     <kernel:KernelAttr?> <r:"regional"?> "fn" <name:SegName> <generics:Generics?> <recv:RecvForm?>
     "(" <params:Comma<Ty>> ")" "->" <ret:Ty> <sp:Span?> ";"
-    => raw::TraitMethodItem {
-        kernel: kernel.is_some(),
-        regional: r.is_some(),
-        name: tables.name(name),
-        generics: generics.unwrap_or_default(),
-        receiver: recv.unwrap_or(raw::RecvForm::Value),
-        params,
-        ret,
-        span: sp,
+    => {
+        let generics = generics.unwrap_or_default();
+        scope.truncate(scope.len() - generics.len());
+        raw::TraitMethodItem {
+            kernel: kernel.is_some(),
+            regional: r.is_some(),
+            name: tables.name(name),
+            generics,
+            receiver: recv.unwrap_or(raw::RecvForm::Value),
+            params,
+            ret,
+            span: sp,
+        }
     };
 
 /// An associated type declaration, `type Name;`, or with a default,
@@ -301,7 +311,7 @@ ImplDecl: raw::ImplItem =
         span: loc.and_then(|l| l.1),
     };
 
-MethodRef: NameId = "#" <p:QPath> => p;
+MethodRef: PathId = "#" <p:QPath> => p;
 
 /// An associated type binding, `type Name = ty;`.
 ImplTypeBinding: (NameId, TyId) =
@@ -325,14 +335,13 @@ ConstValue: raw::ConstValue = {
 
 Generics: Vec<raw::Generic> = "<" <CommaPlus<Generic>> ">";
 
-/// A fully-qualified item path: `a::b::Name`. One name of the table holds its
-/// joined segments; the rebuild pass splits them back into module + item name.
-QPath: NameId = <first:SegName> <rest:("::" <SegName>)*> => tables.path(first, &rest);
+/// A fully-qualified item path: `a::b::Name`.
+QPath: PathId = <first:SegName> <rest:("::" <SegName>)*> => tables.path(first, &rest);
 
 /// A qualified path with an optional turbofish (`a::b::f::<T, U>`). It does
 /// not use [`QPath`]: only the token after a `::` (an identifier or `<`)
 /// decides between another path segment and the type-argument list.
-PathArgs: (NameId, Vec<TyId>) =
+PathArgs: (PathId, Vec<TyId>) =
     <first:SegName> <rest:("::" <SegName>)*> <args:("::" "<" <CommaPlus<Ty>> ">")?>
     => (tables.path(first, &rest), args.unwrap_or_default());
 
@@ -341,15 +350,17 @@ PathArgs: (NameId, Vec<TyId>) =
 /// `+`-separated trait bounds (`$0 (T): Num + Sync`). The name and the
 /// bounds are optional for compatibility with dumps that predate them.
 Generic: raw::Generic = <r:"regional"?> <g:"generic"> <name:("(" <DebugName> ")")?> <bounds:(":" <Bounds>)?>
-    => raw::Generic {
-        id: g,
-        regional: r.is_some(),
-        name: name.map(|n| tables.name(&n)),
-        bounds: bounds.unwrap_or_default(),
+    => {
+        scope.push(g);
+        raw::Generic {
+            regional: r.is_some(),
+            name: name.map(|n| tables.name(&n)),
+            bounds: bounds.unwrap_or_default(),
+        }
     };
 
 /// A `+`-separated bound list; each bound is a trait named by qualified path.
-Bounds: Vec<NameId> = <first:QPath> <rest:("+" <QPath>)*> => {
+Bounds: Vec<PathId> = <first:QPath> <rest:("+" <QPath>)*> => {
     let mut v = vec![first];
     v.extend(rest);
     v
@@ -469,11 +480,12 @@ DebugName: Cow<'input, str> = {
     <q:"quoted"> => q,
 };
 
-Body: raw::FuncBody = {
-    "{" <b:Block> "}" => raw::FuncBody::Expr(b),
-    ";" => raw::FuncBody::None,
+Body: Option<raw::FuncBody> = {
+    "{" <b:Block> "}" => Some(raw::FuncBody::Expr(b)),
+    // A declaration.
+    ";" => None,
     // An `#[ffi(import)]` foreign body.
-    "=" "ffi" <b:"quoted"> ";" => raw::FuncBody::Ffi(b.into_owned()),
+    "=" "ffi" <b:"quoted"> ";" => Some(raw::FuncBody::Ffi(b.into_owned())),
 };
 
 Param: raw::Param = <var:"var"> "(" <name:DebugName> ")" ":" <ty:Ty>
@@ -493,7 +505,11 @@ TyEntry: raw::Ty = {
     "str" => raw::Ty::Str,
     "char" => raw::Ty::Char,
     "!" => raw::Ty::Bottom,
-    <g:"generic"> => raw::Ty::Generic(g),
+    <l:@L> <g:"generic"> <r:@R> =>? scope
+        .iter()
+        .position(|&id| id == g)
+        .map(|position| raw::Ty::Generic(position as u32))
+        .ok_or(lalrpop_util::ParseError::User { error: LexError { span: l..r } }),
     "trait" "#" <path:PathArgs> "#" <name:DebugName>
         => raw::Ty::Assoc { path: path.0, args: path.1, name: tables.name(&name) },
     "Nullable" "<" <t:Ty> ">" => raw::Ty::Nullable(t),

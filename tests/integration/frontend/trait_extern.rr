@@ -11,13 +11,13 @@
 // RUN: %FileCheck %s --check-prefix=RRI < %t.rri
 
 // RRI: interface 1 package "dep"
-// RRI-DAG: pub trait #dep::Show<$1 (Self)> in 0 {{\[[0-9.]+\]}} {
-// RRI-DAG: fn show ($1) -> i64
+// RRI-DAG: pub trait #dep::Show<$0 (Self)> in 0 {{\[[0-9.]+\]}} {
+// RRI-DAG: fn show ($0) -> i64
 // RRI-DAG: impl #dep::Show::<#dep::P> in 0 {{\[[0-9.]+\]}} { #dep::dep::Show::P::show }
-// RRI-DAG: impl<$3: dep::Show> #dep::Show::<#dep::Box::<$3>> in 0 {{\[[0-9.]+\]}} { #dep::dep::Show::Box::show }
-// RRI-DAG: pub fn #dep::dep::Show::Box::show<$3 (T): dep::Show>(v0 (self): #dep::Box::<$3>) -> i64 in 0 {{\[[0-9.]+\]}} {
+// RRI-DAG: impl<$0: dep::Show> #dep::Show::<#dep::Box::<$0>> in 0 {{\[[0-9.]+\]}} { #dep::dep::Show::Box::show }
+// RRI-DAG: pub fn #dep::dep::Show::Box::show<$0 (T): dep::Show>(v0 (self): #dep::Box::<$0>) -> i64 in 0 {{\[[0-9.]+\]}} {
 // RRI-DAG: pub fn #dep::dep::Show::P::show(v0 (self): #dep::P) -> i64 in 0 {{\[[0-9.]+\]}};
-// RRI-DAG: trait#dep::Show::<$2>#0(v0 : $2 {{\[[0-9.]+\]}}) : i64
+// RRI-DAG: trait#dep::Show::<$0>#0(v0 : $0 {{\[[0-9.]+\]}}) : i64
 
 // (1) The consumer HIR — ground receivers commit to the impl method at check
 // time; a bare-generic receiver stays a `TraitCall`; the local impl of the
@@ -28,8 +28,8 @@
 // HIR-DAG: impl #dep::Show::<#app::Q> { #app::dep::Show::Q::show }
 // HIR-DAG: pub fn #app::direct(v0 (p): #dep::P) -> i64 {
 // HIR-DAG: #dep::dep::Show::P::show(v0 : #dep::P) : i64
-// HIR-DAG: fn #app::my_generic<$5 (T): dep::Show>(v0 (x): $5) -> i64 {
-// HIR-DAG: trait#dep::Show::<$5>#0(v0 : $5) : i64
+// HIR-DAG: fn #app::my_generic<$0 (T): dep::Show>(v0 (x): $0) -> i64 {
+// HIR-DAG: trait#dep::Show::<$0>#0(v0 : $0) : i64
 
 // (2) Monomorphization: `describe(Box { v: Q })` makes the dependency's
 // generic impl method instantiate at the *consumer's* type (its `_RI`
