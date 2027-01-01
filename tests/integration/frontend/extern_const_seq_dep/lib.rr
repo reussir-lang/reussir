@@ -1,0 +1,8 @@
+pub struct [value] Tile { pub n: i64 }
+pub enum [value] Shape { Point, Line(Tile) }
+
+#[inline]
+pub fn tiles() -> ConstSeq<Tile> { [Tile { n: 8 }, Tile { n: 9 }] }
+
+#[inline]
+pub fn shapes() -> ConstSeq<ConstSeq<Shape>> { [[Shape::Point, Shape::Line(Tile { n: 7 })]] }
