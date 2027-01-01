@@ -17,6 +17,7 @@
 // LLVM: llvm.alloca {{.*}} x i64
 // LLVM: llvm.mlir.constant(32 : i64)
 // LLVM: llvm.call @__reussir_allocate
+// LLVM: llvm.icmp "sge"
 // LLVM: llvm.call @__reussir_pjrt_array_allocate
 // LLVM: !llvm.struct<(i32, struct<(ptr, i64, i64)>)>
 func.func @create(%n: index) -> !rc {

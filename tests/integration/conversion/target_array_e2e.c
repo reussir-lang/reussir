@@ -6,6 +6,7 @@
 #include <stdlib.h>
 
 static size_t allocations, releases;
+static int bad_input;
 struct Allocation {
   int64_t rows;
 };
@@ -19,6 +20,9 @@ struct Array {
 void *__reussir_pjrt_array_allocate(size_t device, uint32_t type,
                                     const int64_t *dims, size_t rank,
                                     const void *options) {
+  // Reject negative extents before calling the PJRT allocator.
+  if (bad_input)
+    _Exit(0);
   assert(options == NULL);
   assert(device == 0 && type == 11 && rank == 2 && dims[1] == 4);
   struct Allocation *allocation = malloc(sizeof(*allocation));
@@ -41,7 +45,13 @@ extern struct Array *replace(struct Array *, size_t);
 extern struct Array *replace_atomic(struct Array *);
 extern void retain_atomic(struct Array *), release_atomic(struct Array *);
 
-int main(void) {
+int main(int argc, char **argv) {
+  (void)argv;
+  if (argc > 1) {
+    bad_input = 1;
+    create((size_t)-1);
+    return 0;
+  }
   struct Array *a = create(3);
   assert(a->count == 1 && a->offset == 0 && a->rows == 3);
   assert(a->allocation->rows == 3);
