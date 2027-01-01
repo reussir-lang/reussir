@@ -12,6 +12,7 @@
 
 use lasso::Rodeo;
 use reussir_syntax::kind::{InternKey, Resolver, TokenKey};
+use reussir_syntax::source::FileId;
 use rustc_hash::FxHashMap;
 
 use crate::full::mir::{self, grammar as ir, raw};
@@ -113,6 +114,7 @@ pub fn parse_program<'tcx>(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Parsed<'tcx
         names: Names::default(),
         defs: DefTable::new(),
         ids: mir::ExprIdGen::default(),
+        has_locations: !files.is_empty(),
     };
     let program = b.program(raw, string_literals);
     if let Some(error) = b.error.take() {
@@ -136,9 +138,21 @@ struct Builder<'a, 'tcx> {
     /// parse. Ids are not part of the textual form, so a freshly re-interned
     /// tree re-numbers from zero without affecting round-trip text equality.
     ids: mir::ExprIdGen,
+    /// Whether the dump has a source-file table.
+    has_locations: bool,
 }
 
 impl<'tcx> Builder<'_, 'tcx> {
+    /// The file of an item. An item without one belongs to the primary file in
+    /// a dump without locations, and to a different package in all others.
+    fn file_of(&self, file: Option<u32>) -> FileId {
+        match file {
+            Some(index) => FileId::from_index(index),
+            None if self.has_locations => FileId::UNKNOWN,
+            None => FileId::ROOT,
+        }
+    }
+
     fn sym(&mut self, s: &str) -> mir::Symbol {
         mir::Symbol(self.symbols.get_or_intern(s))
     }
@@ -249,11 +263,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                 span: t
                     .span
                     .map(|(start, end)| crate::surface::Span { start, end }),
-                file: t
-                    .file
-                    .map_or(reussir_syntax::source::FileId::ROOT, |index| {
-                        reussir_syntax::source::FileId::from_index(index)
-                    }),
+                file: self.file_of(t.file),
             })
             .collect();
         let ffi_imports: Vec<mir::FfiImport> = raw
@@ -303,11 +313,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                 span: script
                     .span
                     .map(|(start, end)| crate::surface::Span { start, end }),
-                file: script
-                    .file
-                    .map_or(reussir_syntax::source::FileId::ROOT, |index| {
-                        reussir_syntax::source::FileId::from_index(index)
-                    }),
+                file: self.file_of(script.file),
             })
             .collect();
 
@@ -354,19 +360,13 @@ impl<'tcx> Builder<'_, 'tcx> {
             } else {
                 crate::surface::Visibility::Private
             },
-            // Not serialized: the set is recomputed from HIR bodies wherever
-            // they exist (elaboration, or a loaded .hir); a re-entered .mir
-            // has no generic bodies left to witness reachability.
-            mono_exported: false,
+            mono_exported: f.mono_exported,
             is_regional: f.regional,
             is_kernel: f.kernel,
             params,
             return_ty,
             body,
-            // `in <id>` when the dump carries locations; else the primary file.
-            file: f.file.map_or(reussir_syntax::source::FileId::ROOT, |i| {
-                reussir_syntax::source::FileId::from_index(i)
-            }),
+            file: self.file_of(f.file),
             span: f
                 .span
                 .map(|(start, end)| crate::surface::Span { start, end }),
@@ -963,6 +963,11 @@ mod tests {
                     .filter(|function| function.transform_anchor)
                     .count()
             );
+            let exported = |p: &crate::full::mir::Program<'_>| {
+                let marks = p.functions.iter().map(|f| f.mono_exported);
+                marks.collect::<Vec<_>>()
+            };
+            assert_eq!(exported(&parsed.program), exported(&full));
             assert_eq!(
                 parsed
                     .program
@@ -1479,6 +1484,24 @@ mod tests {
         roundtrip_with_locations(
             "#[cold] pub fn next(cold: i32) -> i32 { cold + 1 }\n\
              #[cold] #[inline] pub fn last(x: i32) -> i32 { x - 1 }",
+        );
+    }
+
+    #[test]
+    fn roundtrips_exported_functions() {
+        roundtrip(
+            "fn inner(mono_exported: i32) -> i32 { mono_exported }\n\
+             pub fn outer<T>(x: T) -> i32 { inner(1) }",
+        );
+    }
+
+    #[test]
+    fn roundtrips_quoted_names() {
+        roundtrip(
+            "pub struct [value] S { cafe\u{301}: i64 } \
+             pub enum E { V { cafe\u{301}: i64 }, W } \
+             pub fn f(s: S, e: E) -> i64 { s.cafe\u{301} } \
+             extern \"C\" trampoline \"a\\\"b\" = f;",
         );
     }
 

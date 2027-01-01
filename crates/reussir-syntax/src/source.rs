@@ -28,6 +28,10 @@ impl FileId {
     /// The first file added to a cache: the crate root / primary input.
     pub const ROOT: FileId = FileId(0);
 
+    /// The file of an item that an IR dump gives without a location, because
+    /// its file belongs to a different package. No cache holds this id.
+    pub const UNKNOWN: FileId = FileId(u32::MAX);
+
     pub fn index(self) -> usize {
         self.0 as usize
     }
@@ -170,7 +174,12 @@ impl SourceCache {
     /// Whether the file's content is present (see
     /// [`add_unavailable`](Self::add_unavailable)).
     pub fn is_available(&self, id: FileId) -> bool {
-        self.file(id).source().is_some()
+        self.contains(id) && self.file(id).source().is_some()
+    }
+
+    /// Whether `id` names a file of this cache.
+    pub fn contains(&self, id: FileId) -> bool {
+        id.index() < self.files.len()
     }
 
     fn push(&mut self, file: SourceFile) -> FileId {
@@ -190,7 +199,9 @@ impl SourceCache {
 
     /// The file's display name.
     pub fn name(&self, id: FileId) -> &str {
-        &self.file(id).name
+        self.files
+            .get(id.index())
+            .map_or("<unknown>", |file| &file.name)
     }
 
     /// The on-disk path, if the file is real.

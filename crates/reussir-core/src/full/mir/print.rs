@@ -109,7 +109,7 @@ impl<'a> Printer<'a> {
         items.extend(program.trampolines.iter().map(|trampoline| {
             let direction = if trampoline.import { "import " } else { "" };
             text(format!(
-                "extern \"{}\" trampoline {direction}\"{}\" = {}{};",
+                "extern {:?} trampoline {direction}{:?} = {}{};",
                 trampoline.abi,
                 r.sym(trampoline.export),
                 r.symbol_ref(trampoline.target),
@@ -217,7 +217,7 @@ impl Render<'_> {
                     .iter()
                     .map(|m| {
                         let name = match m.name {
-                            Some(s) => text(format!("\"{}\": ", self.sym(s))),
+                            Some(s) => text(format!("{:?}: ", self.sym(s))),
                             None => Doc::Null,
                         };
                         let marker = if m.is_field {
@@ -305,6 +305,9 @@ impl Render<'_> {
         if func.cold {
             head.push_str("#[cold] ");
         }
+        if func.mono_exported {
+            head.push_str("#[mono_exported] ");
+        }
         if func.visibility == Visibility::Public {
             head.push_str("pub ");
         }
@@ -345,7 +348,7 @@ impl Render<'_> {
     /// ` in <file> [start..end]` — a top-level item's location suffix
     /// (locations mode only).
     fn item_loc(&self, file: FileId, span: Option<crate::surface::Span>) -> String {
-        if self.sources.is_none() {
+        if !self.sources.is_some_and(|cache| cache.contains(file)) {
             return String::new();
         }
         let span = span.map_or_else(String::new, |span| {

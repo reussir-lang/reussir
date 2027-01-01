@@ -73,6 +73,8 @@ pub enum Token<'a> {
     Inline,
     #[token("cold")]
     Cold,
+    #[token("mono_exported")]
+    MonoExported,
     #[token("interface")]
     Interface,
     #[token("package")]
@@ -308,7 +310,7 @@ pub enum Token<'a> {
     /// Unicode XID like the surface lexer, so source identifiers round-trip.
     #[regex(r"[A-Za-z_[^\x00-\x7F]][0-9A-Za-z_[^\x00-\x7F]]*", ident)]
     Ident(&'a str),
-    /// A double-quoted string body.
+    /// The text of a double-quoted string, without its escapes.
     #[regex(r#""([^"\\]|\\.)*""#, |l| quoted_body(l.slice()))]
     Quoted(Cow<'a, str>),
 }
@@ -323,15 +325,14 @@ fn quoted_body(raw: &str) -> Cow<'_, str> {
         .strip_prefix('"')
         .and_then(|s| s.strip_suffix('"'))
         .unwrap_or(raw);
-    Cow::Borrowed(body)
+    unescape_debug_str(body)
 }
 
-pub(crate) fn unescape_debug_str(raw: Cow<'_, str>) -> Cow<'_, str> {
-    if !raw.as_ref().contains('\\') {
-        return raw;
+fn unescape_debug_str(body: &str) -> Cow<'_, str> {
+    if !body.contains('\\') {
+        return Cow::Borrowed(body);
     }
 
-    let body = raw.as_ref();
     let mut out = String::with_capacity(body.len());
     let mut chars = body.chars().peekable();
 
