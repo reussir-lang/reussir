@@ -35,14 +35,14 @@ pub(crate) enum Error<'tcx> {
 impl<'tcx> WfEnv<'tcx> for ElabSyncEnv<'_, '_, 'tcx> {
     fn report(&self, error: Error<'tcx>) -> Option<String> {
         Some(match error {
-            // Type evaluation checks these rules at the annotation.
-            Error::ArcKind(_)
-            | Error::Storage(_)
+            // Type evaluation reports an invalid Arc inner at its annotation.
+            Error::ArcKind(_) => return None,
+            Error::Storage(_)
             | Error::DeviceElement
             | Error::Placement
             | Error::TensorElement
             | Error::ArrayElement(_)
-            | Error::Unresolved => return None,
+            | Error::Unresolved => unreachable!("only an instance can produce this type error"),
             Error::ArcSync(inner, w) => format!(
                 "`Arc<{}>` is ill-formed: {}; every member of an `Arc` inner must be `Sync`",
                 self.el.ty_display(inner),
