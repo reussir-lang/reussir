@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ir_binary::{self, table::ProgramTables};
 pub use crate::ir_raw::{Cap, ConstValue};
-use crate::ir_table::{NameId, PathId, Tables, TokenId, TyId};
+use crate::ir_table::{NameId, Tables, TokenId, TyId};
 
 /// A byte-offset span, file-local (the file is carried at the item level).
 pub type Span = (u32, u32);
