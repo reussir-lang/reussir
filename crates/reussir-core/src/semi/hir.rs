@@ -452,7 +452,7 @@ impl<'tcx> SwitchCases<'tcx> {
 /// `TraitDb`.
 ///
 /// [`trait_texts`]: crate::semi::hir::trait_texts
-#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct TraitText<'tcx> {
     /// The trait's def — identity for interface filtering and reload; not
     /// itself printed (the path is).
@@ -479,7 +479,7 @@ pub struct TraitText<'tcx> {
 }
 
 /// An associated type declaration in print-ready form.
-#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct TraitTypeText<'tcx> {
     #[visit(skip)]
     pub name: String,
@@ -489,7 +489,7 @@ pub struct TraitTypeText<'tcx> {
 }
 
 /// An associated const declaration in print-ready form.
-#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct TraitConstText<'tcx> {
     #[visit(skip)]
     pub name: String,
@@ -500,7 +500,7 @@ pub struct TraitConstText<'tcx> {
 }
 
 /// A trait method signature in print-ready form (receiver at `params[0]`).
-#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct TraitMethodText<'tcx> {
     #[visit(skip)]
     pub regional: bool,
@@ -522,7 +522,7 @@ pub struct TraitMethodText<'tcx> {
 /// (`args[0]` = the self type), the associated types the impl binds and the
 /// associated const values it defines, by name in trait order, and method
 /// paths in trait-method order.
-#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct ImplText<'tcx> {
     /// The implemented trait's def (identity only, like [`TraitText::def`]).
     pub trait_def: DefId,
@@ -863,7 +863,7 @@ fn render_traits<'d, 'tcx: 'd>(
 }
 
 /// A type-checked function, the unit of Semi output.
-#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct Function<'tcx> {
     pub def: DefId,
     #[visit(skip)]

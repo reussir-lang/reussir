@@ -3,7 +3,7 @@
 //! These are the program's trait items after name resolution. Method bodies are
 //! deliberately absent in Phase 0 — only the shapes the resolver needs.
 
-use crate::ir::{IrFoldable, IrVisitable};
+use crate::ir::IrVisitable;
 use reussir_syntax::kind::TokenKey;
 use reussir_syntax::source::FileId;
 
@@ -29,7 +29,7 @@ pub enum ReceiverForm {
 /// Parameters are positional (`params[0]` is the receiver when one exists):
 /// conformance is positional and no bodies exist, so names would serialize
 /// dead weight.
-#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct MethodSig<'tcx> {
     #[visit(skip)]
     pub name: TokenKey,
@@ -61,7 +61,7 @@ impl<'tcx> MethodSig<'tcx> {
 /// An associated type declared by a trait (`type Name;`, or `type Name =
 /// Default;`). An impl binds it ([`ImplDef::assoc_tys`]) or, when the trait
 /// gives a default, may omit it.
-#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct AssocTyDef<'tcx> {
     #[visit(skip)]
     pub name: TokenKey,
@@ -76,7 +76,7 @@ pub struct AssocTyDef<'tcx> {
 /// NAME: Ty = default;`). An impl supplies its value
 /// ([`ImplDef::assoc_consts`]) or, when the trait gives a default value,
 /// may omit it.
-#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct AssocConstDef<'tcx> {
     #[visit(skip)]
     pub name: TokenKey,
@@ -91,7 +91,7 @@ pub struct AssocConstDef<'tcx> {
 }
 
 /// A trait declaration.
-#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct TraitDef<'tcx> {
     pub id: TraitId,
     /// The trait's path-keyed identity in the [`DefTable`] — the single
@@ -126,7 +126,7 @@ pub struct TraitDef<'tcx> {
 }
 
 /// An impl declaration.
-#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct ImplDef<'tcx> {
     #[visit(skip)]
     pub id: ImplId,
