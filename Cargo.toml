@@ -6,6 +6,7 @@ members = [
     "crates/reussir-lsp",
     "crates/reussir-vscode-wasm",
     "crates/reussir-core",
+    "crates/reussir-core/fuzz",
     "crates/reussir-backend-sys",
     "crates/reussir-backend",
     "crates/reussir-jit",
