@@ -19,7 +19,6 @@ use std::process::ExitCode;
 
 use palc::Parser;
 
-use crate::ir_file::Content;
 use crate::package;
 use crate::{
     RelocMode, SanCovOptions, TargetMachine, TargetSpec, emit_to_file_with_sancov, parse_llvm_ir,
@@ -42,7 +41,7 @@ use cli::{
 };
 use frontend::{frontend, frontend_package};
 use link::{ScratchMembers, link_product};
-use stage::{Lto, SanitizerCli, Stage, VariantEncoding};
+use stage::{Lto, SanitizerCli, Stage, VariantEncoding, is_compressed_name};
 
 /// What the front (arena-scoped) leg produces: a text dump for `hir`/`mir`, or an
 /// MLIR module for `mlir` and anything past it. The module borrows the MLIR
@@ -170,6 +169,11 @@ fn run(cli: &Cli) -> Result<bool, String> {
     if cli.ir_format.is_some() && !target.is_serialized() {
         return Err(format!(
             "--ir-format applies to `hir`, `rri`, and `mir`, not `{target}`"
+        ));
+    }
+    if is_compressed_name(output) && !target.is_serialized() {
+        return Err(format!(
+            "a `.zst` output applies to `hir`, `rri`, and `mir`, not `{target}`"
         ));
     }
     if cli.lto != Lto::None && target != Stage::Staticlib && !target.is_linked() {
@@ -361,14 +365,9 @@ fn run(cli: &Cli) -> Result<bool, String> {
              text and its binary form; load it with --extern to use the package"
         ));
     }
-    let input = Input::read(input)?;
+    let input = Input::read(input, input_stage)?;
     let name = input.sources.name(FileId::ROOT).to_owned();
     let source = input.sources.source(FileId::ROOT);
-    if matches!(input.content(), Content::Binary(_)) && !input_stage.is_serialized() {
-        return Err(format!(
-            "{name}: a binary IR file cannot be read as `{input_stage}`; pass --from"
-        ));
-    }
 
     if cli.codegen_units > 1 && matches!(input_stage, Stage::Mlir | Stage::LlvmIr) {
         return Err(format!(
