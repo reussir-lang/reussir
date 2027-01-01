@@ -134,7 +134,7 @@ fn an_interface_loads_from_both_forms() {
         trait Bound {{}}
         impl Bound for i64 {{}}
         pub struct Holder<T: Bound> {{ pub value: T }}
-        pub fn read(h: Holder<i64>) -> i64 {{ h.value }}
+        pub struct Alone {{ pub x: i64 }}
     "
     );
     std::fs::write(dir.path("dep.rr"), dependency).expect("write dependency");
@@ -147,7 +147,7 @@ fn an_interface_loads_from_both_forms() {
     std::fs::write(
         dir.path("app.rr"),
         "import dep::Tree;\n\
-         pub fn read(h: dep::Holder<i64>) -> i64 { dep::read(h) }\n\
+         pub fn read(h: dep::Holder<i64>, a: dep::Alone) -> i64 { h.value + a.x }\n\
          pub fn go(x: i64) -> i64 { dep::size(Tree::Node(Tree::Leaf, x, Tree::Leaf)) }\n",
     )
     .expect("write consumer");

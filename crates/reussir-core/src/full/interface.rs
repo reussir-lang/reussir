@@ -7,16 +7,15 @@
 //! - every `pub` **generic** ships with its full body (the foreign compilation
 //!   re-instantiates it), and so does every generic those bodies transitively
 //!   call, `pub` or not;
-//! - a function marked `#[inline]` ships like a generic: with its body;
+//! - the interface includes the bodies of inline functions and kernels.
+//!   A consumer needs the kernel body to compile a launch.
 //! - every other ground function the shipped surface mentions — `pub` grounds, and
 //!   any ground a shipped body calls — ships as a bodyless **prototype**: its
 //!   symbol stays externally linkable in this package's artifacts (the
 //!   [`mono_exports`](super::mono::mono_exports) guarantee from the linkage
 //!   side, which is *derived from this closure* so the two cannot drift);
-//! - every **record** the shipped signatures, bodies, associated const
-//!   types, or shipped record fields mention ships in full (layout
-//!   resolution downstream needs fields), closed to a fixed point over field
-//!   types;
+//! - the interface includes all public records and records that other
+//!   exported items use. Their fields determine the layout.
 //! - **strings** shipped bodies reference travel with them.
 //!
 //! All of these are items of this package. An interface names an item of a
@@ -72,9 +71,7 @@ pub const RRI_FORMAT: u32 = 1;
 /// same tables it prints.
 #[derive(Debug, Default)]
 pub struct ExportClosure {
-    /// Functions shipped whole — signature and body (or `ffi` body): the
-    /// `pub` generics and `#[inline]` functions, and every generic or
-    /// `#[inline]` function that their bodies transitively call.
+    /// The interface includes the bodies of generic functions, inline functions and kernels.
     pub bodies: FxHashSet<DefId>,
     /// Functions shipped as bodyless prototypes: `pub` ground functions, plus
     /// every ground function a shipped body calls. At load time a bodyless
@@ -115,8 +112,8 @@ pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
             exports.function(function.def);
         }
     }
-    for &def in input.lang.keys() {
-        if input.declares(def) && input.records.contains_key(&def) {
+    for (&def, record) in input.records.iter() {
+        if record.visibility == Visibility::Public || input.lang.contains_key(&def) {
             exports.record(def);
         }
     }
@@ -441,6 +438,8 @@ mod tests {
     #[test]
     fn export_closure_selects_the_shippable_surface() {
         let source = "
+            pub struct Standalone { pub x: i64 }
+            struct Unused { value: i64 }
             struct Internal { value: i64 }
             struct Nested { i: Internal }
             fn helper(n: Nested) -> i64 { n.i.value }
@@ -484,7 +483,10 @@ mod tests {
                 names(&closure.protos),
                 ["bar", "deep", "ground", "helper", "step"]
             );
-            assert_eq!(names(&closure.records), ["Internal", "Nested"]);
+            assert_eq!(
+                names(&closure.records),
+                ["Internal", "Nested", "Standalone"]
+            );
             assert_eq!(closure.strings.len(), 2, "{:?}", closure.strings);
 
             // The printed interface: header first, closure only, prototypes
