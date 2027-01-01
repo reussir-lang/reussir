@@ -33,21 +33,29 @@ substituteConstant(Program &program, mlir::BlockArgument arg, int64_t value) {
   auto type = llvm::dyn_cast<mlir::RankedTensorType>(arg.getType());
   auto integer =
       type ? llvm::dyn_cast<mlir::IntegerType>(type.getElementType()) : nullptr;
-  if (!type || type.getRank() != 0 || !integer) {
-    program.report("a constant argument must be a rank-zero integer");
+  if (!type || type.getRank() != 0 || type.getEncoding() || !integer ||
+      integer.getWidth() == 0) {
+    program.report(
+        "a constant argument must be an unencoded rank-zero integer");
     return REUSSIR_STABLEHLO_INVALID_INPUT;
   }
   unsigned width = integer.getWidth();
-  bool fits = width >= 64 ||
-              (integer.isUnsigned() ? llvm::isUIntN(width, uint64_t(value))
-                                    : llvm::isIntN(width, value));
+  // StableHLO treats signless i1 as a boolean predicate in {0, 1}.
+  bool isBool = width == 1 && !integer.isSigned();
+  bool fits =
+      isBool ? (value == 0 || value == 1)
+      : integer.isUnsigned()
+          ? (width == 64 ||
+             (width > 64 ? value >= 0 : llvm::isUIntN(width, uint64_t(value))))
+          : (width >= 64 || llvm::isIntN(width, value));
   if (!fits) {
     program.report("constant argument value does not fit its integer type");
     return REUSSIR_STABLEHLO_INVALID_INPUT;
   }
+  program.getContext().loadDialect<mlir::stablehlo::StablehloDialect>();
   mlir::OpBuilder builder(&program.getContext());
   builder.setInsertionPointToStart(arg.getOwner());
-  llvm::APInt bits(width, uint64_t(value), !integer.isUnsigned(),
+  llvm::APInt bits(width, uint64_t(value), !integer.isUnsigned() && !isBool,
                    /*implicitTrunc=*/true);
   auto constant = mlir::stablehlo::ConstantOp::create(
       builder, arg.getLoc(), mlir::DenseIntElementsAttr::get(type, bits));
@@ -95,22 +103,31 @@ addArgumentType(Program &program, mlir::BlockArgument arg,
   return REUSSIR_STABLEHLO_OK;
 }
 
+bool hasDynamicType(mlir::Type type) {
+  if (auto shaped = llvm::dyn_cast<mlir::ShapedType>(type))
+    return !shaped.hasStaticShape();
+  if (auto tuple = llvm::dyn_cast<mlir::TupleType>(type))
+    return llvm::any_of(tuple.getTypes(), hasDynamicType);
+  if (auto future = llvm::dyn_cast<mlir::stablehlo::FutureType>(type))
+    return llvm::any_of(future.getTypes(), hasDynamicType);
+  return false;
+}
+
 bool hasResidualDynamism(mlir::ModuleOp module) {
   bool dynamic = false;
-  auto check = [&](mlir::Type type) {
-    if (auto shaped = llvm::dyn_cast<mlir::ShapedType>(type))
-      dynamic |= !shaped.hasStaticShape();
-  };
   module->walk([&](mlir::Operation *op) {
     for (auto type : op->getResultTypes())
-      check(type);
+      dynamic |= hasDynamicType(type);
     for (auto &region : op->getRegions())
       for (auto &block : region)
         for (auto arg : block.getArguments())
-          check(arg.getType());
-    if (auto function = llvm::dyn_cast<mlir::func::FuncOp>(op))
+          dynamic |= hasDynamicType(arg.getType());
+    if (auto function = llvm::dyn_cast<mlir::func::FuncOp>(op)) {
+      for (auto type : function.getArgumentTypes())
+        dynamic |= hasDynamicType(type);
       for (auto type : function.getResultTypes())
-        check(type);
+        dynamic |= hasDynamicType(type);
+    }
     // Shape assertions that refinement could not discharge.
     if (auto call = llvm::dyn_cast<mlir::stablehlo::CustomCallOp>(op))
       dynamic |= call.getCallTargetName() == "shape_assertion" ||
@@ -135,8 +152,8 @@ extern "C" uint32_t reussir_stablehlo_refine_shapes(
     ReussirStablehloBytes refined, ReussirStablehloResultType resultType,
     ReussirStablehloBytes diagnostic, void *userData) {
   Program program(diagnostic, userData);
-  if (!arguments && argumentCount) {
-    program.report("null arguments with nonzero count");
+  if ((!arguments && argumentCount) || !refined || !resultType) {
+    program.report("null arguments or required callback");
     return REUSSIR_STABLEHLO_INVALID_INPUT;
   }
   if (auto status = program.parse(programData, programSize, argumentCount))
@@ -166,6 +183,11 @@ extern "C" uint32_t reussir_stablehlo_refine_shapes(
   pm.addPass(mlir::createSymbolDCEPass());
   if (mlir::failed(pm.run(program.getModule())))
     return REUSSIR_STABLEHLO_REFINEMENT_FAILED;
+  entry = program.getEntry();
+  if (!entry || entry.isExternal() || !entry.isPublic()) {
+    program.report("refinement removed public @main");
+    return REUSSIR_STABLEHLO_REFINEMENT_FAILED;
+  }
   if (hasResidualDynamism(program.getModule())) {
     program.report("dynamism or shape assertions remain after refinement");
     return REUSSIR_STABLEHLO_RESIDUAL_DYNAMISM;

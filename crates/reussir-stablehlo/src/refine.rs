@@ -1,6 +1,6 @@
 //! Shape refinement: make a dynamically shaped program static for one launch.
 
-use crate::{Error, Output, collect_bytes, collect_diagnostic, ffi};
+use crate::{Error, Output, collect_bytes, collect_diagnostic, ffi, slice_ptr};
 use std::ffi::c_void;
 
 /// One argument of `@main` at a launch.
@@ -37,7 +37,10 @@ unsafe extern "C" fn collect_result_type(
     element_bits: u32,
     output: *mut c_void,
 ) {
-    let dimensions = if rank == 0 {
+    if output.is_null() {
+        return;
+    }
+    let dimensions = if rank == 0 || data.is_null() {
         Vec::new()
     } else {
         unsafe { std::slice::from_raw_parts(data, rank) }.to_vec()
@@ -60,7 +63,7 @@ pub fn refine_shapes(program: &[u8], arguments: &[Argument]) -> Result<Refined, 
         .iter()
         .map(|argument| match argument {
             Argument::Shape(dimensions) => ffi::Argument {
-                dimensions: dimensions.as_ptr(),
+                dimensions: slice_ptr(dimensions),
                 rank: dimensions.len(),
                 constant: 0,
                 is_constant: 0,
@@ -78,9 +81,9 @@ pub fn refine_shapes(program: &[u8], arguments: &[Argument]) -> Result<Refined, 
     // copies what it receives into `output`.
     let status = unsafe {
         ffi::reussir_stablehlo_refine_shapes(
-            program.as_ptr(),
+            slice_ptr(program),
             program.len(),
-            descriptors.as_ptr(),
+            slice_ptr(&descriptors),
             descriptors.len(),
             collect_bytes,
             collect_result_type,
@@ -197,6 +200,40 @@ mod tests {
         let error = refine_shapes(program, &[Argument::Shape(vec![5])]).unwrap_err();
         assert_eq!(error.kind, ErrorKind::InvalidInput);
         assert!(error.diagnostic.contains("exceeds its declared bound"));
+    }
+
+    #[test]
+    fn rejects_private_main_and_nested_residual_dynamism() {
+        let priv_main = b"module { func.func private @main() -> tensor<i32> { %c = stablehlo.constant dense<1> : tensor<i32> return %c : tensor<i32> } }";
+        assert_eq!(kind(priv_main, &[]), ErrorKind::InvalidInput);
+        for nested in ["tuple<tensor<?xi32>>", "!stablehlo.future<tensor<?xi32>>"] {
+            let src = format!(
+                "module {{ func.func @main() -> tensor<i32> {{ %d = stablehlo.custom_call @ext() {{has_side_effect = true}} : () -> {nested} %c = stablehlo.constant dense<1> : tensor<i32> return %c : tensor<i32> }} }}"
+            );
+            assert_eq!(kind(src.as_bytes(), &[]), ErrorKind::ResidualDynamism);
+        }
+    }
+
+    #[test]
+    fn checks_boolean_and_encoded_constant_bounds() {
+        let i1 =
+            b"module { func.func @main(%c: tensor<i1>) -> tensor<i1> { return %c : tensor<i1> } }";
+        for v in [0, 1] {
+            let r = refine_shapes(i1, &[Argument::Constant(v)]).unwrap();
+            assert_eq!(r.result_types[0].element_bits, 1);
+        }
+        for v in [-1, 2] {
+            assert_eq!(kind(i1, &[Argument::Constant(v)]), ErrorKind::InvalidInput);
+        }
+        let u64 = b"module { func.func @main(%c: tensor<ui64>) -> tensor<ui64> { return %c : tensor<ui64> } }";
+        assert!(refine_shapes(u64, &[Argument::Constant(-1)]).is_ok());
+        let u128 = b"module { func.func @main(%c: tensor<ui128>) -> tensor<ui128> { return %c : tensor<ui128> } }";
+        assert_eq!(
+            kind(u128, &[Argument::Constant(-1)]),
+            ErrorKind::InvalidInput
+        );
+        let enc = b"module { func.func @main(%n: tensor<i32, #stablehlo.type_extensions<bounds = []>>) -> tensor<i32, #stablehlo.type_extensions<bounds = []>> { %s = stablehlo.add %n, %n : tensor<i32, #stablehlo.type_extensions<bounds = []>> return %s : tensor<i32, #stablehlo.type_extensions<bounds = []>> } }";
+        assert_eq!(kind(enc, &[Argument::Constant(4)]), ErrorKind::InvalidInput);
     }
 
     #[test]
