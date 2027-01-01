@@ -15,17 +15,22 @@ pub use crate::full::mir::raw::{
 };
 pub use crate::ir_table::{NameId, TableBuilder, Tables, TokenId, TyId};
 
+use serde::{Deserialize, Serialize};
+
+use crate::ir_binary;
 use crate::semi::hir::InlineMode;
 
 /// The whole HIR program: enough to resume into monomorphization — the record
 /// declarations and trampoline roots mono needs, plus the elaborated functions.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Program {
     pub tables: Tables<Ty>,
     pub drop_order: Option<crate::drop_order::DropOrder>,
     /// The `.rri` interface header, when the dump is a package interface
     /// rather than a plain HIR program: `interface 1 package "demo"
-    /// producer "rrc …";`, always the first item.
+    /// producer "rrc …";`, always the first item. A binary file has these
+    /// values only in its own header.
+    #[serde(skip)]
     pub header: Option<InterfaceHeader>,
     pub files: Vec<FileEntry>,
     pub records: Vec<Record>,
@@ -38,8 +43,9 @@ pub struct Program {
 }
 
 /// A trait declaration item. `generics[0]` is the implicit `Self` binder.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TraitItem {
+    #[serde(with = "ir_binary::span")]
     pub span: Option<Span>,
     pub file: Option<u32>,
     /// A `#[lang("…")]` marker naming the language item this declares.
@@ -58,16 +64,18 @@ pub struct TraitItem {
 }
 
 /// An associated type declaration.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TraitTypeItem {
+    #[serde(with = "ir_binary::span")]
     pub span: Option<Span>,
     pub name: NameId,
     pub default: Option<TyId>,
 }
 
 /// An associated const declaration.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TraitConstItem {
+    #[serde(with = "ir_binary::span")]
     pub span: Option<Span>,
     pub name: NameId,
     pub ty: TyId,
@@ -76,24 +84,27 @@ pub struct TraitConstItem {
 
 /// A constant value, as its literal; a sequence names its element type,
 /// and a record value its record's qualified path.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ConstValue {
     Scalar(crate::semi::const_eval::ConstScalar),
     Seq {
         elem: TyId,
+        #[serde(with = "ir_binary::nested")]
         elems: Vec<ConstValue>,
     },
     Record {
         path: NameId,
         variant: Option<usize>,
+        #[serde(with = "ir_binary::nested")]
         fields: Vec<ConstValue>,
     },
 }
 
 /// A trait method signature; parameters are positional types with the
 /// receiver at `params[0]`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TraitMethodItem {
+    #[serde(with = "ir_binary::span")]
     pub span: Option<Span>,
     pub regional: bool,
     pub kernel: bool,
@@ -106,7 +117,7 @@ pub struct TraitMethodItem {
 
 /// The serialized receiver form tag; `Value` is the unmarked default, and
 /// `None` (spelled `!`) is an associated function without a receiver.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecvForm {
     Value,
     Arc,
@@ -117,8 +128,9 @@ pub enum RecvForm {
 /// An impl item: trait path + full argument list (`args[0]` = self type),
 /// the associated const values by name, and the method definitions by
 /// qualified path in trait-method order.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ImplItem {
+    #[serde(with = "ir_binary::span")]
     pub span: Option<Span>,
     pub file: Option<u32>,
     pub generics: Vec<Generic>,
@@ -132,7 +144,7 @@ pub struct ImplItem {
 /// The `.rri` header: format integer, the package the interface describes,
 /// and the exact producing-compiler version string. Both strings gate loading
 /// (see *agentic-note*: design-rri); the parser only carries them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterfaceHeader {
     pub format: u32,
     pub package: String,
@@ -192,8 +204,9 @@ impl Program {
 }
 
 /// A foreign source block (`extern "rust" "..." in <file>;`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FfiPrelude {
+    #[serde(with = "ir_binary::span")]
     pub span: Option<Span>,
     pub file: Option<u32>,
     pub abi: NameId,
@@ -205,8 +218,9 @@ pub struct FfiPrelude {
 /// Field types, names, and `pub` visibility markers are serialized so the
 /// resumed HIR resolves ground record layouts identically and dependent
 /// packages see the same field-access rights through a `.rri`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(with = "ir_binary::span")]
     pub span: Option<Span>,
     /// The file-table id the record's span indexes (`in <id>`).
     pub file: Option<u32>,
@@ -226,7 +240,7 @@ pub struct Record {
 }
 
 /// A record's field layout in the HIR form.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum RecordBody {
     /// A struct's ordered fields.
     Compound(crate::surface::CtorForm, Vec<Member>),
@@ -238,7 +252,7 @@ pub enum RecordBody {
 
 /// One compound field: a `pub` visibility marker, an optional source name
 /// (absent for a tuple field), a `[field]`-mutability marker, and its type.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Member {
     pub is_pub: bool,
     pub name: Option<NameId>,
@@ -247,29 +261,30 @@ pub struct Member {
 }
 
 /// One enum variant: its source name and ordered field types.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Variant {
     pub name: NameId,
     pub form: crate::surface::CtorForm<Vec<NameId>>,
     pub fields: Vec<TyId>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum DefaultCap {
     Value,
     Shared,
     Regional,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum RecordKind {
     Struct,
     Enum,
 }
 
 /// An exported trampoline root: its C name/abi and the ground internal target.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tramp {
+    #[serde(with = "ir_binary::span")]
     pub span: Option<Span>,
     pub file: Option<u32>,
     pub abi: NameId,
@@ -278,15 +293,17 @@ pub struct Tramp {
     pub ty_args: Vec<TyId>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Transform {
+    #[serde(with = "ir_binary::span")]
     pub span: Option<Span>,
     pub file: Option<u32>,
     pub body: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Func {
+    #[serde(with = "ir_binary::span")]
     pub span: Option<Span>,
     /// The file-table id the function's spans index (`in <id>`).
     pub file: Option<u32>,
@@ -309,7 +326,7 @@ pub struct Func {
 }
 
 /// A function's body in the HIR form.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum FuncBody {
     /// A declaration (`;`).
     None,
@@ -321,7 +338,7 @@ pub enum FuncBody {
 
 /// A generic parameter binder: its id and whether it sits at a `[flex]` position
 /// (and so must be instantiated regionally).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Generic {
     pub id: u32,
     pub regional: bool,
@@ -335,7 +352,7 @@ pub struct Generic {
     pub bounds: Vec<NameId>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Param {
     pub var: u32,
     pub name: NameId,
@@ -344,7 +361,7 @@ pub struct Param {
 
 /// An entry of the type table. It refers only to entries before it.
 /// The variants that MIR also has come first, in the order of MIR.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Ty {
     Tuple(Vec<TyId>),
     Signed(u16),
@@ -414,12 +431,14 @@ pub enum Ty {
 /// A typed HIR node — every node carries its [`Ty`] (see the MIR twin
 /// [`crate::full::mir::raw::Expr`]); the re-intern pass reads it rather than
 /// inventing one. `Let` is the lone structural exception (always `unit`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Expr {
     /// The node's source span (`[start..end]`), byte offsets into the owning
     /// function's file.
+    #[serde(with = "ir_binary::span")]
     pub span: Option<Span>,
     pub ty: TyId,
+    #[serde(with = "ir_binary::nested")]
     pub kind: Box<Kind>,
 }
 
@@ -439,10 +458,10 @@ impl Expr {
 }
 
 /// The variants that MIR also has come first, in the order of MIR.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Kind {
     Tuple(Vec<Expr>),
-    ConstInt(Integer),
+    ConstInt(#[serde(with = "ir_binary::integer")] Integer),
     ConstFloat(FloatLit),
     ConstBool(bool),
     /// A Unicode scalar value, stored as its 32-bit code point.
@@ -506,6 +525,7 @@ pub enum Kind {
         var: u32,
         name: NameId,
         /// The binding name's own span (distinct from the node's).
+        #[serde(with = "ir_binary::span")]
         name_span: Option<Span>,
         value: Expr,
     },
@@ -550,7 +570,7 @@ pub type Path = Vec<u32>;
 /// A pattern binding: a local variable bound to a scrutinee path.
 pub type Binding = (u32, Path);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Tree {
     Uncovered,
     Unreachable,
@@ -561,19 +581,22 @@ pub enum Tree {
     Guard {
         bindings: Vec<Binding>,
         guard: Expr,
+        #[serde(with = "ir_binary::nested")]
         success: Box<Tree>,
+        #[serde(with = "ir_binary::nested")]
         failure: Box<Tree>,
     },
     Switch {
         scrutinee: Path,
+        #[serde(with = "ir_binary::nested")]
         cases: Cases,
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Cases {
     Int {
-        cases: Vec<(Integer, Tree)>,
+        cases: Vec<IntCase>,
         ranges: Vec<(Range, Tree)>,
         default: Box<Tree>,
     },
@@ -596,11 +619,19 @@ pub enum Cases {
     },
 }
 
+/// An arm of an integer switch for one value.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IntCase {
+    #[serde(with = "ir_binary::integer")]
+    pub value: Integer,
+    pub tree: Tree,
+}
+
 /// A range arm of an integer switch: `k..` or `..k`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Range {
-    AtLeast(Integer),
-    AtMost(Integer),
+    AtLeast(#[serde(with = "ir_binary::integer")] Integer),
+    AtMost(#[serde(with = "ir_binary::integer")] Integer),
 }
 
 /// A switch-arm label (see [`crate::full::mir::raw::Label`]).
@@ -696,7 +727,7 @@ pub fn build_switch(scrutinee: Path, arms: Vec<(Label, Tree)>) -> Tree {
             let (mut cases, mut ranges, mut default) = (Vec::new(), Vec::new(), None);
             for (l, t) in arms {
                 match l {
-                    Label::Int(n) => cases.push((n, t)),
+                    Label::Int(value) => cases.push(IntCase { value, tree: t }),
                     Label::Range(r) => ranges.push((r, t)),
                     Label::Wildcard => default = Some(Box::new(t)),
                     _ => {}

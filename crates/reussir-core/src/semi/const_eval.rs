@@ -17,7 +17,9 @@
 
 use reussir_syntax::kind::TokenKey;
 use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
 
+use crate::ir_binary;
 use crate::literal::{self, FloatLit, Integer};
 use crate::semi::hir::{Expr, ExprId, ExprKind};
 use crate::semi::ty::{DefId, Ty, TyCtxt, TyKind};
@@ -27,9 +29,9 @@ use super::constructor::{CtorArgs, CtorUse};
 use super::ctxt::{DefaultCap, Elaborator, Record, RecordFields};
 
 /// A scalar constant, representable in the type it was evaluated against.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConstScalar {
-    Int(Integer),
+    Int(#[serde(with = "ir_binary::integer")] Integer),
     Float(FloatLit),
     Bool(bool),
     /// A Unicode scalar value, as its code point.

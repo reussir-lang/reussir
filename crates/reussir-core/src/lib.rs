@@ -14,6 +14,8 @@ pub mod feature;
 pub mod full;
 /// The built-in `core::intrinsic` operation families.
 pub mod intrinsic;
+/// The container of the binary IR files and the `serde` forms of their leaves.
+pub mod ir_binary;
 /// The shared logos lexer for the textual IR (both the MIR and HIR grammars).
 pub mod ir_lex;
 /// The tables of names, types and string tokens in a parsed IR dump.

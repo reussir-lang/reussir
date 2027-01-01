@@ -21,6 +21,7 @@ use std::ptr;
 
 use reussir_syntax::kind::TokenKey;
 use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use stumpalo::ArenaRef;
 
@@ -126,7 +127,7 @@ pub enum IntTy {
 /// (`Nat { Zero, Succ(Nat) }`, `Int { OfNat(Nat), NegSucc(Nat) }`) for their
 /// constructors and patterns, but the type itself is built in: values are
 /// integers, never records.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum BigIntTy {
     /// `Nat`: the nonnegative integers.
     Nat,
@@ -190,7 +191,7 @@ pub enum FpTy {
 /// whether the cell's box is atomically counted, whether the cell is `Sync`,
 /// which element types it admits, and which `core::intrinsic::cell`
 /// operations apply.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum CellKind {
     /// Surface `Cell<T>`: whole-element `get`/`set`, no synchronization.
     Plain,
@@ -257,7 +258,7 @@ impl CellKind {
 }
 
 /// Whether memory may be written through an opaque pointer.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub enum PtrKind {
     /// Surface `Ptr<A>`.
     Mut,
