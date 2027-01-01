@@ -597,8 +597,8 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 default,
             } => {
                 let mut cs = Vec::with_capacity(cases.len());
-                for (n, t) in cases {
-                    cs.push((self.tcx.alloc(n.clone()), self.tree(t)));
+                for raw::IntCase { value, tree } in cases {
+                    cs.push((self.tcx.alloc(value.clone()), self.tree(tree)));
                 }
                 let mut rs = Vec::with_capacity(ranges.len());
                 for (r, t) in ranges {

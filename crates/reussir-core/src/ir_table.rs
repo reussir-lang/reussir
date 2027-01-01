@@ -8,20 +8,21 @@ use std::hash::Hash;
 
 use indexmap::{IndexMap, IndexSet};
 use rustc_hash::FxBuildHasher;
+use serde::{Deserialize, Serialize};
 
 use crate::utils::string::StringToken;
 
 /// The position of a name in [`Tables::names`]: a path, a symbol or an
 /// identifier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NameId(u32);
 
 /// The position of a type in [`Tables::tys`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TyId(u32);
 
 /// The position of a string literal in [`Tables::strings`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TokenId(u32);
 
 impl NameId {
@@ -36,15 +37,30 @@ impl TyId {
     }
 }
 
-/// A string literal. Its token is the hash of its text.
-#[derive(Clone, Debug)]
+/// A string literal. Its token is the hash of its text, and the serialized form
+/// is only the text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
 pub struct StringLiteral {
     pub token: StringToken,
     pub text: String,
 }
 
+impl From<String> for StringLiteral {
+    fn from(text: String) -> Self {
+        let token = StringToken::from_text(&text);
+        Self { token, text }
+    }
+}
+
+impl From<StringLiteral> for String {
+    fn from(literal: StringLiteral) -> Self {
+        literal.text
+    }
+}
+
 /// The tables of one dump. `T` is its raw type.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tables<T> {
     pub names: Vec<String>,
     /// An entry refers only to entries before it.

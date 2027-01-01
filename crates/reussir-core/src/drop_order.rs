@@ -1,6 +1,8 @@
 //! Destruction order carried by resumable programs.
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DropOrder {
     Forward,
     #[default]

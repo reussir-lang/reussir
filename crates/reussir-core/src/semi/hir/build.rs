@@ -1391,7 +1391,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             } => {
                 let cases = cases
                     .iter()
-                    .map(|(n, t)| (self.tcx.alloc(n.clone()), self.tree(t)))
+                    .map(|case| (self.tcx.alloc(case.value.clone()), self.tree(&case.tree)))
                     .collect();
                 let ranges = ranges
                     .iter()

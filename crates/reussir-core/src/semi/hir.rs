@@ -5,6 +5,7 @@
 
 use reussir_syntax::kind::TokenKey;
 use reussir_syntax::source::FileId;
+use serde::{Deserialize, Serialize};
 
 use crate::literal::{FloatLit, Integer};
 use crate::semi::const_eval::ConstValue;
@@ -30,7 +31,7 @@ lalrpop_util::lalrpop_mod!(
 /// How calls to a function marked `#[inline]` are compiled. In both modes, each
 /// codegen unit that calls the function compiles its own copy of the body
 /// (*agentic-note*: design-rri-inline-functions).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InlineMode {
     /// `#[inline]` or `#[inline(normal)]`: LLVM decides whether to inline a
     /// call.

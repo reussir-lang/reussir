@@ -21,6 +21,7 @@
 use reussir_syntax::import::import_bindings;
 use reussir_syntax::kind::{ResolvedNode, ResolvedToken, SyntaxKind, TokenKey};
 use reussir_syntax::literal::{unescape_char, unescape_foreign, unescape_string};
+use serde::{Deserialize, Serialize};
 use smallvec::{SmallVec, smallvec};
 
 use crate::literal::{self, FloatLit, Integer};
@@ -101,7 +102,7 @@ pub enum RecordKind {
 }
 
 /// Declaration or use of a constructor. Declarations keep the field names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CtorForm<N = ()> {
     Unit,
     Tuple,

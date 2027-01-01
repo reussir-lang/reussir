@@ -1,6 +1,8 @@
 //! Checked compile-time launch settings. Placement remains a separate descriptor.
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchConfig {
     pub backend_optimization_level: Option<u8>,
     pub disable_donation: bool,

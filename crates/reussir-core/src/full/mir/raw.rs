@@ -13,6 +13,9 @@
 //! correct by construction. This makes the round trip value-sound, not merely
 //! text-faithful.
 
+use serde::{Deserialize, Serialize};
+
+use crate::ir_binary;
 use crate::ir_table::{NameId, Tables, TokenId, TyId};
 
 /// A byte-offset span, file-local (the file is carried at the item level).
@@ -21,7 +24,7 @@ pub type Span = (u32, u32);
 /// One source-file table entry: the dense id spans index by, and the file's
 /// display name (a `<bracketed>` name denotes a virtual file whose content
 /// cannot be re-read from disk).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FileEntry {
     pub id: u32,
     pub name: String,
@@ -29,7 +32,7 @@ pub struct FileEntry {
 
 /// A whole program: the tables, the source-file table, record instances (with
 /// their ground layout), functions, exported trampolines.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Program {
     pub tables: Tables<Ty>,
     pub drop_order: Option<crate::drop_order::DropOrder>,
@@ -64,7 +67,7 @@ pub enum Item {
 /// default, the nominal record type (path + ground args), and its field layout.
 /// The layout is what makes the textual MIR self-contained — a parsed program
 /// carries enough to lower records without re-consulting the elaborator.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RecordDecl {
     pub symbol: NameId,
     pub default_cap: DefCap,
@@ -78,7 +81,7 @@ pub struct RecordDecl {
 }
 
 /// A record's ground shape.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum RecordBody {
     /// A struct: ordered fields.
     Compound(crate::surface::CtorForm, Vec<Member>),
@@ -94,7 +97,7 @@ pub enum RecordBody {
 /// One compound field: its ground type, whether it is a mutable `[field]` link
 /// (only regional records carry these), and its source name (`None` for a tuple
 /// field).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Member {
     pub name: Option<NameId>,
     pub is_field: bool,
@@ -103,7 +106,7 @@ pub struct Member {
 
 /// One enum variant: its mangled payload symbol, source name, and ordered field
 /// types.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Variant {
     pub symbol: NameId,
     pub name: NameId,
@@ -113,7 +116,7 @@ pub struct Variant {
 
 /// The capability a record declares by default (mirrors
 /// [`crate::semi::ctxt::DefaultCap`]).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum DefCap {
     Value,
     Shared,
@@ -158,9 +161,10 @@ impl Program {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Func {
     /// The span of the declaration (`[start..end]` after `in <id>`).
+    #[serde(with = "ir_binary::span")]
     pub span: Option<Span>,
     /// The file-table id the function's spans index (`in <id>`); absent in a
     /// hand-written dump (defaults to the table's first entry / ROOT).
@@ -178,15 +182,16 @@ pub struct Func {
     pub body: Option<Expr>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Param {
     pub var: u32,
     pub name: NameId,
     pub ty: TyId,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tramp {
+    #[serde(with = "ir_binary::span")]
     pub span: Option<Span>,
     pub file: Option<u32>,
     pub abi: NameId,
@@ -196,7 +201,7 @@ pub struct Tramp {
 }
 
 /// An `#[ffi(import)]` instance: `ffi import @sym = @boundary "texture";`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FfiImport {
     pub release_bindings: Vec<NameId>,
     pub symbol: NameId,
@@ -205,7 +210,7 @@ pub struct FfiImport {
 }
 
 /// A standalone foreign texture: `ffi texture @anchor "texture";`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FfiTexture {
     pub release_bindings: Vec<NameId>,
     pub anchor: NameId,
@@ -213,7 +218,7 @@ pub struct FfiTexture {
 }
 
 /// Reussir-side rc glue: `ffi glue @acquire @release : ty;`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FfiRcGlue {
     pub acquire: NameId,
     pub release: NameId,
@@ -222,7 +227,7 @@ pub struct FfiRcGlue {
 
 /// Borrowed comparison glue:
 /// `ffi trait glue @entry = @target : ty => ret;`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FfiTraitGlue {
     pub entry: NameId,
     pub target: NameId,
@@ -230,15 +235,16 @@ pub struct FfiTraitGlue {
     pub ret: TyId,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Transform {
+    #[serde(with = "ir_binary::span")]
     pub span: Option<Span>,
     pub file: Option<u32>,
     pub body: String,
 }
 
 /// A type. It refers to the types in it by their positions in the table.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Ty {
     Tuple(Vec<TyId>),
     Signed(u16),
@@ -299,7 +305,7 @@ pub enum Ty {
 }
 
 /// The per-use capability prefix printed before a record type (absent = value).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Cap {
     None,
     Flex,
@@ -351,12 +357,14 @@ pub fn float_path_segs(text: &str) -> Vec<u32> {
 /// verbatim, making the text round trip a soundness proof. The two exceptions
 /// (`Let`/`Assign` are `unit`, `Seq` is its last item's type) are filled by the
 /// grammar actions, not printed, and are correct by construction.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Expr {
     /// The node's source span (`@start..end`), byte offsets into the owning
     /// item's file.
+    #[serde(with = "ir_binary::span")]
     pub span: Option<Span>,
     pub ty: TyId,
+    #[serde(with = "ir_binary::nested")]
     pub kind: Box<Kind>,
 }
 
@@ -378,25 +386,27 @@ impl Expr {
 /// A constant value, as its literal; a sequence names its element type,
 /// and a record value its record's qualified path (as in HIR, since a
 /// constant record is not generic).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ConstValue {
     Scalar(crate::semi::const_eval::ConstScalar),
     Seq {
         elem: TyId,
+        #[serde(with = "ir_binary::nested")]
         elems: Vec<ConstValue>,
     },
     Record {
         path: NameId,
         variant: Option<usize>,
+        #[serde(with = "ir_binary::nested")]
         fields: Vec<ConstValue>,
     },
 }
 
 /// The variants that HIR also has come first, in the order of HIR.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Kind {
     Tuple(Vec<Expr>),
-    ConstInt(Integer),
+    ConstInt(#[serde(with = "ir_binary::integer")] Integer),
     ConstFloat(FloatLit),
     ConstBool(bool),
     /// A Unicode scalar value, stored as its 32-bit code point.
@@ -481,7 +491,7 @@ pub enum Kind {
     },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum ArithOp {
     Add,
     Sub,
@@ -497,7 +507,7 @@ pub enum ArithOp {
     Shr,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum CmpOp {
     Lt,
     Gt,
@@ -513,7 +523,7 @@ pub type Path = Vec<u32>;
 /// A pattern binding: a local variable bound to a scrutinee path.
 pub type Binding = (u32, Path);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Tree {
     Uncovered,
     Unreachable,
@@ -524,19 +534,22 @@ pub enum Tree {
     Guard {
         bindings: Vec<Binding>,
         guard: Expr,
+        #[serde(with = "ir_binary::nested")]
         success: Box<Tree>,
+        #[serde(with = "ir_binary::nested")]
         failure: Box<Tree>,
     },
     Switch {
         scrutinee: Path,
+        #[serde(with = "ir_binary::nested")]
         cases: Cases,
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Cases {
     Int {
-        cases: Vec<(Integer, Tree)>,
+        cases: Vec<IntCase>,
         ranges: Vec<(Range, Tree)>,
         default: Box<Tree>,
     },
@@ -559,11 +572,19 @@ pub enum Cases {
     },
 }
 
+/// An arm of an integer switch for one value.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IntCase {
+    #[serde(with = "ir_binary::integer")]
+    pub value: Integer,
+    pub tree: Tree,
+}
+
 /// A range arm of an integer switch: `k..` or `..k`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Range {
-    AtLeast(Integer),
-    AtMost(Integer),
+    AtLeast(#[serde(with = "ir_binary::integer")] Integer),
+    AtMost(#[serde(with = "ir_binary::integer")] Integer),
 }
 
 /// A switch-arm label, as the grammar reads it before partitioning into a typed
@@ -663,7 +684,7 @@ pub fn build_switch(scrutinee: Path, arms: Vec<(Label, Tree)>) -> Tree {
             let (mut cases, mut ranges, mut default) = (Vec::new(), Vec::new(), None);
             for (l, t) in arms {
                 match l {
-                    Label::Int(n) => cases.push((n, t)),
+                    Label::Int(value) => cases.push(IntCase { value, tree: t }),
                     Label::Range(r) => ranges.push((r, t)),
                     Label::Wildcard => default = Some(Box::new(t)),
                     _ => {}
