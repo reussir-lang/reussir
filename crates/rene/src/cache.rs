@@ -135,7 +135,7 @@ impl Request {
             upstream: fresh::graph_upstream_digests(
                 graph,
                 &deps_dir,
-                &plan::transitive_deps(graph)[name],
+                &plan::cone(graph, name),
                 opts.target,
             ),
             coverage_sources: opts.profile.variant().coverage.then(|| source_root.clone()),

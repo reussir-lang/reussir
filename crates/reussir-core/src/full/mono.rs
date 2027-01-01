@@ -146,19 +146,21 @@ pub struct MonoTraits<'a, 'tcx> {
 
 /// What loaded dependency interfaces contribute to monomorphization: the
 /// remapped extern tables an [`Elaborator`] collected via
-/// `declare_extern_package`.
+/// `declare_extern_packages`.
 ///
 /// Imported functions join instantiation lookup (`by_def`) but are **never
 /// roots** — a ground import compiles in its own package and only its symbol
-/// crosses the boundary — and never seed the export closure
-/// ([`super::interface::export_closure`] walks `elaborated` only: a consumer
-/// does not re-export its dependency). An enqueued instance whose imported
-/// function carries a body instantiates here exactly like a local one (its
-/// `_RI` symbol dedups `weak_odr` against any other emitter); a bodyless
-/// prototype lowers to a `mir::Function` declaration the link resolves
-/// against the dependency's artifact.
+/// crosses the boundary — and never join the export closure
+/// ([`super::interface::export_closure`]: a consumer does not re-export its
+/// dependency). An enqueued instance whose imported function carries a body
+/// instantiates here exactly like a local one (its `_RI` symbol dedups
+/// `weak_odr` against any other emitter); a bodyless prototype lowers to a
+/// `mir::Function` declaration the link resolves against the dependency's
+/// artifact.
 #[derive(Default)]
 pub struct MonoExterns<'a, 'tcx> {
+    /// The defs that belong to a dependency, with the name of its package.
+    pub defs: Option<&'a FxHashMap<DefId, TokenKey>>,
     pub functions: &'a [Function<'tcx>],
     /// String literals imported bodies reference. Tokens are
     /// content-addressed, so they merge into the program's table by token.
@@ -169,6 +171,15 @@ pub struct MonoExterns<'a, 'tcx> {
     /// Preludes of the imported ffi bodies' files (file ids already remapped
     /// into the consumer's cache, so the per-file pairing holds).
     pub ffi_preludes: &'a [FfiPrelude],
+}
+
+impl MonoInput<'_, '_> {
+    /// Whether the item belongs to this package, not to a dependency.
+    pub(super) fn declares(&self, def: DefId) -> bool {
+        self.externs
+            .defs
+            .is_none_or(|defs| !defs.contains_key(&def))
+    }
 }
 
 impl<'a, 'tcx> Elaborator<'a, 'tcx> {
@@ -188,6 +199,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             ffi_preludes: &self.ffi_preludes,
             strings: self.strings.entries(),
             externs: MonoExterns {
+                defs: Some(&self.extern_defs),
                 functions: &self.extern_functions,
                 strings: &self.extern_strings,
                 ffi_imports: Some(&self.extern_ffi_imports),
@@ -5608,13 +5620,13 @@ mod tests {
                 program: &prog,
             }];
             let mut elab = Elaborator::new(tcx, &interner);
-            elab.declare_extern_package(
+            elab.declare_extern_packages(
                 &mut keys,
-                &ExternPackage {
+                &[ExternPackage {
                     name: "dep",
                     parsed: &parsed,
                     files: &[],
-                },
+                }],
             );
             elab.run_package(&files);
             assert!(!elab.has_errors(), "app elab errors: {:#?}", elab.reports);

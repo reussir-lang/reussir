@@ -543,6 +543,17 @@ pub fn trait_texts<'tcx>(
     defs: &crate::semi::resolve::DefTable,
     resolver: &dyn reussir_syntax::kind::Resolver<TokenKey>,
 ) -> (Vec<TraitText<'tcx>>, Vec<ImplText<'tcx>>) {
+    selected_trait_texts(db, defs, resolver, |_| true, |_| true)
+}
+
+/// [`trait_texts`] of the traits and impls that the two predicates select.
+pub fn selected_trait_texts<'tcx>(
+    db: &crate::semi::traits::TraitDb<'tcx>,
+    defs: &crate::semi::resolve::DefTable,
+    resolver: &dyn reussir_syntax::kind::Resolver<TokenKey>,
+    select_trait: impl Fn(&crate::semi::traits::TraitDef<'tcx>) -> bool,
+    select_impl: impl Fn(&crate::semi::traits::ImplDef<'tcx>) -> bool,
+) -> (Vec<TraitText<'tcx>>, Vec<ImplText<'tcx>>) {
     let path_of = |def: DefId| {
         defs.path(def)
             .0
@@ -559,7 +570,7 @@ pub fn trait_texts<'tcx>(
         // never serialize: every session re-registers its own. A *declared*
         // sealed trait — `core`'s numeric tower — ships, `#[sealed]` and
         // all.
-        if t.compiler_provided() {
+        if t.compiler_provided() || !select_trait(t) {
             continue;
         }
         let mut generics = vec![(t.self_param, Some("Self".to_string()))];
@@ -625,7 +636,7 @@ pub fn trait_texts<'tcx>(
         // Compiler-provided impls (the no-`core` fallback's) never
         // serialize; source-declared builtin impls — including those of the
         // sealed numeric tower — ship like any other.
-        if imp.compiler_provided() {
+        if imp.compiler_provided() || !select_impl(imp) {
             continue;
         }
         impls.push(ImplText {

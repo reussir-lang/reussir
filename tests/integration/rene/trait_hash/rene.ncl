@@ -2,9 +2,8 @@
 # owns the traits, `hashables` implements them (a hasher and hashable
 # types), and this app only *uses* them — it implements nothing, just
 # names the extern traits in bounds and dispatches. The dependency graph
-# is a diamond (app -> hashkit, app -> hashables -> hashkit), so the
-# app loads the trait items both directly and through the implementer's
-# re-shipped interface.
+# is a diamond (app -> hashkit, app -> hashables -> hashkit), and only the
+# interface of `hashkit` has the trait items.
 {
   package = {
     name | String = "hashdemo",

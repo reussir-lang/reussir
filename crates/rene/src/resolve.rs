@@ -34,6 +34,9 @@ pub struct Node {
     pub dependencies: Vec<String>,
     /// Selected cache artifacts and their lease, retained for this build.
     pub(crate) artifacts: std::cell::OnceCell<crate::plan::Artifacts>,
+    /// The digest of the artifacts. Only a dependent asks for it, and thus the
+    /// artifacts are complete.
+    pub(crate) digest: std::cell::OnceCell<String>,
 }
 
 /// The transitive path-dependency graph, keyed by package name. One
@@ -140,6 +143,7 @@ fn load_graph_impl(
                 loaded,
                 dependencies,
                 artifacts: Default::default(),
+                digest: Default::default(),
             },
         );
     }
@@ -157,6 +161,7 @@ fn load_graph_impl(
                 loaded,
                 dependencies: Vec::new(),
                 artifacts: Default::default(),
+                digest: Default::default(),
             },
         );
         for (name, node) in nodes.iter_mut() {
