@@ -243,6 +243,11 @@ impl Program {
     }
 }
 
+/// Move the values out of their boxes.
+pub fn unbox<T>(items: Vec<Box<T>>) -> Vec<T> {
+    items.into_iter().map(|item| *item).collect()
+}
+
 /// A foreign source block (`extern "rust" "..." in <file>;`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FfiPrelude {
@@ -703,7 +708,7 @@ pub enum Label {
 
 /// Reassemble a `switch`'s arms into the typed [`Cases`] (see the MIR twin,
 /// [`crate::full::mir::raw::build_switch`]).
-pub fn build_switch(scrutinee: Path, arms: Vec<(Label, Tree)>) -> Tree {
+pub fn build_switch(scrutinee: Path, arms: Vec<(Label, Box<Tree>)>) -> Tree {
     let kind = arms
         .iter()
         .map(|(l, _)| l)
@@ -713,8 +718,8 @@ pub fn build_switch(scrutinee: Path, arms: Vec<(Label, Tree)>) -> Tree {
             let (mut if_true, mut if_false) = (None, None);
             for (l, t) in arms {
                 match l {
-                    Label::Bool(true) => if_true = Some(Box::new(t)),
-                    Label::Bool(false) => if_false = Some(Box::new(t)),
+                    Label::Bool(true) => if_true = Some(t),
+                    Label::Bool(false) => if_false = Some(t),
                     _ => {}
                 }
             }
@@ -727,8 +732,8 @@ pub fn build_switch(scrutinee: Path, arms: Vec<(Label, Tree)>) -> Tree {
             let (mut cases, mut default) = (Vec::new(), None);
             for (l, t) in arms {
                 match l {
-                    Label::Char(c) => cases.push((c, t)),
-                    Label::Wildcard => default = Some(Box::new(t)),
+                    Label::Char(c) => cases.push((c, *t)),
+                    Label::Wildcard => default = Some(t),
                     _ => {}
                 }
             }
@@ -741,7 +746,7 @@ pub fn build_switch(scrutinee: Path, arms: Vec<(Label, Tree)>) -> Tree {
             let mut v: Vec<(usize, Tree)> = arms
                 .into_iter()
                 .filter_map(|(l, t)| match l {
-                    Label::Ctor(i) => Some((i, t)),
+                    Label::Ctor(i) => Some((i, *t)),
                     _ => None,
                 })
                 .collect();
@@ -752,8 +757,8 @@ pub fn build_switch(scrutinee: Path, arms: Vec<(Label, Tree)>) -> Tree {
             let (mut non_null, mut null) = (None, None);
             for (l, t) in arms {
                 match l {
-                    Label::NonNull => non_null = Some(Box::new(t)),
-                    Label::Null => null = Some(Box::new(t)),
+                    Label::NonNull => non_null = Some(t),
+                    Label::Null => null = Some(t),
                     _ => {}
                 }
             }
@@ -766,8 +771,8 @@ pub fn build_switch(scrutinee: Path, arms: Vec<(Label, Tree)>) -> Tree {
             let (mut cases, mut default) = (Vec::new(), None);
             for (l, t) in arms {
                 match l {
-                    Label::Str(s) => cases.push((s, t)),
-                    Label::Wildcard => default = Some(Box::new(t)),
+                    Label::Str(s) => cases.push((s, *t)),
+                    Label::Wildcard => default = Some(t),
                     _ => {}
                 }
             }
@@ -780,9 +785,9 @@ pub fn build_switch(scrutinee: Path, arms: Vec<(Label, Tree)>) -> Tree {
             let (mut cases, mut ranges, mut default) = (Vec::new(), Vec::new(), None);
             for (l, t) in arms {
                 match l {
-                    Label::Int(value) => cases.push(IntCase { value, tree: t }),
-                    Label::Range(r) => ranges.push((r, t)),
-                    Label::Wildcard => default = Some(Box::new(t)),
+                    Label::Int(value) => cases.push(IntCase { value, tree: *t }),
+                    Label::Range(r) => ranges.push((r, *t)),
+                    Label::Wildcard => default = Some(t),
                     _ => {}
                 }
             }

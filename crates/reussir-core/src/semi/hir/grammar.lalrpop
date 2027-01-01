@@ -20,7 +20,7 @@ use crate::semi::ty::{BigIntTy, CellKind, PtrKind};
 grammar<'input, 't>(tables: &'t mut raw::TableBuilder<raw::Ty>, scope: &'t mut Vec<u32>);
 
 pub Program: (Option<raw::InterfaceHeader>, Option<crate::drop_order::DropOrder>, Vec<raw::Item>) =
-    <header:Header?> <drop_order:DropOrder?> <items:Item*> => (header, drop_order, items);
+    <header:Header?> <drop_order:DropOrder?> <items:Item*> => (header, drop_order, raw::unbox(items));
 
 /// The `.rri` interface header, required first in an interface dump and
 /// absent from a plain HIR program:
@@ -36,21 +36,24 @@ Header: raw::InterfaceHeader =
 DropOrder: crate::drop_order::DropOrder = "drop_order" <l:@L> <s:"quoted"> <r:@R> ";"
     =>? s.parse().map_err(|_| lalrpop_util::ParseError::User { error: LexError { span: l..r } });
 
-Item: raw::Item = <item:AnyItem> => {
+/// The parser moves each token and each rule result as a value of one symbol
+/// type, which has the size of the largest rule result. Thus the rules for
+/// items, trait members, expression kinds and decision trees give a `Box`.
+Item: Box<raw::Item> = <item:AnyItem> => {
     scope.clear();
     item
 };
 
-AnyItem: raw::Item = {
-    <f:FileDecl> => raw::Item::File(f),
-    StringDecl => raw::Item::String,
-    <r:RecordDecl> => raw::Item::Record(r),
-    <t:TrampDecl> => raw::Item::Tramp(t),
-    <t:TransformDecl> => raw::Item::Transform(t),
-    <p:FfiPreludeDecl> => raw::Item::FfiPrelude(p),
-    <t:TraitDecl> => raw::Item::Trait(t),
-    <i:ImplDecl> => raw::Item::Impl(i),
-    <f:Func> => raw::Item::Func(f.0, f.1),
+AnyItem: Box<raw::Item> = {
+    <f:FileDecl> => Box::new(raw::Item::File(f)),
+    StringDecl => Box::new(raw::Item::String),
+    <t:TransformDecl> => Box::new(raw::Item::Transform(t)),
+    <p:FfiPreludeDecl> => Box::new(raw::Item::FfiPrelude(p)),
+    RecordDecl,
+    TrampDecl,
+    TraitDecl,
+    ImplDecl,
+    Func,
 };
 
 /// One source-file table entry: `0 = "src/lib.rr";`. Spans are byte offsets
@@ -71,10 +74,10 @@ ItemLoc: (u32, Option<raw::Span>) = "in" <f:"int"> <sp:Span?> => (raw::small_u32
 LaunchConfig: crate::launch::LaunchConfig = "launch" <l:@L> <s:"quoted"> <r:@R>
     =>? crate::launch::LaunchConfig::parse(&s).map_err(|_| lalrpop_util::ParseError::User { error: LexError { span: l..r } });
 
-RecordDecl: raw::Record = {
+RecordDecl: Box<raw::Item> = {
     <lang:LangAttr?> <placement:("placement" <"quoted">)?> <launch:LaunchConfig?> <p:"pub"?> <default_cap:DefaultCap> "struct" "#" <path:QPath> <generics:Generics?> <loc:ItemLoc?>
     <body:StructBody> ";"
-    => raw::Record {
+    => Box::new(raw::Item::Record(raw::Record {
         lang,
         placement: placement.map(|p| p.into_owned()), launch,
         is_pub: p.is_some(),
@@ -86,11 +89,11 @@ RecordDecl: raw::Record = {
         file: loc.map(|l| l.0),
         span: loc.and_then(|l| l.1),
         body,
-    },
+    })),
     // An opaque `#[ffi]` record: `[shared] struct #Vec<$0> { ffi "path" };`.
     <lang:LangAttr?> <placement:("placement" <"quoted">)?> <launch:LaunchConfig?> <p:"pub"?> <default_cap:DefaultCap> "struct" "#" <path:QPath> <generics:Generics?> <loc:ItemLoc?>
     "{" "ffi" <rust:"quoted"> "}" ";"
-    => raw::Record {
+    => Box::new(raw::Item::Record(raw::Record {
         lang,
         placement: placement.map(|p| p.into_owned()), launch,
         is_pub: p.is_some(),
@@ -102,11 +105,11 @@ RecordDecl: raw::Record = {
         file: loc.map(|l| l.0),
         span: loc.and_then(|l| l.1),
         body: raw::RecordBody::Opaque(rust.into_owned()),
-    },
+    })),
     // Only an enum may carry the `fixed` marker (`#[repr(fixed)]`).
     <lang:LangAttr?> <placement:("placement" <"quoted">)?> <launch:LaunchConfig?> <p:"pub"?> <default_cap:DefaultCap> "enum" <fixed:"fixed"?> "#" <path:QPath> <generics:Generics?> <loc:ItemLoc?>
     "{" <vs:Comma<Variant>> "}" ";"
-    => raw::Record {
+    => Box::new(raw::Item::Record(raw::Record {
         lang,
         placement: placement.map(|p| p.into_owned()), launch,
         is_pub: p.is_some(),
@@ -118,7 +121,7 @@ RecordDecl: raw::Record = {
         file: loc.map(|l| l.0),
         span: loc.and_then(|l| l.1),
         body: raw::RecordBody::Variant(vs),
-    },
+    })),
 };
 
 DefaultCap: raw::DefaultCap = {
@@ -158,16 +161,16 @@ VariantFields: (CtorForm<Vec<NameId>>, Vec<TyId>) = {
 
 NamedPayload: (NameId, TyId) = <name:"quoted"> ":" <ty:Ty> => (tables.name(&name), ty);
 
-TrampDecl: raw::Tramp =
+TrampDecl: Box<raw::Item> =
     "extern" <abi:"quoted"> "trampoline" <name:"quoted"> "=" "#" <target:PathArgs> <loc:ItemLoc?> ";"
-    => raw::Tramp {
+    => Box::new(raw::Item::Tramp(raw::Tramp {
         abi: tables.name(&abi),
         name: tables.name(&name),
         target: target.0,
         ty_args: target.1,
         file: loc.map(|l| l.0),
         span: loc.and_then(|l| l.1),
-    };
+    }));
 
 TransformDecl: raw::Transform =
     "transform" <body:"quoted"> <loc:ItemLoc?> ";"
@@ -187,12 +190,12 @@ FfiPreludeDecl: raw::FfiPrelude =
         span: loc.and_then(|l| l.1),
     };
 
-Func: (raw::Func, Option<raw::FuncBody>) =
-    <kernel:KernelAttr?> <lang:LangAttr?> <a:("#" "[" "transform_anchor" "]")?> <inline:InlineAttr?> <cold:("#" "[" "cold" "]")?> <requires:RequiresAttr?>
+Func: Box<raw::Item> =
+    <kernel:KernelAttr?> <lang:LangAttr?> <a:TransformAnchorAttr?> <inline:InlineAttr?> <cold:ColdAttr?> <requires:RequiresAttr?>
     <p:"pub"?> <r:"regional"?>
     "fn" "#" <path:QPath> <generics:Generics?>
     "(" <params:Comma<Param>> ")" "->" <ret:Ty> <loc:ItemLoc?> <body:Body>
-    => (raw::Func {
+    => Box::new(raw::Item::Func(raw::Func {
         lang,
         transform_anchor: a.is_some(),
         inline,
@@ -208,7 +211,7 @@ Func: (raw::Func, Option<raw::FuncBody>) =
         file: loc.map(|l| l.0),
         span: loc.and_then(|l| l.1),
         body: None,
-    }, body);
+    }, body));
 
 /// The `#[lang("…")]` marker: the item is a language item the loading
 /// compiler wires into checking.
@@ -228,39 +231,43 @@ RequiresAttr: Vec<String> =
 
 SealedAttr: () = "#" "[" "sealed" "]" => ();
 
+TransformAnchorAttr: () = "#" "[" "transform_anchor" "]" => ();
+
+ColdAttr: () = "#" "[" "cold" "]" => ();
+
 /// A trait item. The binder's first generic is the implicit `Self`; the
 /// super-references carry their full argument lists (args[0] = `Self`), so
 /// rebuilding involves no convention.
-TraitDecl: raw::TraitItem =
+TraitDecl: Box<raw::Item> =
     <lang:LangAttr?> <sealed:SealedAttr?> <p:"pub"?> "trait" "#" <path:QPath> <generics:Generics>
     <supers:(":" <CommaPlus<SuperRef>>)?>
     <loc:ItemLoc?> "{" <types:TraitTypeSig*> <consts:TraitConstSig*> <methods:TraitMethodSig*> "}"
-    => raw::TraitItem {
+    => Box::new(raw::Item::Trait(raw::TraitItem {
         lang,
         sealed: sealed.is_some(),
         is_pub: p.is_some(),
         path,
         generics,
         supers: supers.unwrap_or_default(),
-        types,
-        consts,
-        methods,
+        types: raw::unbox(types),
+        consts: raw::unbox(consts),
+        methods: raw::unbox(methods),
         file: loc.map(|l| l.0),
         span: loc.and_then(|l| l.1),
-    };
+    }));
 
 SuperRef: (PathId, Vec<TyId>) = "#" <p:PathArgs> => p;
 
 /// A trait method signature: positional parameter types (params[0] is the
 /// receiver), with an `Arc`/`flex` tag disambiguating the receiver form
 /// (absent = by-value `Self`).
-TraitMethodSig: raw::TraitMethodItem =
+TraitMethodSig: Box<raw::TraitMethodItem> =
     <kernel:KernelAttr?> <r:"regional"?> "fn" <name:SegName> <generics:Generics?> <recv:RecvForm?>
     "(" <params:Comma<Ty>> ")" "->" <ret:Ty> <sp:Span?> ";"
     => {
         let generics = generics.unwrap_or_default();
         scope.truncate(scope.len() - generics.len());
-        raw::TraitMethodItem {
+        Box::new(raw::TraitMethodItem {
             kernel: kernel.is_some(),
             regional: r.is_some(),
             name: tables.name(name),
@@ -269,20 +276,20 @@ TraitMethodSig: raw::TraitMethodItem =
             params,
             ret,
             span: sp,
-        }
+        })
     };
 
 /// An associated type declaration, `type Name;`, or with a default,
 /// `type Name = ty;`.
-TraitTypeSig: raw::TraitTypeItem =
+TraitTypeSig: Box<raw::TraitTypeItem> =
     "type" <name:DebugName> <default:("=" <Ty>)?> <sp:Span?> ";"
-    => raw::TraitTypeItem { name: tables.name(&name), default, span: sp };
+    => Box::new(raw::TraitTypeItem { name: tables.name(&name), default, span: sp });
 
 /// An associated const declaration, `const NAME : ty;`, or with a default
 /// value, `const NAME : ty = value;`.
-TraitConstSig: raw::TraitConstItem =
+TraitConstSig: Box<raw::TraitConstItem> =
     "const" <name:DebugName> ":" <ty:Ty> <default:("=" <ConstValue>)?> <sp:Span?> ";"
-    => raw::TraitConstItem { name: tables.name(&name), ty, default, span: sp };
+    => Box::new(raw::TraitConstItem { name: tables.name(&name), ty, default, span: sp });
 
 RecvForm: raw::RecvForm = {
     "Arc" => raw::RecvForm::Arc,
@@ -297,19 +304,19 @@ RecvForm: raw::RecvForm = {
 /// type bindings and const values by name, then its method definitions by
 /// qualified path in trait-method order — the functions themselves
 /// serialize as ordinary items.
-ImplDecl: raw::ImplItem =
+ImplDecl: Box<raw::Item> =
     "impl" <generics:Generics?> "#" <tr:PathArgs> <loc:ItemLoc?>
     "{" <types:ImplTypeBinding*> <consts:ImplConstValue*> <methods:Comma<MethodRef>> "}"
-    => raw::ImplItem {
+    => Box::new(raw::Item::Impl(raw::ImplItem {
         generics: generics.unwrap_or_default(),
         trait_path: tr.0,
         args: tr.1,
         types,
-        consts,
+        consts: raw::unbox(consts),
         methods,
         file: loc.map(|l| l.0),
         span: loc.and_then(|l| l.1),
-    };
+    }));
 
 MethodRef: PathId = "#" <p:QPath> => p;
 
@@ -320,8 +327,8 @@ ImplTypeBinding: (NameId, TyId) =
 /// An associated const value: `const NAME = 4;`, for a sequence
 /// `const NAME = ConstSeq[1, 2] : ConstSeq<i64>;`, and for a record value
 /// its constructor call over field values, `const NAME = #S{1, #E#0()};`.
-ImplConstValue: (NameId, raw::ConstValue) =
-    "const" <name:DebugName> "=" <value:ConstValue> ";" => (tables.name(&name), value);
+ImplConstValue: Box<(NameId, raw::ConstValue)> =
+    "const" <name:DebugName> "=" <value:ConstValue> ";" => Box::new((tables.name(&name), value));
 
 ConstValue: raw::ConstValue = {
     <s:ConstScalar> => raw::ConstValue::Scalar(s),
@@ -636,7 +643,7 @@ Block: raw::Expr = {
 /// Every value expression is `Atom : Ty`; `let` (always `unit`) and a braced
 /// block (a `Seq`) are the structural exceptions whose type is not printed.
 Expr: raw::Expr = {
-    <a:Atom> ":" <t:Ty> <sp:Span?> => raw::Expr::new(a, t).with_span(sp),
+    <a:Atom> ":" <t:Ty> <sp:Span?> => raw::Expr { kind: a, ty: t, span: sp },
     "let" <sp:Span?> <var:Var> "(" <name:DebugName> <nsp:Span?> ")" "=" <value:Expr>
         => raw::Expr::new(
             raw::Kind::Let { var, name: tables.name(&name), name_span: nsp, value },
@@ -645,75 +652,75 @@ Expr: raw::Expr = {
     "{" <b:Block> "}" => b,
 };
 
-Atom: raw::Kind = {
-    "while" "[" <state:Var> "=" <initial:Expr> "]" "(" <condition:Expr> ")" "{" <body:Block> "}" => raw::Kind::While { state, initial, condition, body },
+Atom: Box<raw::Kind> = {
+    "while" "[" <state:Var> "=" <initial:Expr> "]" "(" <condition:Expr> ")" "{" <body:Block> "}" => Box::new(raw::Kind::While { state, initial, condition, body }),
     "(" <first:Expr> "," <rest:Comma<Expr>> ")" => {
-        let mut fields = vec![first]; fields.extend(rest); raw::Kind::Tuple(fields)
+        let mut fields = vec![first]; fields.extend(rest); Box::new(raw::Kind::Tuple(fields))
     },
-    <n:"int"> => raw::Kind::ConstInt(n),
-    <f:"float"> => raw::Kind::ConstFloat(raw::float_lit(f)),
-    "true" => raw::Kind::ConstBool(true),
-    "false" => raw::Kind::ConstBool(false),
-    "char" "#" <c:"int"> => raw::Kind::ConstChar(raw::char_scalar(&c)),
-    <w:StrWords> => raw::Kind::GlobalStr(w),
-    "ConstSeq" "[" <elems:Comma<ConstValue>> "]" => raw::Kind::ConstSeq(elems),
-    <v:Var> => raw::Kind::Var(v),
-    "poison" => raw::Kind::Poison,
-    "-" "(" <e:Expr> ")" => raw::Kind::Negate(e),
-    "!" "(" <e:Expr> ")" => raw::Kind::Not(e),
-    "(" <l:Expr> <op:ArithOp> <r:Expr> ")" => raw::Kind::Arith(l, op, r),
-    "(" <l:Expr> <op:CmpOp> <r:Expr> ")" => raw::Kind::Cmp(l, op, r),
-    "(" <e:Expr> "as" <t:Ty> ")" => raw::Kind::Cast(e, t),
-    "type_offset" "(" <t:Ty> ")" => raw::Kind::TypeOffset(t),
-    "region" "{" <e:Expr> "}" => raw::Kind::RegionRun(e),
-    "async" "[" <captures:Comma<ClosureParam>> "]" "{" <body:Expr> "}" => raw::Kind::Async { captures, body },
+    <n:"int"> => Box::new(raw::Kind::ConstInt(n)),
+    <f:"float"> => Box::new(raw::Kind::ConstFloat(raw::float_lit(f))),
+    "true" => Box::new(raw::Kind::ConstBool(true)),
+    "false" => Box::new(raw::Kind::ConstBool(false)),
+    "char" "#" <c:"int"> => Box::new(raw::Kind::ConstChar(raw::char_scalar(&c))),
+    <w:StrWords> => Box::new(raw::Kind::GlobalStr(w)),
+    "ConstSeq" "[" <elems:Comma<ConstValue>> "]" => Box::new(raw::Kind::ConstSeq(elems)),
+    <v:Var> => Box::new(raw::Kind::Var(v)),
+    "poison" => Box::new(raw::Kind::Poison),
+    "-" "(" <e:Expr> ")" => Box::new(raw::Kind::Negate(e)),
+    "!" "(" <e:Expr> ")" => Box::new(raw::Kind::Not(e)),
+    "(" <l:Expr> <op:ArithOp> <r:Expr> ")" => Box::new(raw::Kind::Arith(l, op, r)),
+    "(" <l:Expr> <op:CmpOp> <r:Expr> ")" => Box::new(raw::Kind::Cmp(l, op, r)),
+    "(" <e:Expr> "as" <t:Ty> ")" => Box::new(raw::Kind::Cast(e, t)),
+    "type_offset" "(" <t:Ty> ")" => Box::new(raw::Kind::TypeOffset(t)),
+    "region" "{" <e:Expr> "}" => Box::new(raw::Kind::RegionRun(e)),
+    "async" "[" <captures:Comma<ClosureParam>> "]" "{" <body:Expr> "}" => Box::new(raw::Kind::Async { captures, body }),
     "proj" "(" <base:Expr> <idxs:("," <"int">)*> ")"
-        => raw::Kind::Proj(base, idxs.iter().map(raw::small_u32).collect()),
+        => Box::new(raw::Kind::Proj(base, idxs.iter().map(raw::small_u32).collect())),
     "assign" "(" <dst:Expr> "," <field:"int"> "," <src:Expr> ")"
-        => raw::Kind::Assign(dst, raw::small_u32(&field), src),
+        => Box::new(raw::Kind::Assign(dst, raw::small_u32(&field), src)),
     "launch" "(" "#" <path:PathArgs> <args:("," <Expr>)*> ")"
-        => raw::Kind::Launch { path: path.0, ty_args: path.1, args },
+        => Box::new(raw::Kind::Launch { path: path.0, ty_args: path.1, args }),
     <r:"regional"?> "#" <path:PathArgs> "(" <args:Comma<Expr>> ")"
-        => raw::Kind::FuncCall { regional: r.is_some(), path: path.0, ty_args: path.1, args },
+        => Box::new(raw::Kind::FuncCall { regional: r.is_some(), path: path.0, ty_args: path.1, args }),
     "trait" "#" <path:PathArgs> "#" <m:"int"> "(" <args:Comma<Expr>> ")"
-        => raw::Kind::TraitCall { path: path.0, ty_args: path.1, method: raw::small_u32(&m), args },
+        => Box::new(raw::Kind::TraitCall { path: path.0, ty_args: path.1, method: raw::small_u32(&m), args }),
     "trait" "#" <path:PathArgs> "#" <name:DebugName>
-        => raw::Kind::TraitConst { path: path.0, ty_args: path.1, name: tables.name(&name) },
+        => Box::new(raw::Kind::TraitConst { path: path.0, ty_args: path.1, name: tables.name(&name) }),
     "#" <path:PathArgs> "{" <args:Comma<Expr>> "}"
-        => raw::Kind::CompoundCall { path: path.0, ty_args: path.1, args },
+        => Box::new(raw::Kind::CompoundCall { path: path.0, ty_args: path.1, args }),
     "#" <path:PathArgs> "#" <v:"int"> "(" <args:Comma<Expr>> ")"
-        => raw::Kind::VariantCall { path: path.0, ty_args: path.1, variant: raw::small_usize(&v), args },
+        => Box::new(raw::Kind::VariantCall { path: path.0, ty_args: path.1, variant: raw::small_usize(&v), args }),
     "intrinsic" "#" <family:Name> "#" <name:Name> "#" <imm:"int"> "(" <args:Comma<Expr>> ")"
-        => raw::Kind::Intrinsic { family: tables.name(family), name: tables.name(name), imm: raw::small_u32(&imm), args },
+        => Box::new(raw::Kind::Intrinsic { family: tables.name(family), name: tables.name(name), imm: raw::small_u32(&imm), args }),
     "array" "#" <op:"ident"> "(" <args:Comma<Expr>> ")"
-        => raw::Kind::ArrayOp { op: tables.name(op), args },
+        => Box::new(raw::Kind::ArrayOp { op: tables.name(op), args }),
     "tensor" "#" <op:"ident"> "(" <args:Comma<Expr>> ")"
-        => raw::Kind::TensorOp { op: tables.name(op), args },
-    "NonNull" "(" <e:Expr> ")" => raw::Kind::NullableCall(Some(e)),
-    "Null" => raw::Kind::NullableCall(None),
+        => Box::new(raw::Kind::TensorOp { op: tables.name(op), args }),
+    "NonNull" "(" <e:Expr> ")" => Box::new(raw::Kind::NullableCall(Some(e))),
+    "Null" => Box::new(raw::Kind::NullableCall(None)),
     "apply" "(" <target:Expr> <args:("," <Expr>)*> ")"
-        => raw::Kind::ClosureCall { target, args },
+        => Box::new(raw::Kind::ClosureCall { target, args }),
     "closure" "[" <captures:Comma<ClosureParam>> "]" "(" <params:Comma<ClosureParam>> ")" "{" <body:Expr> "}"
-        => raw::Kind::Closure { captures, params, body },
+        => Box::new(raw::Kind::Closure { captures, params, body }),
     "if" <c:Expr> "then" "{" <t:Block> "}" "else" "{" <f:Block> "}"
-        => raw::Kind::If(c, t, f),
-    "match" <s:Expr> "{" <t:Tree> "}" => raw::Kind::Match(s, Box::new(t)),
+        => Box::new(raw::Kind::If(c, t, f)),
+    "match" <s:Expr> "{" <t:Tree> "}" => Box::new(raw::Kind::Match(s, t)),
 };
 
 ClosureParam: (u32, TyId) = <v:Var> ":" <t:Ty> => (v, t);
 
 // ----- decision trees -----
 
-Tree: raw::Tree = {
-    "uncovered" => raw::Tree::Uncovered,
-    "unreachable" => raw::Tree::Unreachable,
-    "switch" <p:PatRef> "{" <arms:Arm*> "}" => raw::build_switch(p, arms),
-    <b:Bindings> "=>" <body:Block> => raw::Tree::Leaf { bindings: b, body },
+Tree: Box<raw::Tree> = {
+    "uncovered" => Box::new(raw::Tree::Uncovered),
+    "unreachable" => Box::new(raw::Tree::Unreachable),
+    "switch" <p:PatRef> "{" <arms:Arm*> "}" => Box::new(raw::build_switch(p, arms)),
+    <b:Bindings> "=>" <body:Block> => Box::new(raw::Tree::Leaf { bindings: b, body }),
     <b:Bindings> "if" <g:Expr> "{" <s:Tree> "}" "else" "{" <f:Tree> "}"
-        => raw::Tree::Guard { bindings: b, guard: g, success: Box::new(s), failure: Box::new(f) },
+        => Box::new(raw::Tree::Guard { bindings: b, guard: g, success: s, failure: f }),
 };
 
-Arm: (raw::Label, raw::Tree) = <l:Label> "=>" "{" <t:Tree> "}" => (l, t);
+Arm: (raw::Label, Box<raw::Tree>) = <l:Label> "=>" "{" <t:Tree> "}" => (l, t);
 
 Label: raw::Label = {
     "#" <n:"int"> => raw::Label::Ctor(raw::small_usize(&n)),
