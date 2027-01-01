@@ -8,14 +8,14 @@
 //! Each field needs a traversal implementation or an explicit exclusion.
 //!
 //! ```compile_fail,E0277
-//! use reussir_core::ir::{self, IrVisitable};
+//! use reussir_core::ir::IrVisitable;
 //! struct Metadata;
 //! #[derive(IrVisitable)]
 //! struct Node { extra: Metadata }
 //! ```
 //!
 //! ```
-//! use reussir_core::ir::{self, IrVisitable};
+//! use reussir_core::ir::IrVisitable;
 //! struct Metadata;
 //! #[derive(IrVisitable)]
 //! struct Node { #[visit(skip)] extra: Metadata }
@@ -347,6 +347,47 @@ mod tests {
             });
             assert_eq!(result, ControlFlow::Break(hir::ExprId(1)));
             assert_eq!(seen, [0, 1]);
+        });
+    }
+
+    #[test]
+    fn fold_visits_arena_constants_and_preserves_expression_ids() {
+        struct Replace<'a, 'tcx>(&'a TyCtxt<'tcx>);
+        impl<'tcx> IrFolder<'tcx> for Replace<'_, 'tcx> {
+            fn tcx(&self) -> &TyCtxt<'tcx> {
+                self.0
+            }
+            fn fold_ty(&mut self, ty: Ty<'tcx>) -> Ty<'tcx> {
+                if ty == self.0.mk_bool() {
+                    self.0.mk_char()
+                } else {
+                    ty.map_children(self.0, |child| self.fold_ty(child))
+                }
+            }
+        }
+        crate::with_tcx(|tcx| {
+            let nested = |elem| tcx.mk_const_seq(tcx.mk_const_seq(elem));
+            let elements = |elem| {
+                [ConstValue::Seq {
+                    elem,
+                    elems: vec![],
+                }]
+            };
+            let original = tcx.alloc(elements(tcx.mk_bool()));
+            let expr = hir::Expr {
+                kind: hir::ExprKind::ConstSeq(original),
+                ty: nested(tcx.mk_bool()),
+                span: None,
+                id: hir::ExprId(42),
+            };
+            let folded = expr.fold_with(&mut Replace(tcx));
+            assert_eq!(folded.ty, nested(tcx.mk_char()));
+            assert_eq!(folded.id, hir::ExprId(42));
+            let hir::ExprKind::ConstSeq(values) = folded.kind else {
+                panic!()
+            };
+            assert_eq!(values, elements(tcx.mk_char()));
+            assert_eq!(original, &elements(tcx.mk_bool()));
         });
     }
 }
