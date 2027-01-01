@@ -185,15 +185,15 @@ impl Print for Render<'_> {
     }
 
     fn generic(&self, id: GenericId) -> String {
-        format!("<generic {}>", id.0)
+        unreachable!("MIR contains a generic parameter {id:?}")
     }
 
     fn assoc(&self, _: DefId, _: TokenKey, _: &[Ty<'_>]) -> Doc<'static> {
-        text("<associated type>")
+        unreachable!("MIR contains an unresolved associated type")
     }
 
     fn hole(&self, id: HoleId) -> Doc<'static> {
-        text(format!("<hole {}>", id.0))
+        unreachable!("MIR contains an inference hole {id:?}")
     }
 }
 
