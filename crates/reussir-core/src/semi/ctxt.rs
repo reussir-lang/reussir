@@ -3,7 +3,7 @@
 
 mod bodies;
 
-use crate::ir::{IrFoldable, IrVisitable};
+use crate::ir::IrVisitable;
 use std::rc::Rc;
 
 use reussir_syntax::SharedInterner;
@@ -161,7 +161,7 @@ pub struct GenericInfo {
 }
 
 /// A record's fields, with concrete field types resolved.
-#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[derive(Clone, Debug, IrVisitable)]
 pub enum RecordFields<'tcx> {
     Unit,
     /// `(name, type, is_mutable, visibility)`.
@@ -174,7 +174,7 @@ pub enum RecordFields<'tcx> {
     Opaque,
 }
 
-#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct Variant<'tcx> {
     #[visit(skip)]
     pub name: TokenKey,
@@ -193,7 +193,7 @@ impl Variant<'_> {
 }
 
 /// A collected record (struct or enum). Fields are populated in a second pass.
-#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct Record<'tcx> {
     pub def: DefId,
     #[visit(skip)]
@@ -235,7 +235,7 @@ pub struct Record<'tcx> {
 }
 
 /// A collected function prototype (signature only).
-#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct FuncProto<'tcx> {
     pub def: DefId,
     #[visit(skip)]

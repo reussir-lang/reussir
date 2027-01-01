@@ -119,22 +119,10 @@ pub trait IrFolder<'tcx>: Sized {
     fn fold_ty(&mut self, ty: Ty<'tcx>) -> Ty<'tcx> {
         ty
     }
-    fn fold_generic(&mut self, id: GenericId) -> GenericId {
-        id
-    }
-    fn fold_trait_id(&mut self, id: TraitId) -> TraitId {
-        id
-    }
-    fn fold_def(&mut self, id: DefId) -> DefId {
-        id
-    }
-    fn fold_string(&mut self, token: StringToken) -> StringToken {
-        token
-    }
 }
 
-macro_rules! leaf {
-    ($ty:ty, $visit:ident, $fold:ident) => {
+macro_rules! visit_leaf {
+    ($ty:ty, $visit:ident) => {
         impl<'ir, 'tcx: 'ir> IrVisitable<'ir, 'tcx> for $ty {
             fn visit_with<V: IrVisitor<'ir, 'tcx>>(&'ir self, v: &mut V) -> ControlFlow<V::Break> {
                 v.$visit(*self)
@@ -146,22 +134,36 @@ macro_rules! leaf {
                 ControlFlow::Continue(())
             }
         }
-        impl<'tcx> IrFoldable<'tcx> for $ty {
-            fn fold_with<F: IrFolder<'tcx>>(self, f: &mut F) -> Self {
-                f.$fold(self)
-            }
-            fn super_fold_with<F: IrFolder<'tcx>>(self, _: &mut F) -> Self {
-                self
-            }
-        }
     };
 }
 
-leaf!(Ty<'tcx>, visit_ty, fold_ty);
-leaf!(GenericId, visit_generic, fold_generic);
-leaf!(TraitId, visit_trait_id, fold_trait_id);
-leaf!(DefId, visit_def, fold_def);
-leaf!(StringToken, visit_string, fold_string);
+visit_leaf!(Ty<'tcx>, visit_ty);
+visit_leaf!(GenericId, visit_generic);
+visit_leaf!(TraitId, visit_trait_id);
+visit_leaf!(DefId, visit_def);
+visit_leaf!(StringToken, visit_string);
+
+impl<'tcx> IrFoldable<'tcx> for Ty<'tcx> {
+    fn fold_with<F: IrFolder<'tcx>>(self, f: &mut F) -> Self {
+        f.fold_ty(self)
+    }
+
+    fn super_fold_with<F: IrFolder<'tcx>>(self, _: &mut F) -> Self {
+        self
+    }
+}
+
+impl<'tcx> IrFoldable<'tcx> for DefId {
+    fn super_fold_with<F: IrFolder<'tcx>>(self, _: &mut F) -> Self {
+        self
+    }
+}
+
+impl<'tcx> IrFoldable<'tcx> for StringToken {
+    fn super_fold_with<F: IrFolder<'tcx>>(self, _: &mut F) -> Self {
+        self
+    }
+}
 
 impl<'tcx> IrFoldable<'tcx> for &'tcx [ConstValue<'tcx>] {
     fn fold_with<F: IrFolder<'tcx>>(self, folder: &mut F) -> Self {
