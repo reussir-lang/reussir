@@ -13,6 +13,8 @@ use reussir_core::full::interface::RRI_FORMAT;
 use reussir_core::semi::hir::build::{self, Parsed};
 use reussir_core::semi::ty::TyCtxt;
 
+use crate::ir_file::{self, Content};
+
 /// One `--extern` occurrence, joined with its optional `--extern-src` root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternSpec {
@@ -154,9 +156,11 @@ pub fn load<'tcx>(
                 spec.name
             ));
         }
-        let text = std::fs::read_to_string(&spec.path)
+        let bytes = std::fs::read(&spec.path)
             .map_err(|e| format!("cannot read `{}`: {e}", spec.path.display()))?;
-        let parsed = build::parse_program(tcx, &text)
+        let parsed = Content::new(&bytes)
+            .and_then(ir_file::read_hir)
+            .and_then(|raw| build::build_program(tcx, &raw))
             .map_err(|e| format!("`{}`: {e}", spec.path.display()))?;
         let Some(header) = &parsed.header else {
             return Err(format!(
