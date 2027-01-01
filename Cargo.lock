@@ -3578,6 +3578,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "reussir-core-fuzz"
+version = "0.1.0"
+dependencies = [
+ "libfuzzer-sys",
+ "reussir-core",
+ "serde",
+]
+
+[[package]]
 name = "reussir-fuzzer"
 version = "0.1.0"
 dependencies = [
