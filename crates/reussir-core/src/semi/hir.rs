@@ -192,15 +192,15 @@ pub enum ExprKind<'tcx> {
     /// An interned string literal.
     GlobalStr(StringToken),
     /// A Unicode scalar value, stored as its 32-bit code point.
-    ConstChar(u32),
+    ConstChar(#[visit(skip)] u32),
     /// An integer literal (its type is a `Num`-bounded hole until solved).
     /// Arbitrary-precision: range-checked against its ground type at
     /// monomorphization, never truncated before.
-    ConstInt(&'tcx Integer),
+    ConstInt(#[visit(skip)] &'tcx Integer),
     /// A floating-point literal, exact ([`crate::literal::FloatLit`]): rounded
     /// to its ground format only in codegen.
     ConstFloat(#[visit(skip)] &'tcx FloatLit),
-    ConstBool(bool),
+    ConstBool(#[visit(skip)] bool),
     /// A `ConstSeq<T>` constant: its elements, each a constant of `T` (see
     /// [`crate::semi::const_eval`]).
     ConstSeq(&'tcx [ConstValue<'tcx>]),
@@ -213,14 +213,14 @@ pub enum ExprKind<'tcx> {
     /// memory, as an integer of the node's own type.
     TypeOffset(Ty<'tcx>),
     If(Box<Expr<'tcx>>, Box<Expr<'tcx>>, Box<Expr<'tcx>>),
-    Var(VarId),
+    Var(#[visit(skip)] VarId),
     /// A `region-run` body; the result has been frozen to a rigid capability.
     RegionRun(Box<Expr<'tcx>>),
     /// A nested field projection (a path of field indices).
-    Proj(Box<Expr<'tcx>>, Vec<u32>),
+    Proj(Box<Expr<'tcx>>, #[visit(skip)] Vec<u32>),
     Match(Box<Expr<'tcx>>, DecisionTree<'tcx>),
     /// Assign `src` into field `field` of the flex record `dst`.
-    Assign(Box<Expr<'tcx>>, u32, Box<Expr<'tcx>>),
+    Assign(Box<Expr<'tcx>>, #[visit(skip)] u32, Box<Expr<'tcx>>),
     Let {
         #[visit(skip)]
         var: VarId,
