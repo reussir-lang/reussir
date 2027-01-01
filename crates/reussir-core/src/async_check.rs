@@ -1,6 +1,131 @@
 //! Shared constraints for the pinned StableHLO async and slice operations.
+use crate::full::mir::{DecisionTree as D, Expr, ExprKind as K, Param, SwitchCases::Int};
 use crate::intrinsic::TensorFn;
+use crate::semi::hir::VarId;
 use crate::semi::ty::{DYNAMIC_EXTENT, Ty, TyKind};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+fn fc(ty: Ty<'_>) -> usize {
+    match ty.kind() {
+        TyKind::Future(_) => 1,
+        TyKind::Tuple(fs) => fs.iter().copied().map(fc).sum(),
+        _ => 0,
+    }
+}
+fn var_range(e: &Expr<'_>) -> Option<(VarId, usize, usize)> {
+    match e.kind {
+        K::Var(v) => Some((v, 0, fc(e.ty))),
+        K::Proj(x, p) => {
+            let ((v, mut o, _), mut t) = (var_range(x)?, x.ty);
+            for &i in p {
+                let TyKind::Tuple(fs) = t.kind() else {
+                    return None;
+                };
+                t = *fs.get(i as usize)?;
+                o += fs[..i as usize].iter().copied().map(fc).sum::<usize>();
+            }
+            Some((v, o, o + fc(t)))
+        }
+        _ => None,
+    }
+}
+type Res = Result<(), Option<&'static str>>;
+const DROP: Option<&str> = Some("kernel Future cannot be dropped without async_done");
+const USED: Option<&str> = Some("kernel Future must be consumed once in its creating region");
+const CTRL: &str = "StableHLO control-flow results cannot contain Future";
+fn req(ok: bool, err: Option<&'static str>) -> Res {
+    ok.then_some(()).ok_or(err)
+}
+struct Linear(FxHashMap<VarId, Vec<bool>>, FxHashSet<VarId>, bool);
+impl Linear {
+    fn bind(&mut self, v: VarId, ty: Ty<'_>) -> Res {
+        req(!self.0.remove(&v).is_some_and(|u| u.contains(&true)), DROP)?;
+        self.1.remove(&v);
+        (fc(ty) > 0).then(|| self.0.insert(v, vec![true; fc(ty)]));
+        Ok(())
+    }
+    fn region(mut self, e: &Expr<'_>) -> Res {
+        self.walk(e)?;
+        req(!self.0.values().any(|v| v.contains(&true)), DROP)
+    }
+    fn child(&self, e: &Expr<'_>) -> Res {
+        let outer = self.1.iter().chain(self.0.keys()).copied().collect();
+        Self(FxHashMap::default(), outer, self.2).region(e)
+    }
+    fn ctrl(&mut self, h: &Expr<'_>, ty: Ty<'_>) -> Res {
+        req(fc(h.ty) + fc(ty) == 0, self.2.then_some(CTRL))?;
+        self.walk(h)
+    }
+    fn tree(&self, t: &D<'_>) -> Res {
+        match *t {
+            D::Leaf { body, .. } => self.child(body),
+            D::Guard {
+                guard: g,
+                success: s,
+                failure: f,
+                ..
+            } => {
+                self.child(g)?;
+                self.tree(s)?;
+                self.tree(f)
+            }
+            D::Switch {
+                cases:
+                    Int {
+                        cases: c,
+                        ranges: r,
+                        default: d,
+                    },
+                ..
+            } => {
+                c.iter().try_for_each(|x| self.tree(&x.1))?;
+                r.iter().try_for_each(|x| self.tree(&x.1))?;
+                self.tree(d)
+            }
+            _ => Ok(()),
+        }
+    }
+    fn walk(&mut self, e: &Expr<'_>) -> Res {
+        if let Some((v, s, n)) = var_range(e) {
+            let ok = self.0.get_mut(&v).and_then(|u| u.get_mut(s..n));
+            let ok = s == n || ok.is_some_and(|u| u.iter_mut().all(std::mem::take));
+            return req(!self.1.contains(&v) && ok, USED);
+        }
+        match e.kind {
+            K::Proj(x, _) => self.walk(x).and_then(|()| req(fc(x.ty) <= fc(e.ty), DROP)),
+            K::Let { var, value, .. } => self.walk(value).and_then(|()| self.bind(var, value.ty)),
+            K::Seq(es) => es.iter().enumerate().try_for_each(|(i, x)| {
+                self.walk(x)?;
+                req(i + 1 == es.len() || fc(x.ty) == 0, DROP)
+            }),
+            K::If(a, b, c)
+            | K::While {
+                initial: a,
+                condition: b,
+                body: c,
+                ..
+            } => {
+                self.ctrl(a, e.ty)?;
+                self.child(b)?;
+                self.child(c)
+            }
+            K::Match(s, t) => self.ctrl(s, e.ty).and_then(|()| self.tree(&t)),
+            K::Tuple(es) | K::Call { args: es, .. } | K::TensorOp { args: es, .. } => {
+                es.iter().try_for_each(|x| self.walk(x))
+            }
+            K::Negate(a) | K::Not(a) | K::Cast(a, _) => self.walk(a),
+            K::Arith(a, _, b) | K::Cmp(a, _, b) => self.walk(a).and_then(|()| self.walk(b)),
+            _ => Ok(()),
+        }
+    }
+}
+/// Checks that every kernel `Future` is consumed once in its creating region.
+pub fn check_kernel_futures(args: &[Param<'_>], body: &Expr<'_>, fail: bool) -> Result<(), String> {
+    let mut s = Linear(FxHashMap::default(), FxHashSet::default(), fail);
+    let r = args.iter().try_for_each(|p| s.bind(p.var, p.ty));
+    r.and_then(|()| s.region(body))
+        .or_else(|e| e.map_or(Ok(()), |m| Err(m.into())))
+}
 
 pub fn tensor_op(op: TensorFn, result: Ty<'_>, args: &[Ty<'_>]) -> Result<(), String> {
     let error = |s: &str| Err(s.replace("dynamic_slice", op.as_str()));
@@ -491,6 +616,34 @@ mod tests {
                         || error.contains("single-payload Future"),
                     "{error}"
                 );
+            }
+        });
+    }
+
+    #[test]
+    fn kernel_future_linearity_enforces_slots_and_regions() {
+        in_arena(|tcx| {
+            let i = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
+            let hdr = "import core::intrinsic::tensor as t;\n#[kernel] pub fn f(c: bool, k: i32, x: Tensor<f32>) -> Tensor<f32>";
+            let mk = "async { t::collective_permute(x, ((0, 0),)) }";
+            for (body, w) in [
+                ("let f = MK; x", "dropped"),
+                ("MK; x", "dropped"),
+                ("(MK, x).1", "dropped"),
+                ("if c { let f = MK; x } else { x }", "dropped"),
+                ("let f = MK; AD(f) + AD(f)", "once"),
+                ("let p = (MK, x); AD(p.0) + AD(p.0)", "once"),
+                ("let f = MK; if c { AD(f) } else { x }", "region"),
+                ("let f = MK; while [v = x] (c) { AD(f) }", "region"),
+                ("let f = MK; match k { 0 => AD(f), _ => x }", "region"),
+                ("let f=MK;match k{_ if{AD(f);true}=>x,_=>x}", "region"),
+                ("let p=(MK,x);let f=p.0;AD(f)+if c{p.1}else{x}", "region"),
+            ] {
+                let b = body.replace("MK", mk).replace("AD", "t::async_done");
+                let p = reussir_syntax::parse_with_interner(&format!("{hdr} {{ {b} }}"), i.clone());
+                let elab = semi::elaborate(tcx, &surface::program(&p.root), &i);
+                let (_, r) = crate::full::mono::monomorphize(&elab.mono_input());
+                assert!(p.ok() && !elab.has_errors() && r.iter().any(|d| d.message.contains(w)));
             }
         });
     }
