@@ -222,7 +222,6 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         key
     }
 
-    /// A constant value; a record value names its record by path.
     /// The `DefId` for a record path, declaring it on first sight.
     /// Multi-segment paths (`pkg::m::Cell`) split back into module + item
     /// name, so re-prints display the same qualified path.
