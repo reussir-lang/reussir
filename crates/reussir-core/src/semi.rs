@@ -2200,7 +2200,7 @@ mod tests {
     #[cfg(test)]
     fn call_targets(elab: &Elaborator<'_, '_>, name: &str) -> Vec<(bool, String)> {
         let mut out = Vec::new();
-        crate::full::mono::for_each_expr(body_of(elab, name), &mut |e| match &e.kind {
+        crate::ir::visit_exprs(body_of(elab, name), |e| match &e.kind {
             crate::semi::hir::ExprKind::FuncCall { target, .. } => {
                 let path = elab
                     .defs

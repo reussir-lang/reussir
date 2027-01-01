@@ -3,6 +3,7 @@
 
 mod bodies;
 
+use crate::ir::{IrFoldable, IrVisitable};
 use std::rc::Rc;
 
 use reussir_syntax::SharedInterner;
@@ -160,7 +161,7 @@ pub struct GenericInfo {
 }
 
 /// A record's fields, with concrete field types resolved.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrFoldable, IrVisitable)]
 pub enum RecordFields<'tcx> {
     Unit,
     /// `(name, type, is_mutable, visibility)`.
@@ -173,9 +174,11 @@ pub enum RecordFields<'tcx> {
     Opaque,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrFoldable, IrVisitable)]
 pub struct Variant<'tcx> {
+    #[visit(skip)]
     pub name: TokenKey,
+    #[visit(skip)]
     pub form: surface::CtorForm<Vec<TokenKey>>,
     pub fields: Vec<Ty<'tcx>>,
 }
@@ -190,42 +193,54 @@ impl Variant<'_> {
 }
 
 /// A collected record (struct or enum). Fields are populated in a second pass.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrFoldable, IrVisitable)]
 pub struct Record<'tcx> {
     pub def: DefId,
+    #[visit(skip)]
     pub name: TokenKey,
     /// Whether consumer source outside the defining package may name this
     /// record. Inside a package nothing is hidden (the whole package is one
     /// unit); the marker governs the package interface (`--emit rri`) and the
     /// private-in-public discipline on `pub` surfaces.
+    #[visit(skip)]
     pub visibility: surface::Visibility,
     pub ty_params: Vec<(TokenKey, GenericId)>,
+    #[visit(skip)]
     pub kind: surface::RecordKind,
+    #[visit(skip)]
     pub default_cap: DefaultCap,
     /// `#[repr(fixed)]`: uniform max-arm box sizing for this enum instead of the
     /// default per-constructor sizing. Only ever set for enums.
+    #[visit(skip)]
     pub repr_fixed: bool,
     /// Compile-time target descriptor for a named zero-field placement marker.
+    #[visit(skip)]
     pub placement: Option<String>,
+    #[visit(skip)]
     pub launch: Option<crate::launch::LaunchConfig>,
     /// `#[ffi(rust = "path")]`: the Rust type path this opaque record
     /// aliases. Set exactly when `fields` is [`RecordFields::Opaque`].
+    #[visit(skip)]
     pub ffi: Option<String>,
     pub fields: Option<RecordFields<'tcx>>,
     /// Generics that must be instantiated regional because they appear as the
     /// element of a `[field]` link (e.g. `inner: [field] T`). Checked at the
     /// monomorphization call boundary, like a function's `regional_generics`.
     pub regional_generics: Vec<GenericId>,
+    #[visit(skip)]
     pub span: Option<Span>,
     /// The file the record is declared in (spans index it).
+    #[visit(skip)]
     pub file: FileId,
 }
 
 /// A collected function prototype (signature only).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrFoldable, IrVisitable)]
 pub struct FuncProto<'tcx> {
     pub def: DefId,
+    #[visit(skip)]
     pub name: TokenKey,
+    #[visit(skip)]
     pub visibility: surface::Visibility,
     pub generics: Vec<(TokenKey, GenericId)>,
     /// Generics used at a `[flex]` position (e.g. `bar: [flex] T`). A `[flex]`
@@ -243,6 +258,7 @@ pub struct FuncProto<'tcx> {
     /// anywhere in the defining package, and its members see exactly what
     /// that module sees — private fields only when the block sits in (or
     /// under) the type's defining module.
+    #[visit(skip)]
     pub impl_module: Option<Vec<TokenKey>>,
     /// For an impl member, the target type in its unrefined coloring — the
     /// `Self` alias the body's type annotations resolve to. `None` for plain
@@ -252,12 +268,18 @@ pub struct FuncProto<'tcx> {
     /// For a trait impl member, what `Self::Name` names in the body: the
     /// types the impl binds the trait's associated types to.
     pub self_assoc_tys: Vec<(TokenKey, Ty<'tcx>)>,
+    #[visit(skip)]
     pub is_regional: bool,
+    #[visit(skip)]
     pub is_kernel: bool,
+    #[visit(skip)]
     pub inline: Option<InlineMode>,
+    #[visit(skip)]
     pub cold: bool,
+    #[visit(skip)]
     pub span: Option<Span>,
     /// The file the function is declared in (spans index it).
+    #[visit(skip)]
     pub file: FileId,
 }
 

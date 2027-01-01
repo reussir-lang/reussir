@@ -19,6 +19,7 @@ members = [
     "crates/reussir-fuzzer",
     "crates/rene",
     "crates/reussir-trait-dsl",
+    "crates/reussir-ir-macros",
 ]
 # The backend crates (and reussir-codegen, which depends on them) link against
 # MLIR and the staged Reussir C API, so they are excluded from the default
@@ -36,6 +37,7 @@ default-members = [
     "crates/reussir-fuzzer",
     "crates/rene",
     "crates/reussir-trait-dsl",
+    "crates/reussir-ir-macros",
 ]
 
 [workspace.package]
@@ -52,6 +54,7 @@ paste = "1"
 proc-macro2 = "1"
 quote = "1"
 syn = { version = "2", features = ["full"] }
+synstructure = "0.13"
 heck = "0.5"
 ariadne = "0.5"
 blake3 = "1"

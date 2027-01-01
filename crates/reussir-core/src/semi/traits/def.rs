@@ -3,6 +3,7 @@
 //! These are the program's trait items after name resolution. Method bodies are
 //! deliberately absent in Phase 0 — only the shapes the resolver needs.
 
+use crate::ir::{IrFoldable, IrVisitable};
 use reussir_syntax::kind::TokenKey;
 use reussir_syntax::source::FileId;
 
@@ -28,19 +29,24 @@ pub enum ReceiverForm {
 /// Parameters are positional (`params[0]` is the receiver when one exists):
 /// conformance is positional and no bodies exist, so names would serialize
 /// dead weight.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrFoldable, IrVisitable)]
 pub struct MethodSig<'tcx> {
+    #[visit(skip)]
     pub name: TokenKey,
     /// The method's own generics, following the trait's in the binder.
     pub generics: Vec<(TokenKey, GenericId)>,
     /// `None` is an associated function: no receiver, every parameter
     /// ordinary, called as `Trait::f(…)` / `Type::f(…)` rather than by dot
     /// dispatch.
+    #[visit(skip)]
     pub receiver: Option<ReceiverForm>,
     pub params: Vec<Ty<'tcx>>,
     pub ret: Ty<'tcx>,
+    #[visit(skip)]
     pub is_regional: bool,
+    #[visit(skip)]
     pub is_kernel: bool,
+    #[visit(skip)]
     pub span: Option<Span>,
 }
 
@@ -55,12 +61,14 @@ impl<'tcx> MethodSig<'tcx> {
 /// An associated type declared by a trait (`type Name;`, or `type Name =
 /// Default;`). An impl binds it ([`ImplDef::assoc_tys`]) or, when the trait
 /// gives a default, may omit it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrFoldable, IrVisitable)]
 pub struct AssocTyDef<'tcx> {
+    #[visit(skip)]
     pub name: TokenKey,
     /// The type an impl that omits the binding takes, over the trait's
     /// `Self` and type parameters.
     pub default: Option<Ty<'tcx>>,
+    #[visit(skip)]
     pub span: Option<Span>,
 }
 
@@ -68,8 +76,9 @@ pub struct AssocTyDef<'tcx> {
 /// NAME: Ty = default;`). An impl supplies its value
 /// ([`ImplDef::assoc_consts`]) or, when the trait gives a default value,
 /// may omit it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrFoldable, IrVisitable)]
 pub struct AssocConstDef<'tcx> {
+    #[visit(skip)]
     pub name: TokenKey,
     /// A constant type ([`Elaborator::check_const_ty`]).
     ///
@@ -77,11 +86,12 @@ pub struct AssocConstDef<'tcx> {
     pub ty: Ty<'tcx>,
     /// The value an impl that omits the const takes.
     pub default: Option<ConstValue<'tcx>>,
+    #[visit(skip)]
     pub span: Option<Span>,
 }
 
 /// A trait declaration.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrFoldable, IrVisitable)]
 pub struct TraitDef<'tcx> {
     pub id: TraitId,
     /// The trait's path-keyed identity in the [`DefTable`] — the single
@@ -90,10 +100,12 @@ pub struct TraitDef<'tcx> {
     ///
     /// [`DefTable`]: crate::semi::resolve::DefTable
     pub def: DefId,
+    #[visit(skip)]
     pub visibility: surface::Visibility,
     /// A sealed trait cannot be implemented by user code: the builtin
     /// value-class traits (whose operations lower by ground type) and the
     /// structural `Sync`.
+    #[visit(skip)]
     pub sealed: bool,
     /// The implicit `Self` parameter. `GenericId(0)`-unallocated for the
     /// builtins (their defs predate the elaborator's generics table);
@@ -107,13 +119,16 @@ pub struct TraitDef<'tcx> {
     pub methods: Vec<MethodSig<'tcx>>,
     pub assoc_tys: Vec<AssocTyDef<'tcx>>,
     pub assoc_consts: Vec<AssocConstDef<'tcx>>,
+    #[visit(skip)]
     pub span: Option<Span>,
+    #[visit(skip)]
     pub file: FileId,
 }
 
 /// An impl declaration.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrFoldable, IrVisitable)]
 pub struct ImplDef<'tcx> {
+    #[visit(skip)]
     pub id: ImplId,
     /// The impl's own generics (`impl<…>`).
     pub generics: Vec<GenericId>,
@@ -135,7 +150,9 @@ pub struct ImplDef<'tcx> {
     /// the impl's generics; `None` where the impl omits a binding and the
     /// trait's default applies.
     pub assoc_tys: Vec<Option<Ty<'tcx>>>,
+    #[visit(skip)]
     pub span: Option<Span>,
+    #[visit(skip)]
     pub file: FileId,
 }
 

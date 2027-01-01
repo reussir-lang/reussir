@@ -183,7 +183,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         self.default_numeric_holes();
         self.resolve_obligations();
         self.check_pattern_names();
-        let body = self.zonk_expr(body);
+        let body = self.zonk(body);
         let return_ty = self.infer.resolve(ret);
 
         // The wrapper is an ordinary (non-regional) function, so its result

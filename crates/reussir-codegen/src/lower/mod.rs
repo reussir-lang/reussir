@@ -102,7 +102,7 @@ struct BodyShape {
 impl BodyShape {
     fn of(body: &mir::Expr<'_>) -> Self {
         let mut shape = Self::default();
-        mir::for_each_expr(body, &mut |e| {
+        reussir_core::ir::visit_mir_exprs(body, |e| {
             shape.exprs += 1;
             shape.has_launch |= matches!(e.kind, mir::ExprKind::Launch { .. });
             shape.has_region_run |= matches!(e.kind, mir::ExprKind::RegionRun(_));
@@ -509,7 +509,7 @@ pub fn lower_unit<'c, 'tcx>(
     let mut const_seqs = Vec::new();
     for function in &program.functions {
         if let Some(body) = function.body {
-            mir::for_each_expr(body, &mut |expr| {
+            reussir_core::ir::visit_mir_exprs(body, |expr| {
                 if let mir::ExprKind::ConstSeq(elems) = expr.kind {
                     const_seqs.push((expr.ty, elems));
                 }
@@ -537,7 +537,7 @@ pub fn lower_unit<'c, 'tcx>(
     let mut launch_ids = rustc_hash::FxHashSet::default();
     for function in &program.functions {
         if let Some(body) = function.body {
-            mir::for_each_expr(body, &mut |expr| {
+            reussir_core::ir::visit_mir_exprs(body, |expr| {
                 if matches!(expr.kind, mir::ExprKind::Launch { .. }) && launch_ids.insert(expr.id) {
                     launches.push((function, expr));
                 }
