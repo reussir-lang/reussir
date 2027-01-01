@@ -152,7 +152,7 @@ pub(crate) fn check<'tcx>(
                     }
                 }
             }
-            TyKind::Future(payloads) => {
+            TyKind::Future(payloads) if !matches!(site, Site::Declaration) => {
                 if ground && payloads.is_empty() {
                     report(Error::Future);
                 }

@@ -4933,7 +4933,7 @@ mod tests {
         let reports = mono_reports(
             r#"
             fn f<T>(x: ConstSeq<ConstSeq<T>>) -> i64 { 0 }
-            pub fn bad() -> i64 { f<str>(core::intrinsic::panic::panic()) }
+            extern "C" trampoline "bad" = f<str>;
             "#,
         );
         assert_eq!(reports.len(), 1, "{reports:#?}");
