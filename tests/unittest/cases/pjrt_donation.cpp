@@ -257,5 +257,41 @@ TEST_F(ReussirTest, PjrtDonationExplicitContractIsRetainedForRuntime) {
   }
 }
 
+TEST_F(ReussirTest, PjrtDonationSoundnessRegressions) {
+  load(*context);
+  using D = PjrtDonationAnalysis::Decision;
+  std::string src = program(0), ir = R"mlir(func.func private @keep(!R)
+func.func private @mk(%h: memref<4xf32>, %c: i1) -> (!R, !R) { %f = reussir.array.to_device %h : memref<4xf32> -> !R %g = scf.if %c -> !R { scf.yield %f : !R } else { scf.yield %f : !R } reussir.rc.inc(%g : !R) return %f, %g : !R, !R }
+func.func @if_desc(%a: !R, %c: i1, %d: memref<4xf32>) -> !R attributes {ifrt.function} { %b = scf.if %c -> !R { scf.yield %a : !R } else { scf.yield %a : !R } %v = reussir.array.to_ifrt %a $K reussir.array.to_host %b into %d : !R, memref<4xf32> reussir.rc.dec(%a : !R) return %r : !R }
+func.func @if_sib(%a: !R, %c: i1, %d: memref<4xf32>) -> !R attributes {ifrt.function} { %x = scf.if %c -> !R { scf.yield %a : !R } else { scf.yield %a : !R } %y = scf.if %c -> !R { scf.yield %a : !R } else { scf.yield %a : !R } %v = reussir.array.to_ifrt %x $K reussir.array.to_host %y into %d : !R, memref<4xf32> reussir.rc.dec(%x : !R) return %r : !R }
+func.func @cf_desc(%a: !R, %d: memref<4xf32>) -> !R attributes {ifrt.function} { cf.br ^b(%a : !R)
+^b(%b: !R): %v = reussir.array.to_ifrt %a $K reussir.array.to_host %b into %d : !R, memref<4xf32> reussir.rc.dec(%a : !R) return %r : !R }
+func.func @g_multi_yield(%h: memref<4xf32>, %c: i1) -> !R attributes {ifrt.function} { %f = reussir.array.to_device %h : memref<4xf32> -> !R %a, %b = scf.if %c -> (!R, !R) { scf.yield %f, %f : !R, !R } else { scf.yield %f, %f : !R, !R } func.call @keep(%b) : (!R) -> () %v = reussir.array.to_ifrt %a $K reussir.rc.dec(%a : !R) return %r : !R }
+func.func @g_interproc(%h: memref<4xf32>, %c: i1) -> !R attributes {ifrt.function} { %a, %b = func.call @mk(%h, %c) : (memref<4xf32>, i1) -> (!R, !R) %v = reussir.array.to_ifrt %a $K reussir.rc.dec(%a : !R) reussir.rc.dec(%r : !R) return %b : !R }
+func.func @cfg_loop_if(%a: !R, %c: i1, %g: i1, %d: memref<4xf32>) attributes {ifrt.function} { cf.br ^h
+^h: reussir.array.to_host %a into %d : !R, memref<4xf32> cf.br ^b
+^b: scf.if %c { %v = reussir.array.to_ifrt %a $K reussir.rc.dec(%r : !R) } cf.cond_br %g, ^h, ^e
+^e: reussir.rc.dec(%a : !R) return }
+func.func @anc_retain(%h: memref<4xf32>, %c: i1) -> !R attributes {ifrt.function} { %z = arith.constant 0 : index %u = arith.constant 1 : index %a = reussir.array.to_device %h : memref<4xf32> -> !R %w = scf.for %i = %z to %u step %u iter_args(%acc = %a) -> !R { %b = scf.if %c -> !R { scf.yield %acc : !R } else { %t = reussir.array.to_device %h : memref<4xf32> -> !R scf.yield %t : !R } %v = reussir.array.to_ifrt %b $K reussir.rc.dec(%r : !R) scf.if %c { reussir.rc.inc(%acc : !R) } reussir.rc.dec(%b : !R) scf.yield %acc : !R } return %w : !R }
+func.func @while_cap(%a: !R, %c: i1) -> !R attributes {ifrt.function} { %w = scf.while (%s = %a) : (!R) -> !R { scf.condition(%c) %a : !R } do {
+^b(%x: !R): %v = reussir.array.to_ifrt %x $K reussir.rc.dec(%x : !R) scf.yield %r : !R } return %w : !R })mlir";
+  for (size_t p; (p = ir.find("$K")) != std::string::npos;)
+    ir.replace(
+        p, 2,
+        R"( : !R -> !I %o, %k = ifrt.Call @kernel::@main(%v) on devices [0] : (!I) -> !I %r = reussir.array.from_ifrt %o : !I -> !R )");
+  auto mod = parse(src.insert(src.find("module @kernel"), ir));
+  ASSERT_TRUE(mod && mlir::succeeded(prepare(*mod)));
+  PjrtDonationAnalysis analysis(*mod);
+  unsigned seen = 0;
+  mod->walk([&](ReussirPJRTJitCallOp call) {
+    auto fn = call->getParentOfType<mlir::func::FuncOp>().getSymName();
+    auto want = fn.starts_with("g_") ? D::Guarded : D::Forbidden;
+    auto v = call.getInputs()[0].getDefiningOp<ReussirArrayToIfrtOp>();
+    EXPECT_EQ(analysis.analyze(v.getArray(), call), want) << fn.str();
+    ++seen;
+  });
+  EXPECT_EQ(seen, 8u);
+}
+
 } // namespace reussir
 #endif

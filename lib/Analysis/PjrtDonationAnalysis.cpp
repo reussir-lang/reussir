@@ -56,20 +56,39 @@ struct Ownership {
   bool isOwned() const { return kind == Unique || kind == Owned; }
 };
 
+bool isSharedForForwarding(Value value) {
+  if (!targetArray(value.getType()))
+    return false;
+  SmallVector<Operation *, 4> forwarders;
+  for (OpOperand &use : value.getUses()) {
+    Operation *op = use.getOwner();
+    if (isa<ReussirArrayToHostOp>(op) || bookkeeping(op))
+      continue;
+    if (!isa<BranchOpInterface, RegionBranchOpInterface,
+             RegionBranchTerminatorOpInterface, func::ReturnOp>(op))
+      return true;
+    if (Region *loop = getEnclosingRepetitiveRegion(op);
+        loop && !loop->isAncestor(value.getParentRegion()))
+      return true;
+    for (Block *b = op->getBlock(); b && b != value.getParentBlock();
+         b = b->getParentOp()->getBlock())
+      if (!b->getParent()->hasOneBlock() ||
+          isa<ReussirClosureCreateOp>(b->getParentOp()))
+        return true;
+    if (llvm::any_of(forwarders, [&](Operation *other) {
+          return other == op || !insideMutuallyExclusiveRegions(other, op);
+        }))
+      return true;
+    forwarders.push_back(op);
+  }
+  return false;
+}
+
 class OwnershipLattice : public dataflow::Lattice<Ownership> {
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(OwnershipLattice)
   explicit OwnershipLattice(Value value)
-      : Lattice(value),
-        shared(targetArray(value.getType()) &&
-               llvm::any_of(value.getUsers(), [](Operation *op) {
-                 return isa<ReussirRcIncOp, CallOpInterface>(op) ||
-                        (!isa<BranchOpInterface, RegionBranchOpInterface,
-                              RegionBranchTerminatorOpInterface, func::ReturnOp,
-                              ReussirArrayToIfrtOp, ReussirArrayToHostOp,
-                              ReussirRcBorrowOp>(op) &&
-                         !bookkeeping(op));
-               })) {}
+      : Lattice(value), shared(isSharedForForwarding(value)) {}
 
   using Lattice::join;
   ChangeResult join(const AbstractSparseLattice &rhs) override {
@@ -237,50 +256,94 @@ struct PjrtDonationAnalysis::Impl {
     return lattice ? lattice->getValue() : Ownership{Ownership::Unknown};
   }
 
-  void appendSources(Value value, SmallVectorImpl<Value> &sources) {
+  bool appendSources(Value value, SmallVectorImpl<Value> &sources) {
     auto argument = dyn_cast<BlockArgument>(value);
     Block *block = argument ? argument.getOwner() : nullptr;
     if (block && !block->isEntryBlock()) {
       for (auto it = block->pred_begin(); it != block->pred_end(); ++it) {
         if (!tick())
-          return;
+          return false;
         auto branch = dyn_cast<BranchOpInterface>((*it)->getTerminator());
         if (!branch)
-          continue;
+          return false;
         auto operands = branch.getSuccessorOperands(it.getSuccessorIndex());
+        if (argument.getArgNumber() >= operands.size())
+          return false;
         if (Value source = operands[argument.getArgNumber()])
           sources.push_back(source);
       }
-      return;
+      return true;
     }
     Operation *op = block ? block->getParentOp() : value.getDefiningOp();
     auto branch = dyn_cast_or_null<RegionBranchOpInterface>(op);
     if (!branch)
-      return;
+      return !(op && !isa<func::FuncOp>(op) && op->getNumRegions() > 0);
     auto *solver = getSolver(value);
     if (!solver)
-      return;
+      return false;
     auto *point = block ? solver->getProgramPointBefore(block)
                         : solver->getProgramPointAfter(op);
     const auto *predecessors =
         solver->lookupState<dataflow::PredecessorState>(point);
-    if (!predecessors)
-      return;
+    if (!predecessors || !predecessors->allPredecessorsKnown())
+      return false;
     RegionSuccessor successor =
         block ? RegionSuccessor(block->getParent()) : RegionSuccessor(op);
     for (Operation *predecessor : predecessors->getKnownPredecessors()) {
       if (!tick())
-        return;
+        return false;
       ValueRange inputs = predecessors->getSuccessorInputs(predecessor);
       auto found = llvm::find(inputs, value);
       if (found == inputs.end())
         continue;
-      auto operands = predecessor == op
-                          ? branch.getEntrySuccessorOperands(successor)
-                          : cast<RegionBranchTerminatorOpInterface>(predecessor)
-                                .getSuccessorOperands(successor);
-      sources.push_back(operands[found - inputs.begin()]);
+      auto term = dyn_cast<RegionBranchTerminatorOpInterface>(predecessor);
+      auto ops = predecessor == op ? branch.getEntrySuccessorOperands(successor)
+                 : term            ? term.getSuccessorOperands(successor)
+                                   : predecessor->getOperands();
+      size_t idx = found - inputs.begin();
+      if ((!term && predecessor != op &&
+           !predecessor->hasTrait<OpTrait::ReturnLike>()) ||
+          idx >= ops.size())
+        return false;
+      sources.push_back(ops[idx]);
     }
+    return true;
+  }
+
+  bool appendTargets(Value source, ReussirPJRTJitCallOp call, auto skip,
+                     SmallVectorImpl<Value> &targets) {
+    for (OpOperand &use : source.getUses()) {
+      Operation *op = use.getOwner(), *parent = op->getParentOp();
+      if (!tick())
+        return false;
+      if (skip(op))
+        continue;
+      unsigned idx = use.getOperandNumber();
+      auto term = dyn_cast<RegionBranchTerminatorOpInterface>(op);
+      if (auto br = dyn_cast<BranchOpInterface>(op)) {
+        if (auto t = br.getSuccessorBlockArgument(idx))
+          targets.push_back(*t);
+      } else if (auto br = dyn_cast_or_null<RegionBranchOpInterface>(
+                     term ? parent : op)) {
+        RegionBranchSuccessorMapping map;
+        br.getSuccessorOperandInputMapping(
+            map, term ? RegionBranchPoint(term) : RegionBranchPoint::parent());
+        Region *reg = op->getParentRegion();
+        bool skipExit = isa<LoopLikeOpInterface>(br.getOperation()) &&
+                        br->isAncestor(call) &&
+                        (!term || (source.getParentRegion() == reg &&
+                                   !reg->isAncestor(call->getParentRegion())));
+        for (Value t : map.lookup(&use))
+          if (!skipExit || t.getDefiningOp() != br)
+            targets.push_back(t);
+      } else if (term) {
+        return false;
+      } else if (op->hasTrait<OpTrait::ReturnLike>() &&
+                 !isa<func::FuncOp>(parent) && idx < parent->getNumResults()) {
+        targets.push_back(parent->getResult(idx));
+      }
+    }
+    return true;
   }
 
   Uses &getUses(Value value) {
@@ -340,6 +403,8 @@ struct PjrtDonationAnalysis::Impl {
     }
     if (use->getBlock() == call->getBlock())
       return !use->isBeforeInBlock(call);
+    if (inEnclosingCycle(call, value.getParentBlock()))
+      return true;
     if (cyclic(call->getBlock()) &&
         use->getParentRegion() == call->getParentRegion())
       return true;
@@ -374,6 +439,15 @@ struct PjrtDonationAnalysis::Impl {
     return it->second = budget.exhausted;
   }
 
+  bool inEnclosingCycle(Operation *op, Block *stop) {
+    for (; op && op != module && op->getBlock() && op->getBlock() != stop;
+         op = op->getParentOp())
+      if (cyclic(op->getBlock()) ||
+          isa<ReussirClosureCreateOp>(op->getParentOp()))
+        return true;
+    return false;
+  }
+
   PjrtDonationAnalysis::Decision analyze(Value value,
                                          ReussirPJRTJitCallOp call) {
     using Decision = PjrtDonationAnalysis::Decision;
@@ -386,10 +460,21 @@ struct PjrtDonationAnalysis::Impl {
          region = getEnclosingRepetitiveRegion(region->getParentOp()))
       if (!region->isAncestor(value.getParentRegion()))
         return Decision::Forbidden;
-    if (cyclic(call->getBlock()) && value.getParentBlock() != call->getBlock())
+    if (inEnclosingCycle(call, value.getParentBlock()))
       return Decision::Forbidden;
+    // A use dominated by a post-dominating release needs count >= 2 at call.
+    auto afterRelease = [&](Operation *op) {
+      return !cyclic(call->getBlock()) &&
+             llvm::any_of(getUses(value).releases, [&](auto dec) {
+               return postDominance.postDominates(dec, call) &&
+                      dominance.properlyDominates(dec, op);
+             });
+    };
+    bool mustGuard = false;
     SmallVector<Value> ancestors;
-    appendSources(value, ancestors);
+    if (!appendSources(value, ancestors) ||
+        !appendTargets(value, call, afterRelease, ancestors))
+      return Decision::Forbidden;
     llvm::SmallPtrSet<Value, 16> seen;
     while (!ancestors.empty() && tick()) {
       Value source = ancestors.pop_back_val();
@@ -411,19 +496,33 @@ struct PjrtDonationAnalysis::Impl {
       auto &sourceUses = getUses(source);
       if (sourceUses.escapedBorrow)
         return Decision::Forbidden;
+      auto forbid = [&](Operation *use) {
+        return canFollow(use, call, source) &&
+               (!afterRelease(use) || !(mustGuard = true));
+      };
+      for (auto retain : sourceUses.retains)
+        if (!tick() || forbid(retain))
+          return Decision::Forbidden;
       for (Operation *use : sourceUses.contents) {
         if (!tick())
           return Decision::Forbidden;
-        if (isa<RegionBranchOpInterface>(use) && use->isAncestor(call))
+        Region *loop = getEnclosingRepetitiveRegion(use);
+        if (isa<RegionBranchOpInterface>(use) && use->isAncestor(call) &&
+            (!loop || loop->isAncestor(source.getParentRegion())) &&
+            !inEnclosingCycle(use, source.getParentBlock()))
           continue;
         if (isa<RegionBranchTerminatorOpInterface>(use) &&
             isa<LoopLikeOpInterface>(use->getParentOp()) &&
-            use->getParentOp()->isAncestor(call))
+            use->getParentOp()->isAncestor(call) &&
+            source.getParentRegion() == use->getParentRegion() &&
+            !use->getParentRegion()->isAncestor(call->getParentRegion()))
           continue;
-        if (canFollow(use, call, source))
+        if (forbid(use))
           return Decision::Forbidden;
       }
-      appendSources(source, ancestors);
+      if (!appendSources(source, ancestors) ||
+          !appendTargets(source, call, afterRelease, ancestors))
+        return Decision::Forbidden;
     }
     Uses &u = getUses(value);
     if (u.escapedBorrow || budget.exhausted)
@@ -446,7 +545,7 @@ struct PjrtDonationAnalysis::Impl {
       owned |= dominance.properlyDominates(retain, call);
     if (!owned)
       return Decision::Forbidden;
-    if (facts.kind != Ownership::Unique)
+    if (mustGuard || facts.kind != Ownership::Unique)
       return Decision::Guarded;
     for (Operation *use : u.contents)
       if (use != call &&
