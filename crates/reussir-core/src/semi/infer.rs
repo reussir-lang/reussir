@@ -404,21 +404,17 @@ impl<'a, 'tcx> InferCtxt<'a, 'tcx> {
 
     /// Does `h`'s class occur within `ty`? Prevents infinite types.
     fn occurs(&mut self, h: HoleId, ty: Ty<'tcx>) -> bool {
-        if let TyKind::Hole(other) = ty.kind() {
-            if self.table.find(key(h)) == self.table.find(key(*other)) {
+        let ty = self.shallow_resolve(ty);
+        if let TyKind::Hole(other) = *ty.kind() {
+            if self.table.find(key(h)).id == other {
                 return true;
             }
-            if let Some(shaped) = self.hole_view(*other) {
+            if let Some(shaped) = self.hole_view(other) {
                 return self.occurs(h, shaped.view.elem)
-                    || match shaped.family {
-                        shape::Family::DevArray(p) => self.occurs(h, p),
-                        _ => false,
-                    };
+                    || matches!(shaped.family, shape::Family::DevArray(p) if self.occurs(h, p));
             }
         }
-        self.shallow_resolve(ty)
-            .children()
-            .any(|child| self.occurs(h, child))
+        ty.children().any(|child| self.occurs(h, child))
     }
 
     /// Run `f` speculatively. On `Err`, every unification inside is rolled back;
@@ -631,79 +627,7 @@ impl<'a, 'tcx> InferCtxt<'a, 'tcx> {
     fn materialize(&self, template: Ty<'tcx>, inst: &Instantiation<'tcx>) -> Ty<'tcx> {
         match template.kind() {
             TyKind::Generic(g) => inst.get(*g).unwrap_or(template),
-            TyKind::Record { def, args, flex } => {
-                let built: Vec<Ty<'tcx>> =
-                    args.iter().map(|a| self.materialize(*a, inst)).collect();
-                self.tcx.mk(TyKind::Record {
-                    def: *def,
-                    args: self.tcx.intern_tys(&built),
-                    flex: *flex,
-                })
-            }
-            TyKind::Assoc {
-                trait_def,
-                name,
-                args,
-            } => {
-                let built: Vec<Ty<'tcx>> =
-                    args.iter().map(|a| self.materialize(*a, inst)).collect();
-                self.tcx.mk_assoc(*trait_def, *name, &built)
-            }
-            TyKind::Closure { params, ret } => {
-                let built: Vec<Ty<'tcx>> =
-                    params.iter().map(|p| self.materialize(*p, inst)).collect();
-                let ret = self.materialize(*ret, inst);
-                self.tcx.mk(TyKind::Closure {
-                    params: self.tcx.intern_tys(&built),
-                    ret,
-                })
-            }
-            TyKind::Nullable(inner) => {
-                let inner = self.materialize(*inner, inst);
-                self.tcx.mk_nullable(inner)
-            }
-            TyKind::Arc(inner) => {
-                let inner = self.materialize(*inner, inst);
-                self.tcx.mk_arc(inner)
-            }
-            TyKind::ConstSeq(elem) => {
-                let elem = self.materialize(*elem, inst);
-                self.tcx.mk_const_seq(elem)
-            }
-            TyKind::Ptr { space, kind } => {
-                let space = self.materialize(*space, inst);
-                self.tcx.mk_ptr(space, *kind)
-            }
-            TyKind::Array { elem, dims } => {
-                let elem = self.materialize(*elem, inst);
-                self.tcx.mk_array(elem, dims)
-            }
-            TyKind::DevArray {
-                elem,
-                dims,
-                placement,
-            } => {
-                let elem = self.materialize(*elem, inst);
-                let placement = Some(self.materialize(*placement, inst));
-                self.tcx.mk_devarray(elem, dims, placement)
-            }
-            TyKind::Future(ps) => {
-                let ps: Vec<_> = ps.iter().map(|&p| self.materialize(p, inst)).collect();
-                self.tcx.mk_future(&ps)
-            }
-            TyKind::Tuple(ps) => {
-                let ps: Vec<_> = ps.iter().map(|&p| self.materialize(p, inst)).collect();
-                self.tcx.mk_tuple(&ps)
-            }
-            TyKind::Tensor { elem, dims } => {
-                let elem = self.materialize(*elem, inst);
-                self.tcx.mk_tensor(elem, dims)
-            }
-            TyKind::Cell { elem, kind } => {
-                let elem = self.materialize(*elem, inst);
-                self.tcx.mk_cell(elem, *kind)
-            }
-            _ => template,
+            _ => template.map_children(self.tcx, |child| self.materialize(child, inst)),
         }
     }
 }
@@ -986,6 +910,10 @@ mod tests {
             let hole = ic.new_hole_ty();
             ic.unify_instantiated(template, &inst, hole).unwrap();
             assert_eq!(ic.resolve(hole), tcx.mk_nullable(i32));
+
+            let vector = tcx.mk_simd(t, &[4], false);
+            let actual = ic.instantiate_ty(vector, &inst);
+            assert_eq!(ic.resolve(actual), tcx.mk_simd(i32, &[4], false));
         });
     }
 

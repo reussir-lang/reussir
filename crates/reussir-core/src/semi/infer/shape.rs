@@ -641,32 +641,8 @@ impl<'a, 'tcx> InferCtxt<'a, 'tcx> {
             }
             return;
         }
-        match ty.kind() {
-            TyKind::Record { args, .. } | TyKind::Future(args) | TyKind::Tuple(args) => {
-                for &t in args.iter() {
-                    self.lower_ty_level(t, level, seen);
-                }
-            }
-            TyKind::Closure { params, ret } => {
-                for &t in params.iter() {
-                    self.lower_ty_level(t, level, seen);
-                }
-                self.lower_ty_level(*ret, level, seen);
-            }
-            TyKind::Array { elem, .. }
-            | TyKind::Tensor { elem, .. }
-            | TyKind::Cell { elem, .. }
-            | TyKind::Ptr { space: elem, .. }
-            | TyKind::Nullable(elem)
-            | TyKind::Arc(elem)
-            | TyKind::ConstSeq(elem) => self.lower_ty_level(*elem, level, seen),
-            TyKind::DevArray {
-                elem, placement, ..
-            } => {
-                self.lower_ty_level(*elem, level, seen);
-                self.lower_ty_level(*placement, level, seen);
-            }
-            _ => {}
+        for child in ty.children() {
+            self.lower_ty_level(child, level, seen);
         }
     }
 }
@@ -936,6 +912,10 @@ mod tests {
             let s = i.new_shape();
             let t = i.new_devarray_ty(tcx.mk_bool(), s, h);
             assert!(i.unify(h, t).is_err());
+
+            let solved = i.new_hole_ty();
+            i.unify(solved, tcx.mk_nullable(t)).unwrap();
+            assert!(i.unify(h, tcx.mk_nullable(solved)).is_err());
         });
     }
     #[test]
@@ -991,6 +971,26 @@ mod tests {
             ));
         });
     }
+    #[test]
+    fn levels_follow_associated_type_arguments_and_vector_elements() {
+        with_tcx(|tcx| {
+            let mut i = InferCtxt::new(tcx);
+            let outer = i.new_hole_ty();
+            i.enter_level();
+            let elem = i.new_hole();
+            let vector = tcx.mk_simd(tcx.mk_hole(elem), &[4], false);
+            use reussir_syntax::kind::{InternKey, TokenKey};
+            let name = TokenKey::try_from_u32(0).unwrap();
+            let projection = tcx.mk_assoc(crate::semi::ty::DefId(0), name, &[vector]);
+            i.exit_level();
+            i.unify(outer, projection).unwrap();
+            assert!(matches!(
+                i.table.probe_value(key(elem)),
+                super::super::HoleValue::Unknown { level: Level(0) }
+            ));
+        });
+    }
+
     #[test]
     fn array_tensor_and_device_array_families_remain_distinct() {
         with_tcx(|tcx| {

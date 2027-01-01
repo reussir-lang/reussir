@@ -4625,23 +4625,7 @@ mod tests {
     }
 
     fn is_ground(ty: Ty<'_>) -> bool {
-        match *ty.kind() {
-            TyKind::Generic(_) | TyKind::Assoc { .. } | TyKind::Hole(_) => false,
-            TyKind::Record { args, .. } => args.iter().all(|&a| is_ground(a)),
-            TyKind::Closure { params, ret } => {
-                params.iter().all(|&p| is_ground(p)) && is_ground(ret)
-            }
-            TyKind::Nullable(inner) => is_ground(inner),
-            TyKind::Cell { elem: inner, .. } => is_ground(inner),
-            TyKind::Arc(inner) | TyKind::ConstSeq(inner) => is_ground(inner),
-            TyKind::Ptr { space, .. } => is_ground(space),
-            TyKind::DevArray {
-                elem, placement, ..
-            } => is_ground(elem) && is_ground(placement),
-            TyKind::Future(ps) | TyKind::Tuple(ps) => ps.iter().all(|&p| is_ground(p)),
-            TyKind::Array { elem, .. } | TyKind::Tensor { elem, .. } => is_ground(elem),
-            _ => true,
-        }
+        !ty.any(&mut Ty::is_open)
     }
 
     /// The immediate sub-expressions of a MIR node (decision-tree arms aside).

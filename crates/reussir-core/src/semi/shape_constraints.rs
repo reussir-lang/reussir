@@ -634,24 +634,5 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
 }
 
 fn has_generic(ty: Ty<'_>) -> bool {
-    match ty.kind() {
-        TyKind::Generic(_) | TyKind::Assoc { .. } => true,
-        TyKind::Record { args, .. } | TyKind::Future(args) | TyKind::Tuple(args) => {
-            args.iter().any(|&t| has_generic(t))
-        }
-        TyKind::Closure { params, ret } => {
-            params.iter().any(|&t| has_generic(t)) || has_generic(*ret)
-        }
-        TyKind::Nullable(t)
-        | TyKind::Arc(t)
-        | TyKind::ConstSeq(t)
-        | TyKind::Cell { elem: t, .. }
-        | TyKind::Ptr { space: t, .. }
-        | TyKind::Array { elem: t, .. }
-        | TyKind::Tensor { elem: t, .. } => has_generic(*t),
-        TyKind::DevArray {
-            elem, placement, ..
-        } => has_generic(*elem) || has_generic(*placement),
-        _ => false,
-    }
+    ty.any(&mut |t| matches!(t.kind(), TyKind::Generic(_) | TyKind::Assoc { .. }))
 }

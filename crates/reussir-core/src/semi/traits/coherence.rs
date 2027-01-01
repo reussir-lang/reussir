@@ -122,22 +122,7 @@ fn occurs(g: GenericId, ty: Ty<'_>, subst: &FxHashMap<GenericId, Ty<'_>>) -> boo
     let ty = resolve_binding(ty, subst);
     match *ty.kind() {
         TyKind::Generic(h) => g == h,
-        TyKind::DevArray {
-            elem, placement, ..
-        } => occurs(g, elem, subst) || occurs(g, placement, subst),
-        TyKind::Nullable(inner) | TyKind::Arc(inner) | TyKind::ConstSeq(inner) => {
-            occurs(g, inner, subst)
-        }
-        TyKind::Cell { elem, .. } | TyKind::Array { elem, .. } | TyKind::Tensor { elem, .. } => {
-            occurs(g, elem, subst)
-        }
-        TyKind::Ptr { space, .. } => occurs(g, space, subst),
-        TyKind::Future(ps) | TyKind::Tuple(ps) => ps.iter().any(|&p| occurs(g, p, subst)),
-        TyKind::Record { args, .. } => args.iter().any(|&a| occurs(g, a, subst)),
-        TyKind::Closure { params, ret } => {
-            params.iter().any(|&p| occurs(g, p, subst)) || occurs(g, ret, subst)
-        }
-        _ => false,
+        _ => ty.children().any(|child| occurs(g, child, subst)),
     }
 }
 
@@ -316,7 +301,13 @@ mod tests {
             let wrapped = tcx.mk_record(list, &[g], crate::semi::ty::Flexivity::Irrelevant);
             let vars: FxHashSet<GenericId> = [t].into_iter().collect();
             let mut subst = FxHashMap::default();
-            assert!(!unify_args(&[g], &[wrapped], &vars, &mut subst));
+            use reussir_syntax::kind::{InternKey, TokenKey};
+            let name = TokenKey::try_from_u32(0).unwrap();
+            let projection = tcx.mk_assoc(DefId(1), name, &[g]);
+            for recursive in [wrapped, projection, tcx.mk_simd(g, &[], false)] {
+                assert!(!unify_args(&[g], &[recursive], &vars, &mut subst));
+                assert!(subst.is_empty());
+            }
         });
     }
 }
