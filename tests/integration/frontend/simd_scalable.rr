@@ -1,8 +1,8 @@
 // RUN: %rrc %s --target-triple aarch64-unknown-linux-gnu --target-features=+sve --emit mlir --no-source-locations -o %t.mlir
 // RUN: %FileCheck %s < %t.mlir
-// RUN: %rrc %s --emit hir --no-source-locations -o %t.hir
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o %t.hir
 // RUN: %FileCheck %s --check-prefix=HIR < %t.hir
-// RUN: %rrc %t.hir --emit mir --no-source-locations -o %t.mir
+// RUN: %rrc %t.hir --emit mir --ir-format text --no-source-locations -o %t.mir
 // RUN: %FileCheck %s --check-prefix=MIR < %t.mir
 // RUN: %rrc %t.mir --target-triple aarch64-unknown-linux-gnu --target-features=+sve --emit mlir --no-source-locations -o %t.rt.mlir
 // RUN: diff %t.mlir %t.rt.mlir

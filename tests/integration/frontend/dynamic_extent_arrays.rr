@@ -2,7 +2,7 @@
 // value is a leading operand of the constructing intrinsic.
 // Dynamic shapes lower through the native strided-header box.
 
-// RUN: %rrc %s --emit hir -o - | %FileCheck %s
+// RUN: %rrc %s --emit hir --ir-format text -o - | %FileCheck %s
 // RUN: %rrc %s --emit mlir -o %t.mlir
 // RUN: %reussir-opt %t.mlir -o /dev/null
 

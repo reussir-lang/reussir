@@ -1,6 +1,6 @@
 // REQUIRES: openxla
-// RUN: %rrc %s --emit hir --no-source-locations -o %t.hir
-// RUN: %rrc %s --emit mir --no-source-locations -o %t.mir
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o %t.hir
+// RUN: %rrc %s --emit mir --ir-format text --no-source-locations -o %t.mir
 // RUN: sed 's/i64/Tensor<i64>/g' %t.hir > %t.type.hir
 // RUN: %not %rrc %t.type.hir --emit hir -o - 2>&1 | %FileCheck %s --check-prefix=TYPE
 // RUN: sed 's/i64/Tensor<i64>/g' %t.mir > %t.type.mir

@@ -2,9 +2,9 @@
 // the `core::pjrt` traits give every setting a default, a marker overrides
 // the ones it needs, and generic code reads them as ordinary values.
 
-// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri -o %t.core.rri
+// RUN: %rrc --package-root %S/../../../library/core/src --package-name core --builtin --emit rri --ir-format text -o %t.core.rri
 // RUN: %FileCheck %s --check-prefix=CORE < %t.core.rri
-// RUN: %rrc %s --package-name app --extern core=%t.core.rri --emit mir --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
+// RUN: %rrc %s --package-name app --extern core=%t.core.rri --emit mir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
 // RUN: %rrc %s --package-name app --extern core=%t.core.rri -o %t.o --relocation-mode pic
 // RUN: %cc %t.o %S/pjrt_config.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs
 // RUN: %t.exe

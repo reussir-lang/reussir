@@ -1,7 +1,7 @@
 //! Reads damaged binary IR files.
 //!
 //! A read gives an error or a value. The binary form of a value must give the
-//! same value again. The seeds are files from `rrc --ir-format binary`:
+//! same value again. The seeds are `.hir`, `.rri` and `.mir` files from `rrc`:
 //!
 //! ```text
 //! cargo fuzz run ir_binary SEED_DIRECTORY

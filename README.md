@@ -208,7 +208,7 @@ See the [StableHLO](https://reussir-lang.github.io/reussir-agentic-journal/desig
 Inspect elaboration output:
 
 ```bash
-build/bin/rrc --emit hir path/to/program.rr
+build/bin/rrc path/to/program.rr --emit hir --ir-format text -o -
 ```
 
 Compile a Reussir source file:

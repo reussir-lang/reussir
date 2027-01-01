@@ -1,4 +1,4 @@
-// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s
 
 // An `if` without an `else` branch is sugar for an empty `else {}`: the
 // elaborated HIR carries an explicit empty unit else-branch, and the whole

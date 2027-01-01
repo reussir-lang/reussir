@@ -2,7 +2,7 @@
 // `.rri`, a consumer sees `pub` fields only, and the field-level diagnostics
 // mirror the item-level is-private/not-found split one level down.
 
-// RUN: %rrc --package-root %S/field_vis_extern --package-name dep --emit rri -o %t.rri
+// RUN: %rrc --package-root %S/field_vis_extern --package-name dep --emit rri --ir-format text -o %t.rri
 
 // The markers ship in the interface …
 // RUN: %FileCheck %s --check-prefix=RRI < %t.rri
@@ -10,7 +10,7 @@
 // RRI-SAME: { pub "level": i64, "secret": i64 };
 
 // … a consumer projecting the `pub` field elaborates …
-// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit hir --no-source-locations -o - \
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit hir --ir-format text --no-source-locations -o - \
 // RUN:   | %FileCheck %s
 
 // … the private field is access control at projection …

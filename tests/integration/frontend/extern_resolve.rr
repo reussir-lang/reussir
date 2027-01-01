@@ -8,9 +8,9 @@
 
 // `pub` function calls (generic and ground) and the `pub` record resolve;
 // the dump's items stay the consumer's own.
-// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit hir --no-source-locations -o - \
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit hir --ir-format text --no-source-locations -o - \
 // RUN:   | %FileCheck %s
-// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit hir --no-source-locations -o - \
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit hir --ir-format text --no-source-locations -o - \
 // RUN:   | %FileCheck %s --check-prefix=OWN
 
 // A private function resolves to access control, not absence …

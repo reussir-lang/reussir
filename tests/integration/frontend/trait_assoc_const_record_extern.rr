@@ -4,14 +4,14 @@
 // reads the dependency's impl value and default, and builds its own value
 // from the dependency's records.
 
-// RUN: %rrc --package-root %S/trait_assoc_const_record_extern_dep --package-name dep --emit rri -o %t.rri
+// RUN: %rrc --package-root %S/trait_assoc_const_record_extern_dep --package-name dep --emit rri --ir-format text -o %t.rri
 // RUN: %FileCheck %s --check-prefix=RRI < %t.rri
 
 // RRI-DAG: const PLACEMENT : #dep::Placement = #dep::Placement{ConstSeq[0] : ConstSeq<i32>, #dep::Sharding#0()} {{\[[0-9.]+\]}};
 // RRI-DAG: impl #dep::Placed::<#dep::Base> in 0 {{\[[0-9.]+\]}} { const PLACEMENT = #dep::Placement{ConstSeq[5] : ConstSeq<i32>, #dep::Sharding#1(#dep::Tiling{ConstSeq[8] : ConstSeq<u64>, 2})}; }
 
 // RUN: %rrc %s --package-name app --extern dep=%t.rri --extern-src dep=%S/trait_assoc_const_record_extern_dep \
-// RUN:   --emit mir --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
+// RUN:   --emit mir --ir-format text --no-source-locations -o - | %FileCheck %s --check-prefix=MIR
 
 // MIR: pub fn @_RINvC3dep7axis_ofNvC3app5LocalE(v0 (x): #app::Local) -> u64 {
 // MIR-NEXT: match proj(@_RNvC3dep9Placement{ConstSeq[] : ConstSeq<i32>, @_RNvC3dep8Sharding::#1(@_RNvC3dep6Tiling{ConstSeq[6, 7] : ConstSeq<u64>, 1 : u64} : #dep::Tiling) : #dep::Sharding} : #dep::Placement, 1) : #dep::Sharding {

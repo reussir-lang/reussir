@@ -2,11 +2,11 @@
 // All tensor shapes and remaining element types flow through ordinary expressions,
 // comparisons, tuples, and the loop state from that anchor and the result type.
 // REQUIRES: openxla
-// RUN: %rrc %s --emit hir --no-source-locations -o %t.hir
-// RUN: %rrc %t.hir --emit hir --no-source-locations -o %t.round.hir
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o %t.hir
+// RUN: %rrc %t.hir --emit hir --ir-format text --no-source-locations -o %t.round.hir
 // RUN: diff %t.hir %t.round.hir
-// RUN: %rrc %t.hir --emit mir --no-source-locations -o %t.mir
-// RUN: %rrc %t.mir --emit mir --no-source-locations -o %t.round.mir
+// RUN: %rrc %t.hir --emit mir --ir-format text --no-source-locations -o %t.mir
+// RUN: %rrc %t.mir --emit mir --ir-format text --no-source-locations -o %t.round.mir
 // RUN: diff %t.mir %t.round.mir
 // RUN: %rrc %t.mir --emit mlir --no-source-locations -o %t.mlir
 // RUN: %reussir-opt %t.mlir -o /dev/null

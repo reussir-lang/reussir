@@ -1,6 +1,6 @@
 // `_`, `..` and variables do not select, so a `let` can use them for an
 // enumeration with more than one variant, at each depth.
-// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s
 // RUN: %rrc %s -o %t.o
 
 enum [value] Color { Red, Green }

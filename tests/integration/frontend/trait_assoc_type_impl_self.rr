@@ -2,12 +2,12 @@
 // `Name`, or the trait's default for it, whatever the order they are
 // written in. The bindings are stored with those names replaced.
 
-// RUN: %rrc %s --emit hir --no-source-locations -o %t.a.hir
-// RUN: %rrc %t.a.hir --emit hir --no-source-locations -o %t.b.hir
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o %t.a.hir
+// RUN: %rrc %t.a.hir --emit hir --ir-format text --no-source-locations -o %t.b.hir
 // RUN: diff %t.a.hir %t.b.hir
 // RUN: %FileCheck %s --check-prefix=HIR --input-file=%t.a.hir
-// RUN: %rrc %s --emit mir --no-source-locations -o %t.direct.mir
-// RUN: %rrc %t.a.hir --emit mir --no-source-locations -o %t.via.mir
+// RUN: %rrc %s --emit mir --ir-format text --no-source-locations -o %t.direct.mir
+// RUN: %rrc %t.a.hir --emit mir --ir-format text --no-source-locations -o %t.via.mir
 // RUN: diff %t.direct.mir %t.via.mir
 // RUN: %rrc %s -o %t.o --relocation-mode pic
 // RUN: %cc %t.o %S/trait_assoc_type_impl_self.c -o %t.exe -L%library_path -lreussir_rt %rpath_flag %extra_sys_libs

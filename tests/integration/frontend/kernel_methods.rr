@@ -1,9 +1,9 @@
 // REQUIRES: openxla
-// RUN: %rrc %s --emit hir --no-source-locations -o %t.hir
-// RUN: %rrc %t.hir --emit hir --no-source-locations -o %t.round.hir
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o %t.hir
+// RUN: %rrc %t.hir --emit hir --ir-format text --no-source-locations -o %t.round.hir
 // RUN: diff %t.hir %t.round.hir
 // RUN: %FileCheck %s --check-prefix=HIR < %t.hir
-// RUN: %rrc %t.hir --emit mir --no-source-locations -o %t.mir
+// RUN: %rrc %t.hir --emit mir --ir-format text --no-source-locations -o %t.mir
 // RUN: %FileCheck %s --check-prefix=MIR < %t.mir
 // HIR: #[kernel] fn id
 // HIR: #[kernel] pub fn #Identity::Marker::id

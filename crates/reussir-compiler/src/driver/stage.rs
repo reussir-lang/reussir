@@ -54,12 +54,13 @@ pub(crate) enum Stage {
 }
 
 /// How the serialized stages (`hir`, `rri`, `mir`) are written.
-#[derive(Clone, Copy, PartialEq, Eq, palc::ValueEnum)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, palc::ValueEnum)]
 pub(crate) enum IrFormat {
-    /// Text that a person can read and that each compiler can compare.
-    Text,
-    /// The binary form of the same content.
+    /// The binary form.
+    #[default]
     Binary,
+    /// The same content as text, for a person or a tool that reads text.
+    Text,
 }
 
 /// Whether the emitted code is packaged for link-time optimization, and how.

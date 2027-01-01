@@ -42,7 +42,7 @@ use cli::{
 };
 use frontend::{frontend, frontend_package};
 use link::{ScratchMembers, link_product};
-use stage::{IrFormat, Lto, SanitizerCli, Stage, VariantEncoding};
+use stage::{Lto, SanitizerCli, Stage, VariantEncoding};
 
 /// What the front (arena-scoped) leg produces: a text dump for `hir`/`mir`, or an
 /// MLIR module for `mlir` and anything past it. The module borrows the MLIR
@@ -167,7 +167,7 @@ fn run(cli: &Cli) -> Result<bool, String> {
                 .into(),
         );
     }
-    if cli.ir_format == IrFormat::Binary && !target.is_serialized() {
+    if cli.ir_format.is_some() && !target.is_serialized() {
         return Err(format!(
             "--ir-format applies to `hir`, `rri`, and `mir`, not `{target}`"
         ));

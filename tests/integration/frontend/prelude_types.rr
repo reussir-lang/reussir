@@ -5,7 +5,7 @@
 // aliases; and a user record of the same name shadows the bare prelude name
 // while the canonical path keeps naming the builtin.
 
-// RUN: %rrc %s --emit hir --no-source-locations -o - | %FileCheck %s
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o - | %FileCheck %s
 // RUN: %rrc %s -o %t.o
 
 import core::intrinsic::cell::{self, RefCell as XCell};

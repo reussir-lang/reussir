@@ -50,8 +50,9 @@ target triple = "aarch64-unknown-linux-gnu"
 ```
 
 Note: `llvm-ir`/`asm`/`obj` targets go through the file-based LLVM emitter, so
-they need a real `-o` path (not `-o -`). The `hir`/`mir`/`mlir`/`mlir-llvm` text
-dumps can stream to stdout with `-o -`.
+they need a real `-o` path (not `-o -`). The `hir`/`mir`/`mlir`/`mlir-llvm`
+outputs can stream to stdout with `-o -`; `hir` and `mir` are text only with
+`--ir-format text`.
 
 To cross-compile for a specific target, use the `--target-triple` flag:
 

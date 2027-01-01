@@ -1,9 +1,9 @@
 // Demand-checking a forward callee must preserve caller inference, locals and
 // generic names. Serialized HIR retains declaration order, even though nested
 // checking completes callees first. Mutual recursion stops at the signatures.
-// RUN: %rrc %s --package-name demo --emit hir --no-source-locations -o %t.hir
+// RUN: %rrc %s --package-name demo --emit hir --ir-format text --no-source-locations -o %t.hir
 // RUN: %FileCheck %s < %t.hir
-// RUN: %rrc %t.hir --emit hir --no-source-locations -o %t.round.hir
+// RUN: %rrc %t.hir --emit hir --ir-format text --no-source-locations -o %t.round.hir
 // RUN: diff %t.hir %t.round.hir
 // RUN: %rrc %t.hir --emit mir --no-source-locations -o %t.mir
 // RUN: %rrc %t.mir --emit llvm-ir -o %t.ll

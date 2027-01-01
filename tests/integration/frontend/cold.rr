@@ -4,7 +4,7 @@
 // have the same convention.
 
 // The interface has the attribute on a prototype.
-// RUN: %rrc --package-root %S/cold_dep --package-name dep --emit rri -o %t.rri
+// RUN: %rrc --package-root %S/cold_dep --package-name dep --emit rri --ir-format text -o %t.rri
 // RUN: %FileCheck %s --check-prefix=RRI < %t.rri
 // RRI-DAG: {{^}}#[cold] pub fn #dep::spread({{.*}};
 // RRI-DAG: {{^}}#[cold] pub fn #dep::scale<{{.*}} {
@@ -41,7 +41,7 @@
 // AARCH64-DAG: attributes [[COLD]] = { {{.*}}cold
 
 // The textual MIR has the attribute, and gives the same code.
-// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit mir -o %t.mir
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit mir --ir-format text -o %t.mir
 // RUN: %FileCheck %s --check-prefix=MIR < %t.mir
 // MIR-DAG: #[cold] pub fn @_RNvC3dep6spread({{.*}};
 // MIR-DAG: #[cold] pub fn @_RNvC3app3sum({{.*}} {

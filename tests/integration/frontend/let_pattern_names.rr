@@ -1,6 +1,6 @@
-// RUN: %rrc %s --emit hir --no-source-locations -o %t.hir
+// RUN: %rrc %s --emit hir --ir-format text --no-source-locations -o %t.hir
 // RUN: %FileCheck %s < %t.hir
-// RUN: %rrc %t.hir --emit hir --no-source-locations -o %t.round.hir
+// RUN: %rrc %t.hir --emit hir --ir-format text --no-source-locations -o %t.round.hir
 // RUN: diff %t.hir %t.round.hir
 
 // A name alone in a pattern is the constructor with this name: a variant of the

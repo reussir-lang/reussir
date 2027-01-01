@@ -6,7 +6,7 @@
 // array back, `dim` reads an extent. Frontend-complete; lowering is pending
 // the linalg pipeline stages, so `--emit mlir` stops with a diagnostic.
 
-// RUN: %rrc %s --emit hir -o - | %FileCheck %s
+// RUN: %rrc %s --emit hir --ir-format text -o - | %FileCheck %s
 // RUN: %not %rrc %s --emit mlir -o - 2>&1 | %FileCheck %s --check-prefix=STUB
 
 // STUB: not lower yet

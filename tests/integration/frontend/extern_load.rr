@@ -5,7 +5,7 @@
 // contract itself. The dep interface is emitted from this very file: the two
 // roles differ only by package name.
 
-// RUN: %rrc %s --package-name dep --emit rri -o %t.rri
+// RUN: %rrc %s --package-name dep --emit rri --ir-format text -o %t.rri
 // RUN: %rrc %s --package-name dep --emit hir --no-source-locations -o %t.hir
 
 // Trait bounds are physically present in the artifact `--extern` consumes.
@@ -13,7 +13,7 @@
 // RRI: pub fn #dep::id<$0 (T): Num>(v0 (x): $0) -> $0
 
 // Loading succeeds and the consumer compiles as usual.
-// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit hir --no-source-locations -o - \
+// RUN: %rrc %s --package-name app --extern dep=%t.rri --emit hir --ir-format text --no-source-locations -o - \
 // RUN:   | %FileCheck %s
 
 // The header's package must match the flag's name.
@@ -21,10 +21,14 @@
 // RUN:   | %FileCheck %s --check-prefix=MISMATCH
 // MISMATCH: describes package `dep`, but was loaded as `--extern other=...`
 
-// A plain HIR dump is not an interface.
+// A plain HIR dump is not an interface, in the binary form and as text.
 // RUN: %not %rrc %s --package-name app --extern dep=%t.hir --emit hir -o - 2>&1 \
 // RUN:   | %FileCheck %s --check-prefix=PLAIN
-// PLAIN: plain HIR dump, not a package interface
+// PLAIN: the binary file contains HIR, not a package interface
+// RUN: %rrc %t.hir --emit hir --ir-format text -o %t.text.hir
+// RUN: %not %rrc %s --package-name app --extern dep=%t.text.hir --emit hir -o - 2>&1 \
+// RUN:   | %FileCheck %s --check-prefix=PLAINTEXT
+// PLAINTEXT: plain HIR dump, not a package interface
 
 // `core` loads like any other dependency now (rene injects the bundled
 // one), so the name is no longer refused — but the interface must really
