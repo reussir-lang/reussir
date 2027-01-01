@@ -104,42 +104,61 @@ impl DefTable {
         &self.module
     }
 
-    fn declare(
-        &mut self,
-        scope: impl Fn(&mut Self) -> &mut FxHashMap<Box<[TokenKey]>, DefId>,
-        name: TokenKey,
-        kind: DefKind,
-    ) -> Option<DefId> {
+    fn declare(&mut self, name: TokenKey, kind: DefKind) -> Option<DefId> {
         let mut path = self.module.clone();
         path.push(name);
-        let key: Box<[TokenKey]> = path.clone().into_boxed_slice();
-        if scope(self).contains_key(&key) {
+        if self.lookup(kind, &path).is_some() {
             return None; // name clash in this module's namespace
         }
+        Some(self.insert(kind, path))
+    }
+
+    fn insert(&mut self, kind: DefKind, path: Vec<TokenKey>) -> DefId {
         let id = DefId(self.defs.len() as u32);
+        let scope = match kind {
+            DefKind::Record => &mut self.types,
+            DefKind::Function => &mut self.values,
+            DefKind::Trait => &mut self.traits,
+        };
+        scope.insert(path.clone().into_boxed_slice(), id);
         self.defs.push(DefInfo {
             path: QualifiedPath(path),
             kind,
         });
-        scope(self).insert(key, id);
-        Some(id)
+        id
+    }
+
+    /// Look up an exact fully-qualified path in the namespace of `kind`.
+    pub fn lookup(&self, kind: DefKind, path: &[TokenKey]) -> Option<DefId> {
+        match kind {
+            DefKind::Record => self.lookup_record(path),
+            DefKind::Function => self.lookup_function(path),
+            DefKind::Trait => self.lookup_trait(path),
+        }
+    }
+
+    /// The item with an exact fully-qualified path. The table declares the
+    /// item if it does not have it.
+    pub fn lookup_or_declare(&mut self, kind: DefKind, path: &[TokenKey]) -> DefId {
+        self.lookup(kind, path)
+            .unwrap_or_else(|| self.insert(kind, path.to_vec()))
     }
 
     /// Declare a record in the current module's type namespace. `None` on clash.
     pub fn declare_record(&mut self, name: TokenKey) -> Option<DefId> {
-        self.declare(|s| &mut s.types, name, DefKind::Record)
+        self.declare(name, DefKind::Record)
     }
 
     /// Declare a function in the current module's value namespace. `None` on
     /// clash.
     pub fn declare_function(&mut self, name: TokenKey) -> Option<DefId> {
-        self.declare(|s| &mut s.values, name, DefKind::Function)
+        self.declare(name, DefKind::Function)
     }
 
     /// Declare a trait in the current module's trait namespace. `None` on
     /// clash.
     pub fn declare_trait(&mut self, name: TokenKey) -> Option<DefId> {
-        self.declare(|s| &mut s.traits, name, DefKind::Trait)
+        self.declare(name, DefKind::Trait)
     }
 
     /// Look up an exact fully-qualified path in the type namespace.

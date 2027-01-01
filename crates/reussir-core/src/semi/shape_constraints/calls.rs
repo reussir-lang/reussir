@@ -237,14 +237,14 @@ mod tests {
                     &producer.trampolines,
                 );
             let text = format!("interface 1 package \"dep\" producer \"rrc 0.1.0\";\n{text}");
-            let parsed =
-                crate::semi::hir::build::parse_program(tcx, &text).expect("trait RRI roundtrip");
+            let parsed = crate::semi::hir::interface::Loaded::from_text(tcx, &text)
+                .expect("trait RRI roundtrip");
             let mut elab = Elaborator::new(tcx, &interner);
             elab.declare_extern_packages(
                 &mut keys,
                 &[crate::semi::ExternPackage {
                     name: "dep",
-                    parsed: &parsed,
+                    interface: &parsed,
                     files: &[],
                 }],
             );

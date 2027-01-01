@@ -6,7 +6,9 @@ use std::sync::LazyLock;
 use reussir_core::full::{interface::RRI_FORMAT, mir};
 use reussir_core::ir_binary::{self, Form, Header, SOURCE_HASH};
 use reussir_core::semi::hir;
-use reussir_core::semi::hir::interface::{self, Interface};
+use reussir_core::semi::hir::interface::{self, Interface, Loaded};
+use reussir_core::semi::hir::raw::InterfaceHeader;
+use reussir_core::semi::ty::TyCtxt;
 
 /// The name of this compiler in the files that it writes. The version is equal
 /// for all builds between two releases, but the hash is not.
@@ -31,6 +33,15 @@ impl<'a> Content<'a> {
     }
 }
 
+/// Load the interface of a dependency from a file in the binary form.
+pub fn load_binary_interface<'a, 'tcx>(
+    tcx: &TyCtxt<'tcx>,
+    bytes: &'a [u8],
+) -> Result<Loaded<'a, 'tcx>, String> {
+    let (header, body) = decode(bytes, &[Form::Interface])?;
+    Loaded::from_binary(tcx, interface_header(header), body)
+}
+
 /// Read a HIR program or a package interface.
 pub fn read_hir(content: Content<'_>) -> Result<hir::raw::Program, String> {
     match content {
@@ -39,11 +50,7 @@ pub fn read_hir(content: Content<'_>) -> Result<hir::raw::Program, String> {
             let (header, body) = decode(bytes, &[Form::Hir, Form::Interface])?;
             let program = Interface::new(body).and_then(|file| file.program());
             let mut program = program.map_err(|e| e.to_string())?;
-            program.header = header.package.map(|package| hir::raw::InterfaceHeader {
-                format: RRI_FORMAT,
-                package,
-                producer: header.producer,
-            });
+            program.header = interface_header(header);
             Ok(program)
         }
     }
@@ -81,6 +88,15 @@ pub fn mir_to_binary(text: &str) -> Result<Vec<u8>, String> {
         producer: PRODUCER.clone(),
     };
     Ok(ir_binary::encode(&header, &program.write()))
+}
+
+/// The header of a package interface. A HIR program has no package.
+fn interface_header(header: Header) -> Option<InterfaceHeader> {
+    Some(InterfaceHeader {
+        format: RRI_FORMAT,
+        package: header.package?,
+        producer: header.producer,
+    })
 }
 
 /// Read the body of a program in one of `forms`. An interface describes an object

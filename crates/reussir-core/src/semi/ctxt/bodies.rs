@@ -68,7 +68,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     pub(in crate::semi) fn ensure_body_checked(&mut self, def: DefId) -> bool {
         if self.body_scheduler.checked.contains(&def)
             || self.elaborated.iter().any(|f| f.def == def)
-            || self.extern_functions.iter().any(|f| f.def == def)
+            || self.extern_functions().contains(def)
         {
             return true;
         }

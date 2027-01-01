@@ -19,6 +19,7 @@ use crate::utils::frecency::Frecency;
 use crate::utils::fuzzy::FuzzyIndex;
 use crate::utils::string::StringUniqifier;
 
+use super::externs::functions::ExternBodies;
 use super::fulfill::FulfillCtxt;
 use super::hir;
 use super::hir::{ExprId, Function, InlineMode, VarId};
@@ -556,8 +557,8 @@ pub struct Elaborator<'a, 'tcx> {
     pub lowered_features: crate::feature::FeatureSet,
     /// The features each function needs, closed over calls (see
     /// [`crate::semi::feature_use`]); functions needing none are absent.
-    /// Seeded with interface prototypes' needs when an extern package is
-    /// declared, then completed after each run.
+    /// An interface has the needs of its functions. Those of this package are
+    /// added after each run.
     pub feature_requirements: FxHashMap<DefId, crate::feature::FeatureSet>,
     /// Resolves the surface AST's interned token keys back into source text.
     pub resolver: &'a dyn Resolver<TokenKey>,
@@ -597,19 +598,16 @@ pub struct Elaborator<'a, 'tcx> {
     /// ([`Elaborator::local_records`]) — the dump describes the consumer
     /// package only.
     pub extern_defs: FxHashMap<DefId, TokenKey>,
-    /// Extern functions remapped into the consumer's spaces — generic bodies
-    /// to instantiate, ground prototypes to declare against — consumed by
-    /// cross-package monomorphization ([`MonoInput::externs`]). Never part
-    /// of the printed program or the export surface.
+    /// The functions of the loaded packages, for cross-package
+    /// monomorphization ([`MonoInput::externs`]). Never part of the printed
+    /// program or the export surface. Use [`Elaborator::extern_functions`].
     ///
     /// [`MonoInput::externs`]: crate::full::mono::MonoInput::externs
-    pub extern_functions: Vec<Function<'tcx>>,
+    pub(super) extern_bodies: ExternBodies<'a, 'tcx>,
     /// String literals referenced by extern bodies. Tokens are
     /// content-addressed (BLAKE3), so entries carry over without remapping.
     pub extern_strings: Vec<(crate::utils::string::StringToken, String)>,
-    /// Foreign bodies of extern `#[ffi(import)]` functions, keyed by their
-    /// consumer defs, with the preludes of their files.
-    pub extern_ffi_imports: FxHashMap<DefId, FfiImport>,
+    /// The preludes of the files that have extern `#[ffi(import)]` functions.
     pub extern_ffi_preludes: Vec<FfiPrelude>,
     pub elaborated: Vec<Function<'tcx>>,
     body_scheduler: bodies::BodyScheduler,
@@ -764,9 +762,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             strings: StringUniqifier::new(),
             extern_heads: FxHashSet::default(),
             extern_defs: FxHashMap::default(),
-            extern_functions: Vec::new(),
+            extern_bodies: ExternBodies::new(interner),
             extern_strings: Vec::new(),
-            extern_ffi_imports: FxHashMap::default(),
             extern_ffi_preludes: Vec::new(),
             elaborated: Vec::new(),
             body_scheduler: bodies::BodyScheduler::default(),
