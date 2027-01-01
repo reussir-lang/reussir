@@ -1,0 +1,3 @@
+pub struct V3 { pub n: i64 }
+
+pub fn v2(s: V3) -> i64 { s.n }

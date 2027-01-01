@@ -3,9 +3,12 @@
 //!
 //! The IR is machine-emitted, so the lexer is deliberately small and the error
 //! path is coarse (a lex failure means a printer bug or corrupt input, not user
-//! source). Identifiers borrow the input; widths/values are parsed eagerly.
+//! source). Identifiers borrow the input; integer literals are parsed eagerly.
+//! A variable (`v1`) and a scalar type (`i64`) are also legal source names, so
+//! their tokens keep the text, and [`number`] reads the number.
 
 use std::borrow::Cow;
+use std::str::FromStr;
 
 use logos::Logos;
 use reussir_syntax::lexer::is_identifier;
@@ -194,14 +197,14 @@ pub enum Token<'a> {
     #[token("bf16")]
     BF16,
     /// `i<width>` — a signed integer type.
-    #[regex(r"i[0-9]+", |l| l.slice()[1..].parse().ok(), priority = 3)]
-    IntS(u16),
+    #[regex(r"i[0-9]+", |l| l.slice(), priority = 3)]
+    IntS(&'a str),
     /// `u<width>` — an unsigned integer type.
-    #[regex(r"u[0-9]+", |l| l.slice()[1..].parse().ok(), priority = 3)]
-    IntU(u16),
+    #[regex(r"u[0-9]+", |l| l.slice(), priority = 3)]
+    IntU(&'a str),
     /// `f<width>` — an IEEE float type (16/32/64).
-    #[regex(r"f(16|32|64)", |l| l.slice()[1..].parse().ok(), priority = 3)]
-    Fp(u16),
+    #[regex(r"f(16|32|64)", |l| l.slice(), priority = 3)]
+    Fp(&'a str),
 
     // ----- punctuation -----
     #[token("(")]
@@ -284,8 +287,8 @@ pub enum Token<'a> {
 
     // ----- literals & identifiers -----
     /// `v<id>` — a local variable.
-    #[regex(r"v[0-9]+", |l| l.slice()[1..].parse().ok(), priority = 3)]
-    Var(u32),
+    #[regex(r"v[0-9]+", |l| l.slice(), priority = 3)]
+    Var(&'a str),
     /// `$<id>` — a generic parameter (HIR only).
     #[regex(r"\$[0-9]+", |l| l.slice()[1..].parse().ok())]
     Generic(u32),
@@ -402,6 +405,14 @@ pub fn lex(input: &str) -> impl Iterator<Item = Result<(usize, Token<'_>, usize)
     Token::lexer(input).spanned().map(|(tok, span)| match tok {
         Ok(t) => Ok((span.start, t, span.end)),
         Err(()) => Err(LexError { span }),
+    })
+}
+
+/// The number after the first letter of a token such as `v12` or `i64`.
+/// `start` is the position of the token.
+pub(crate) fn number<T: FromStr>(start: usize, text: &str) -> Result<T, LexError> {
+    text[1..].parse().map_err(|_| LexError {
+        span: start..start + text.len(),
     })
 }
 
