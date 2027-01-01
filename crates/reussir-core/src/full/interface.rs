@@ -270,8 +270,10 @@ mod tests {
     #[test]
     fn comparison_impls_stay_in_the_compiler() {
         let source = r#"
-            #[lang("partial_eq")]
-            pub trait PartialEq { fn eq(self: Self, other: Self) -> bool; }
+            #[lang("partial_eq")] pub trait PartialEq {}
+            #[lang("eq")] pub trait Eq: PartialEq {}
+            #[lang("partial_ord")] pub trait PartialOrd: PartialEq {}
+            #[lang("ord")] pub trait Ord: Eq + PartialOrd {}
         "#;
         with_tcx(|tcx| {
             let interner = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
@@ -438,6 +440,8 @@ mod tests {
     #[test]
     fn export_closure_selects_the_shippable_surface() {
         let source = "
+            #[kernel] fn kernel_helper(x: Tensor<f32>) -> Tensor<f32> { x }
+            #[kernel] pub fn copy(x: Tensor<f32>) -> Tensor<f32> { kernel_helper(x) }
             pub struct Standalone { pub x: i64 }
             struct Unused { value: i64 }
             struct Internal { value: i64 }
@@ -478,7 +482,10 @@ mod tests {
                 v.sort();
                 v
             };
-            assert_eq!(names(&closure.bodies), ["api", "mid", "small"]);
+            assert_eq!(
+                names(&closure.bodies),
+                ["api", "copy", "kernel_helper", "mid", "small"]
+            );
             assert_eq!(
                 names(&closure.protos),
                 ["bar", "deep", "ground", "helper", "step"]
