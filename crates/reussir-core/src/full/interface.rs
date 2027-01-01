@@ -27,13 +27,17 @@
 //! package's own link surface and its monomorphization roots, not something a
 //! consumer may re-instantiate.
 
-use rustc_hash::FxHashSet;
 use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::ops::ControlFlow;
 
-use crate::semi::ctxt::RecordFields;
-use crate::semi::hir::{DecisionTree, ExprKind, Function, SwitchCases};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::ir::{IrVisitable, IrVisitor};
+use crate::semi::hir::Function;
+use crate::semi::resolve::DefKind;
 use crate::semi::traits::{ImplDef, ImplId, TraitDb, TraitDef, TraitId};
-use crate::semi::ty::{DefId, Ty, TyKind};
+use crate::semi::ty::{DefId, GenericId, Ty, TyCtxt, TyKind};
 use crate::surface::Visibility;
 use crate::utils::string::StringToken;
 
@@ -96,249 +100,171 @@ pub(super) fn ships_body(func: &Function<'_>) -> bool {
     !func.generics.is_empty() || func.is_kernel || func.inline.is_some()
 }
 
-/// Compute the export closure of an elaborated program.
-///
-/// Seeds: `pub` generics and `#[inline]` functions (into
-/// [`ExportClosure::bodies`], walked) and the other `pub` grounds (into [`ExportClosure::protos`], not walked — their bodies are
-/// compiled here and only the symbol crosses). Walking a body classifies each
-/// call target the same way and collects the types and strings it mentions;
-/// the record set then closes over field types.
-///
-/// Only this package's own items seed or join the closure: the imported ones
-/// (`MonoInput::externs`) are a dependency's surface, and a consumer never
-/// re-exports its dependency.
+/// Compute the items of this package that a consumer needs.
 pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
-    let by_def: rustc_hash::FxHashMap<DefId, &crate::semi::hir::Function<'_>> =
-        input.elaborated.iter().map(|f| (f.def, f)).collect();
-    let mut closure = ExportClosure::default();
-    let mut tys: FxHashSet<Ty<'_>> = FxHashSet::default();
+    let mut exports = Exports {
+        input,
+        functions: input.elaborated.iter().map(|f| (f.def, f)).collect(),
+        closure: ExportClosure::default(),
+        work: VecDeque::new(),
+        types: FxHashSet::default(),
+    };
+    for function in input.elaborated {
+        if function.visibility == Visibility::Public {
+            exports.function(function.def);
+        }
+    }
+    for &def in input.lang.keys() {
+        if input.declares(def) && input.records.contains_key(&def) {
+            exports.record(def);
+        }
+    }
 
-    let db = input.traits.db;
-    let mut queue: VecDeque<DefId> = VecDeque::new();
-    let mut trait_queue: VecDeque<TraitId> = VecDeque::new();
-    for f in input.elaborated {
-        if f.visibility != Visibility::Public {
-            continue;
-        }
-        if !ships_body(f) {
-            closure.protos.insert(f.def);
-        } else if closure.bodies.insert(f.def) {
-            queue.push_back(f.def);
-        }
-    }
-    // This package's lang-bound records — the former anchors, `Ordering` —
-    // always ship: they are declaration sites consumers bind, whether or not
-    // a shipped type mentions them.
-    closure.records.extend(
-        input
-            .lang
-            .keys()
-            .filter(|def| input.declares(**def) && input.records.contains_key(def)),
-    );
-    // `pub` traits seed the trait closure (compiler-provided traits never
-    // ship — see `exportable`).
-    if let Some(db) = db {
+    // Each local trait releases its impls when it enters the closure.
+    // Consumers can already name the traits of dependencies.
+    let mut impls = FxHashMap::<TraitId, Vec<_>>::default();
+    if let Some(db) = input.traits.db {
         for t in db.traits() {
-            if exportable(input, t)
-                && t.visibility == Visibility::Public
-                && closure.traits.insert(t.def)
-            {
-                trait_queue.push_back(t.id);
+            if t.visibility == Visibility::Public {
+                exports.trait_decl(t);
+            }
+        }
+        for imp in db.impls().filter(|imp| declares_impl(input, db, imp)) {
+            let id = imp.trait_ref.trait_id;
+            if input.declares(db.trait_def(id).def) {
+                impls.entry(id).or_default().push(imp);
+            } else {
+                exports.work.push_back(Item::Impl(imp));
             }
         }
     }
-    let mut impls: Vec<&ImplDef<'_>> = db
-        .into_iter()
-        .flat_map(|db| db.impls().filter(|imp| declares_impl(input, db, imp)))
-        .collect();
-    // The fn queue and the trait queue feed each other: a shipped body's
-    // `TraitCall` (or a shipped binder's bound) ships a trait; a shipped
-    // trait ships its impls, whose generic methods are walked bodies.
-    loop {
-        while let Some(def) = queue.pop_front() {
-            let Some(func) = by_def.get(&def) else {
-                continue;
-            };
-            for (_, _, t) in &func.params {
-                tys.insert(*t);
+
+    while let Some(item) = exports.work.pop_front() {
+        let result = match item {
+            Item::Function(f) if ships_body(f) => f.visit_with(&mut exports),
+            Item::Function(f) => (&f.params, f.return_ty).visit_with(&mut exports),
+            Item::Record(def) => input.records.get(&def).visit_with(&mut exports),
+            Item::Trait(t) => {
+                if let Some(items) = impls.remove(&t.id) {
+                    exports.work.extend(items.into_iter().map(Item::Impl));
+                }
+                t.visit_with(&mut exports)
             }
-            tys.insert(func.return_ty);
-            if let (Some(db), Some(env)) = (db, input.traits.env) {
-                for (_, g) in &func.generics {
-                    for &bound in env
-                        .get(g.0 as usize)
-                        .map(|i| i.bounds.as_slice())
-                        .unwrap_or(&[])
-                    {
-                        let t = db.trait_def(bound);
-                        if exportable(input, t) && closure.traits.insert(t.def) {
-                            trait_queue.push_back(bound);
-                        }
-                    }
+            Item::Impl(imp) => {
+                exports.closure.impls.insert(imp.id);
+                imp.visit_with(&mut exports)
+            }
+        };
+        let ControlFlow::Continue(()) = result;
+    }
+    exports.closure
+}
+
+enum Item<'a, 'tcx> {
+    Function(&'a Function<'tcx>),
+    Record(DefId),
+    Trait(&'a TraitDef<'tcx>),
+    Impl(&'a ImplDef<'tcx>),
+}
+
+struct Exports<'s, 'a, 'tcx> {
+    input: &'s MonoInput<'a, 'tcx>,
+    functions: FxHashMap<DefId, &'a Function<'tcx>>,
+    closure: ExportClosure,
+    work: VecDeque<Item<'a, 'tcx>>,
+    types: FxHashSet<Ty<'tcx>>,
+}
+
+impl<'a, 'tcx> Exports<'_, 'a, 'tcx> {
+    fn function(&mut self, def: DefId) {
+        let Some(&f) = self.functions.get(&def) else {
+            return;
+        };
+        let set = if ships_body(f) {
+            &mut self.closure.bodies
+        } else {
+            &mut self.closure.protos
+        };
+        if set.insert(def) {
+            self.work.push_back(Item::Function(f));
+        }
+    }
+
+    fn record(&mut self, def: DefId) {
+        if self.closure.records.insert(def) {
+            self.work.push_back(Item::Record(def));
+        }
+    }
+
+    fn trait_decl(&mut self, t: &'a TraitDef<'tcx>) {
+        if exportable(self.input, t) && self.closure.traits.insert(t.def) {
+            self.work.push_back(Item::Trait(t));
+        }
+    }
+
+    fn reference(&mut self, def: DefId) {
+        if !self.input.declares(def) {
+            return;
+        }
+        match self.input.defs.info(def).kind {
+            DefKind::Function => self.function(def),
+            DefKind::Record => self.record(def),
+            DefKind::Trait => {
+                if let Some(db) = self.input.traits.db
+                    && let Some(id) = db.trait_by_def(def)
+                {
+                    self.trait_decl(db.trait_def(id));
                 }
             }
-            let Some(body) = func.body.as_ref() else {
-                // A generic `#[ffi(import)]`: its texture is the body; nothing
-                // to walk, the signature types above are its whole reach.
-                continue;
-            };
-            crate::ir::visit_exprs(body, |e| {
-                tys.insert(e.ty);
-                tys.extend(e.kind.ty_args());
-                match &e.kind {
-                    ExprKind::GlobalStr(s) => {
-                        closure.strings.insert(*s);
-                    }
-                    ExprKind::Match(_, tree) => pattern_strings(tree, &mut closure.strings),
-                    ExprKind::FuncCall { target, .. } | ExprKind::Launch { target, .. } => {
-                        let Some(callee) = by_def.get(target) else {
-                            return;
-                        };
-                        if !ships_body(callee) {
-                            closure.protos.insert(*target);
-                        } else if closure.bodies.insert(*target) {
-                            queue.push_back(*target);
-                        }
-                    }
-                    ExprKind::TraitCall { trait_def, .. }
-                    | ExprKind::TraitConst { trait_def, .. } => {
-                        if input.declares(*trait_def)
-                            && closure.traits.insert(*trait_def)
-                            && let Some(db) = db
-                            && let Some(id) = db.trait_by_def(*trait_def)
-                        {
-                            trait_queue.push_back(id);
-                        }
-                    }
-                    _ => {}
+        }
+    }
+}
+
+impl<'ir, 'tcx: 'ir> IrVisitor<'ir, 'tcx> for Exports<'_, '_, 'tcx> {
+    type Break = Infallible;
+    type Context = TyCtxt<'tcx>;
+
+    fn tcx(&self) -> &Self::Context {
+        self.input.tcx
+    }
+
+    fn visit_ty(&mut self, ty: Ty<'tcx>) -> ControlFlow<Self::Break> {
+        if self.types.insert(ty) {
+            ty.walk(&mut |t| match *t.kind() {
+                TyKind::Record { def, .. } | TyKind::Assoc { trait_def: def, .. } => {
+                    self.reference(def)
                 }
+                _ => {}
             });
         }
-        let Some(db) = db else {
-            break;
-        };
-        while let Some(id) = trait_queue.pop_front() {
-            let t = db.trait_def(id);
-            for sup in &t.supertraits {
-                let s = db.trait_def(sup.trait_id);
-                if exportable(input, s) && closure.traits.insert(s.def) {
-                    trait_queue.push_back(sup.trait_id);
-                }
-            }
-            for m in &t.methods {
-                tys.extend(m.params.iter().copied());
-                tys.insert(m.ret);
-            }
-            // A const's value (the trait's default or an impl's) has the
-            // declared type, so that type alone closes the records it mentions.
-            for c in &t.assoc_consts {
-                tys.insert(c.ty);
-            }
-            tys.extend(t.assoc_tys.iter().filter_map(|a| a.default));
-        }
-        // Expand the impls whose trait a consumer can name now, then drain the
-        // fn queue they may refill.
-        let shipped: Vec<_> = impls
-            .extract_if(.., |imp| {
-                let def = db.trait_def(imp.trait_ref.trait_id).def;
-                closure.traits.contains(&def) || !input.declares(def)
-            })
-            .collect();
-        if shipped.is_empty() {
-            break;
-        }
-        for imp in shipped {
-            closure.impls.insert(imp.id);
-            tys.extend(imp.trait_ref.args.iter().copied());
-            tys.extend(imp.assoc_tys.iter().flatten().copied());
-            for &m in &imp.methods {
-                let Some(func) = by_def.get(&m) else {
-                    continue;
-                };
-                // A consumer instantiates generic impl methods itself (the
-                // `_RI` symbols dedup `weak_odr`); ground ones compile here
-                // and only the symbol crosses.
-                if !ships_body(func) {
-                    closure.protos.insert(m);
-                } else if closure.bodies.insert(m) {
-                    queue.push_back(m);
-                }
-            }
-        }
+        ControlFlow::Continue(())
     }
-    // Prototype signatures are surface too: a consumer type-checks calls
-    // against them, and lowering a call inside an instantiated body needs
-    // the same types the producer saw.
-    for def in &closure.protos {
-        let Some(func) = by_def.get(def) else {
-            continue;
-        };
-        for (_, _, t) in &func.params {
-            tys.insert(*t);
-        }
-        tys.insert(func.return_ty);
-    }
-    // Close records over the collected types, then over field types to a
-    // fixed point (the loader resolves layouts through those fields).
-    let mut record_queue: VecDeque<DefId> = VecDeque::new();
-    for t in tys {
-        note_records(input, t, &mut closure.records, &mut record_queue);
-    }
-    while let Some(def) = record_queue.pop_front() {
-        let Some(rec) = input.records.get(&def) else {
-            continue;
-        };
-        let member_tys: Vec<Ty<'_>> = match &rec.fields {
-            Some(RecordFields::Named(fs)) => fs.iter().map(|(_, t, _, _)| *t).collect(),
-            Some(RecordFields::Unnamed(fs)) => fs.iter().map(|(t, _, _)| *t).collect(),
-            Some(RecordFields::Variants(vs)) => {
-                vs.iter().flat_map(|v| v.fields.iter().copied()).collect()
-            }
-            Some(RecordFields::Unit | RecordFields::Opaque) | None => Vec::new(),
-        };
-        for t in member_tys {
-            note_records(input, t, &mut closure.records, &mut record_queue);
-        }
-    }
-    closure
-}
 
-/// Note every record of this package that a type's structure mentions,
-/// queueing fresh ones for the field-closure pass.
-fn note_records<'tcx>(
-    input: &MonoInput<'_, 'tcx>,
-    ty: Ty<'tcx>,
-    records: &mut FxHashSet<DefId>,
-    queue: &mut VecDeque<DefId>,
-) {
-    ty.walk(&mut |t| {
-        if let TyKind::Record { def, .. } = *t.kind()
-            && input.declares(def)
-            && records.insert(def)
-        {
-            queue.push_back(def);
+    fn visit_generic(&mut self, id: GenericId) -> ControlFlow<Self::Break> {
+        let traits = self.input.traits;
+        if let (Some(db), Some(env)) = (traits.db, traits.env) {
+            for &bound in db.generic_bounds(env, id) {
+                self.trait_decl(db.trait_def(bound));
+            }
         }
-    });
-}
+        ControlFlow::Continue(())
+    }
 
-/// Collect the strings that the patterns of a `match` compare with.
-fn pattern_strings(tree: &DecisionTree<'_>, strings: &mut FxHashSet<StringToken>) {
-    match tree {
-        DecisionTree::Uncovered | DecisionTree::Unreachable | DecisionTree::Leaf { .. } => {}
-        DecisionTree::Guard {
-            success, failure, ..
-        } => {
-            pattern_strings(success, strings);
-            pattern_strings(failure, strings);
+    fn visit_trait_id(&mut self, id: TraitId) -> ControlFlow<Self::Break> {
+        if let Some(db) = self.input.traits.db {
+            self.trait_decl(db.trait_def(id));
         }
-        DecisionTree::Switch { cases, .. } => {
-            if let SwitchCases::String { cases, .. } = cases {
-                strings.extend(cases.iter().map(|(token, _)| *token));
-            }
-            for tree in cases.trees() {
-                pattern_strings(tree, strings);
-            }
-        }
+        ControlFlow::Continue(())
+    }
+
+    fn visit_string(&mut self, token: StringToken) -> ControlFlow<Self::Break> {
+        self.closure.strings.insert(token);
+        ControlFlow::Continue(())
+    }
+
+    fn visit_def(&mut self, def: DefId) -> ControlFlow<Self::Break> {
+        self.reference(def);
+        ControlFlow::Continue(())
     }
 }
 
@@ -347,6 +273,54 @@ mod tests {
     use super::*;
     use crate::semi::elaborate;
     use crate::{surface, with_tcx};
+
+    #[test]
+    fn export_follows_bounds_on_records_methods_and_impls() {
+        let source = "
+            trait RecordBound {}
+            trait MethodBound {}
+            trait ImplBound {}
+            trait Base {}
+            trait Hidden: Base {}
+            pub struct Holder<T: RecordBound> { pub x: T }
+            pub struct Wrap<T> { pub x: T }
+            pub trait Api { fn apply<T: MethodBound>(self: Self, x: T) -> T; }
+            pub trait Marker {}
+            impl<T: ImplBound> Marker for Wrap<T> {}
+            impl<T: Hidden> RecordBound for Wrap<T> {}
+            pub struct Value {}
+            impl RecordBound for Value {}
+            pub fn take(x: Holder<Value>) -> Value { x.x }
+        ";
+        with_tcx(|tcx| {
+            let interner = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
+            let parse = reussir_syntax::parse_with_interner(source, interner.clone());
+            assert!(parse.ok(), "{:#?}", parse.errors);
+            let prog = surface::program(&parse.root);
+            let elab = elaborate(tcx, &prog, &interner);
+            assert!(!elab.has_errors(), "{:#?}", elab.reports);
+            let closure = export_closure(&elab.mono_input());
+            let mut traits: Vec<_> = closure
+                .traits
+                .iter()
+                .map(|&d| elab.defs.path(d).display(elab.resolver))
+                .collect();
+            traits.sort();
+            assert_eq!(
+                traits,
+                [
+                    "Api",
+                    "Base",
+                    "Hidden",
+                    "ImplBound",
+                    "Marker",
+                    "MethodBound",
+                    "RecordBound"
+                ]
+            );
+            assert_eq!(closure.impls.len(), 3);
+        });
+    }
 
     /// The trait side of the closure, all rules at once: a `pub` trait
     /// ships; a private trait ships when a shipped body's `TraitCall` or a
@@ -456,9 +430,10 @@ mod tests {
             fn baz(x: i64) -> i64 { x + 5 }
             fn bar(x: i64) -> i64 { baz(x) }
             fn from_ground(x: i64) -> i64 { x + 3 }
+            fn body_only<T>(x: T) -> T { x }
             fn unreachable_helper(x: i64) -> i64 { x + 4 }
             pub fn api<T : Num>(x: T) -> i64 { mid(x) + bar(1) }
-            pub fn ground(x: i64) -> i64 { from_ground(x) }
+            pub fn ground(x: i64) -> i64 { body_only(from_ground(x)) }
             #[cold] fn step(x: i64) -> i64 { x + 6 }
             #[inline] pub fn small(x: i64) -> i64 { step(x) }
         ";
@@ -531,6 +506,7 @@ mod tests {
             );
             assert!(!text.contains("unreachable_helper"), "{text}");
             assert!(!text.contains("from_ground"), "{text}");
+            assert!(!text.contains("body_only"), "{text}");
             let api = text.find("fn #api").expect("api printed");
             let mid = text.find("fn #mid").expect("mid printed");
             assert!(api < mid, "functions not in path order:\n{text}");
