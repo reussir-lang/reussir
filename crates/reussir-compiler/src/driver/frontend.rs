@@ -18,11 +18,12 @@ use reussir_core::semi::{Elaborator, Report, render_reports_to};
 use reussir_core::surface;
 use reussir_syntax::diagnostics;
 use reussir_syntax::kind::{Resolver, TokenKey};
+use rustc_hash::FxHashSet;
 
-use crate::package;
+use crate::{ir_file, package};
 
 use super::Produced;
-use super::cli::{Cli, resolve_drop_order};
+use super::cli::{Cli, Input, resolve_drop_order};
 use super::stage::Stage;
 
 /// The optional features this build includes, and so can lower.
@@ -201,7 +202,7 @@ pub(crate) fn frontend_package<'c, 'tcx>(
         .with_interface(hir::print::InterfaceEmit {
             format: interface::RRI_FORMAT,
             package: cli.package_name.as_deref().unwrap_or_default(),
-            producer: concat!("rrc ", env!("CARGO_PKG_VERSION")),
+            producer: &ir_file::PRODUCER,
             bodies: &closure.bodies,
             protos: &closure.protos,
             records: &closure.records,
@@ -244,14 +245,15 @@ pub(crate) fn frontend_package<'c, 'tcx>(
 pub(crate) fn frontend<'c, 'tcx>(
     context: &'c reussir_backend::melior::Context,
     tcx: &TyCtxt<'tcx>,
-    input: Stage,
+    stage: Stage,
     target: Stage,
-    sources: &SourceCache,
+    input: &Input,
     cli: &Cli,
 ) -> Result<Produced<'c>, String> {
+    let sources = &input.sources;
     let name = sources.name(FileId::ROOT);
     let source = sources.source(FileId::ROOT);
-    match input {
+    match stage {
         Stage::Rr => {
             let interner = std::sync::Arc::new(reussir_syntax::new_threaded_interner());
             let parse = reussir_syntax::parse_with_interner(source, interner.clone());
@@ -309,45 +311,38 @@ pub(crate) fn frontend<'c, 'tcx>(
                 elab.resolver,
             )
         }
-        Stage::Hir => {
-            let mut parsed =
-                hir::build::parse_program(tcx, source).map_err(|e| format!("{name}: {e}"))?;
+        Stage::Hir | Stage::Rri => {
+            let mut parsed = ir_file::read_hir(input.content())
+                .and_then(|raw| hir::build::build_program(tcx, &raw))
+                .map_err(|e| format!("{name}: {e}"))?;
             parsed.drop_order = Some(resolve_drop_order(cli, parsed.drop_order)?);
             // An interface is not a resumable program: its prototypes have no
             // bodies to compile and its mono roots stayed home. Loading one
             // is `--extern`'s job (a later PR), not pipeline re-entry.
-            if parsed.header.is_some() {
-                return Err(format!(
-                    "{name}: this is a package interface (`.rri`), not a plain HIR \
-                     program; an interface describes another package's exports and \
-                     cannot re-enter the pipeline"
-                ));
+            // It can only be printed again, in its text or its binary form.
+            match (&parsed.header, stage) {
+                (Some(_), Stage::Hir) => {
+                    return Err(format!(
+                        "{name}: this is a package interface (`.rri`), not a plain HIR \
+                         program; an interface describes another package's exports and \
+                         cannot re-enter the pipeline"
+                    ));
+                }
+                (None, Stage::Rri) => {
+                    return Err(format!(
+                        "{name}: this is a plain HIR program, not a package interface"
+                    ));
+                }
+                _ => {}
             }
             // The dump's file table names the original sources. Rebuild the
             // same dense ids, but delay opening paths until diagnostics or
             // debug locations actually need source text. An old, table-less
             // dump has no locations at all.
             let dump_sources = refetch_sources(&parsed.files);
-            if target == Stage::Hir {
-                let printer = match &dump_sources {
-                    Some(cache) if !cli.no_source_locations => {
-                        hir::print::Printer::with_sources(&parsed.defs, &parsed.names, cache)
-                    }
-                    _ => hir::print::Printer::new(&parsed.defs, &parsed.names),
-                }
-                .with_transform_metadata(&parsed.transform_anchors, &parsed.transform_scripts)
-                .with_ffi_metadata(&parsed.ffi_preludes, &parsed.ffi_imports)
-                .with_bounds(&parsed.generic_bounds)
-                .with_drop_order(parsed.drop_order)
-                .with_traits(&parsed.traits, &parsed.impls)
-                .with_lang(&parsed.lang);
-                let text = printer.program(
-                    &parsed.funcs,
-                    &parsed.strings,
-                    &parsed.records,
-                    &parsed.trampolines,
-                );
-                return Ok(Produced::Text(text));
+            if target <= Stage::Rri {
+                let sources = dump_sources.as_ref().filter(|_| !cli.no_source_locations);
+                return Ok(Produced::Text(reprint(&parsed, sources)));
             }
             let trait_db = parsed.rebuild_traits(tcx);
             // The dump's own bound table, resolved against those rebuilt
@@ -406,8 +401,9 @@ pub(crate) fn frontend<'c, 'tcx>(
             )
         }
         Stage::Mir => {
-            let mut parsed =
-                mir::build::parse_program(tcx, source).map_err(|e| format!("{name}: {e}"))?;
+            let mut parsed = ir_file::read_mir(input.content())
+                .and_then(|raw| mir::build::build_program(tcx, &raw))
+                .map_err(|e| format!("{name}: {e}"))?;
             parsed.program.drop_order = Some(resolve_drop_order(cli, parsed.program.drop_order)?);
             let dump_sources = refetch_sources(&parsed.files);
             finish_mir(
@@ -424,6 +420,52 @@ pub(crate) fn frontend<'c, 'tcx>(
         }
         _ => unreachable!("frontend only handles rr/hir/mir inputs"),
     }
+}
+
+/// Print a HIR program or an interface that was read from a file.
+fn reprint(parsed: &hir::build::Parsed<'_>, sources: Option<&SourceCache>) -> String {
+    let printer = match sources {
+        Some(cache) => hir::print::Printer::with_sources(&parsed.defs, &parsed.names, cache),
+        None => hir::print::Printer::new(&parsed.defs, &parsed.names),
+    }
+    .with_transform_metadata(&parsed.transform_anchors, &parsed.transform_scripts)
+    .with_ffi_metadata(&parsed.ffi_preludes, &parsed.ffi_imports)
+    .with_bounds(&parsed.generic_bounds)
+    .with_drop_order(parsed.drop_order)
+    .with_traits(&parsed.traits, &parsed.impls)
+    .with_lang(&parsed.lang);
+    let protos: FxHashSet<_> = parsed
+        .funcs
+        .iter()
+        .filter(|f| f.body.is_none() && !parsed.ffi_imports.contains_key(&f.def))
+        .map(|f| f.def)
+        .collect();
+    let bodies = parsed
+        .funcs
+        .iter()
+        .map(|f| f.def)
+        .filter(|def| !protos.contains(def))
+        .collect();
+    let records = parsed.records.keys().copied().collect();
+    let printer = match &parsed.header {
+        Some(header) => printer.with_interface(hir::print::InterfaceEmit {
+            format: header.format,
+            package: &header.package,
+            producer: &header.producer,
+            bodies: &bodies,
+            protos: &protos,
+            records: &records,
+            requirements: &parsed.requirements,
+            file_root: None,
+        }),
+        None => printer,
+    };
+    printer.program(
+        &parsed.funcs,
+        &parsed.strings,
+        &parsed.records,
+        &parsed.trampolines,
+    )
 }
 
 /// Rebuild a source cache from an IR dump's file table so its spans keep

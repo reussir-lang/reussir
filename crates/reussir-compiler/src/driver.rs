@@ -19,6 +19,7 @@ use std::process::ExitCode;
 
 use palc::Parser;
 
+use crate::ir_file::Content;
 use crate::package;
 use crate::{
     RelocMode, SanCovOptions, TargetMachine, TargetSpec, emit_to_file_with_sancov, parse_llvm_ir,
@@ -36,12 +37,12 @@ mod stage;
 
 use backend::backend;
 use cli::{
-    Cli, init_tracing, parse_opt, parse_reloc, read_input, resolve_input_stage, resolve_target,
-    write_text,
+    Cli, Input, init_tracing, parse_opt, parse_reloc, resolve_input_stage, resolve_target,
+    write_output,
 };
 use frontend::{frontend, frontend_package};
 use link::{ScratchMembers, link_product};
-use stage::{Lto, SanitizerCli, Stage, VariantEncoding};
+use stage::{IrFormat, Lto, SanitizerCli, Stage, VariantEncoding};
 
 /// What the front (arena-scoped) leg produces: a text dump for `hir`/`mir`, or an
 /// MLIR module for `mlir` and anything past it. The module borrows the MLIR
@@ -154,12 +155,22 @@ fn run(cli: &Cli) -> Result<bool, String> {
     }
     // The interface header names the package it describes; only package mode
     // has that name authoritatively (a plain file or dump does not).
-    if target == Stage::Rri && package.is_none() {
+    // An interface that is the input already has it.
+    let reads_interface = cli
+        .input
+        .as_deref()
+        .is_some_and(|input| resolve_input_stage(cli, input) == Ok(Stage::Rri));
+    if target == Stage::Rri && package.is_none() && !reads_interface {
         return Err(
             "--emit rri describes a package interface; compile a package \
              (--package-root, or an input file with --package-name)"
                 .into(),
         );
+    }
+    if cli.ir_format == IrFormat::Binary && !target.is_serialized() {
+        return Err(format!(
+            "--ir-format applies to `hir`, `rri`, and `mir`, not `{target}`"
+        ));
     }
     if cli.lto != Lto::None && target != Stage::Staticlib && !target.is_linked() {
         return Err(format!(
@@ -344,9 +355,20 @@ fn run(cli: &Cli) -> Result<bool, String> {
             "cannot emit `{target}` from a `{input_stage}` input: the pipeline only runs forward"
         ));
     }
-    let sources = read_input(input)?;
-    let name = sources.name(FileId::ROOT).to_owned();
-    let source = sources.source(FileId::ROOT);
+    if input_stage == Stage::Rri && target != Stage::Rri {
+        return Err(format!(
+            "cannot emit `{target}` from a package interface: it can only change between its \
+             text and its binary form; load it with --extern to use the package"
+        ));
+    }
+    let input = Input::read(input)?;
+    let name = input.sources.name(FileId::ROOT).to_owned();
+    let source = input.sources.source(FileId::ROOT);
+    if matches!(input.content(), Content::Binary(_)) && !input_stage.is_serialized() {
+        return Err(format!(
+            "{name}: a binary IR file cannot be read as `{input_stage}`; pass --from"
+        ));
+    }
 
     if cli.codegen_units > 1 && matches!(input_stage, Stage::Mlir | Stage::LlvmIr) {
         return Err(format!(
@@ -411,7 +433,7 @@ fn run(cli: &Cli) -> Result<bool, String> {
         Stage::Mlir => Module::parse(&context, source)
             .map(|module| Produced::Module(module, None))
             .ok_or_else(|| format!("{name}: failed to parse MLIR module"))?,
-        _ => match in_arena(|tcx| frontend(&context, tcx, input_stage, target, &sources, cli)) {
+        _ => match in_arena(|tcx| frontend(&context, tcx, input_stage, target, &input, cli)) {
             Ok(produced) => produced,
             Err(msg) if msg.is_empty() => return Ok(false),
             Err(msg) => return Err(msg),
@@ -498,6 +520,9 @@ fn scan_deps(cli: &Cli, package: Option<&(PackageRoot, String)>) -> Result<bool,
     let mut text = serde_json::to_string_pretty(&graph)
         .map_err(|e| format!("failed to encode the source graph: {e}"))?;
     text.push('\n');
-    write_text(cli.output.as_deref().unwrap_or(Path::new("-")), &text)?;
+    write_output(
+        cli.output.as_deref().unwrap_or(Path::new("-")),
+        text.as_bytes(),
+    )?;
     Ok(true)
 }

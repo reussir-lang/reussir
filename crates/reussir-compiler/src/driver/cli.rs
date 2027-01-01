@@ -6,11 +6,14 @@ use std::path::{Path, PathBuf};
 
 use palc::Parser;
 use reussir_backend::pipeline::{Anchor, OptLevel};
-use reussir_codegen::source::SourceCache;
+use reussir_codegen::source::{FileId, SourceCache};
 use reussir_core::drop_order::DropOrder;
 
-use super::stage::{FallbackVscale, Lto, RuntimeLinkage, SanitizerCli, Stage, VariantEncoding};
+use super::stage::{
+    FallbackVscale, IrFormat, Lto, RuntimeLinkage, SanitizerCli, Stage, VariantEncoding,
+};
 use crate::RelocMode;
+use crate::ir_file::Content;
 
 /// When diagnostics and tracing should carry ANSI styling.
 #[derive(Clone, Copy, PartialEq, Eq, palc::ValueEnum)]
@@ -82,6 +85,13 @@ pub(crate) struct Cli {
     /// extension (else `obj`).
     #[arg(short = 't', long = "emit")]
     pub(crate) emit: Option<Stage>,
+
+    /// How to write a `hir`, `rri` or `mir` output: `text` (the default) or
+    /// `binary`, which is smaller and loads faster. An input or an `--extern`
+    /// can have either form; the content shows which one. A binary `rri` loads
+    /// only in the compiler that wrote it.
+    #[arg(long = "ir-format", value_enum, default_value_t = IrFormat::Text)]
+    pub(crate) ir_format: IrFormat,
 
     /// Build with link-time optimization: `none` (the default) emits finished
     /// native objects, while `thin` and `fat` emit LLVM bitcode built by the
@@ -463,34 +473,66 @@ pub(crate) fn parse_reloc(s: &str) -> Result<RelocMode, String> {
     }
 }
 
-/// Read the input into a fresh source cache; the input becomes
-/// [`FileId::ROOT`].
-pub(crate) fn read_input(path: &PathBuf) -> Result<SourceCache, String> {
-    use std::io::Read;
-    let mut cache = SourceCache::new();
-    if path.as_os_str() == "-" {
-        let mut buf = String::new();
-        std::io::stdin()
-            .read_to_string(&mut buf)
-            .map_err(|e| format!("failed to read stdin: {e}"))?;
-        cache.add_virtual("<stdin>", buf);
-    } else {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        cache.add_file(path, text);
-    }
-    Ok(cache)
+/// The input: a source cache with the file as [`FileId::ROOT`], and the bytes
+/// of a binary IR file, which has no text for the cache.
+pub(crate) struct Input {
+    pub(crate) sources: SourceCache,
+    binary: Option<Vec<u8>>,
 }
 
-/// Writes a text stage to `path`, or to stdout when it is `-`.
-pub(crate) fn write_text(path: &Path, text: &str) -> Result<(), String> {
+impl Input {
+    pub(crate) fn read(path: &Path) -> Result<Input, String> {
+        use std::io::Read;
+        let is_stdin = path.as_os_str() == "-";
+        let mut bytes = Vec::new();
+        let read = if is_stdin {
+            std::io::stdin().read_to_end(&mut bytes)
+        } else {
+            std::fs::File::open(path).and_then(|mut file| file.read_to_end(&mut bytes))
+        };
+        let name = if is_stdin {
+            "<stdin>".to_owned()
+        } else {
+            path.display().to_string()
+        };
+        read.map_err(|e| format!("failed to read {name}: {e}"))?;
+        let mut sources = SourceCache::new();
+        let binary =
+            match Content::new(&bytes).map_err(|e| format!("failed to read {name}: {e}"))? {
+                Content::Binary(_) => {
+                    sources.add_unavailable(name);
+                    Some(bytes)
+                }
+                Content::Text(text) if is_stdin => {
+                    sources.add_virtual(name, text);
+                    None
+                }
+                Content::Text(text) => {
+                    sources.add_file(path, text);
+                    None
+                }
+            };
+        Ok(Input { sources, binary })
+    }
+
+    pub(crate) fn content(&self) -> Content<'_> {
+        match &self.binary {
+            Some(bytes) => Content::Binary(bytes),
+            None => Content::Text(self.sources.source(FileId::ROOT)),
+        }
+    }
+}
+
+/// Writes a text or a serialized stage to `path`, or to stdout when it is `-`.
+pub(crate) fn write_output(path: &Path, contents: &[u8]) -> Result<(), String> {
     if path.as_os_str() == "-" {
         use std::io::Write;
         std::io::stdout()
-            .write_all(text.as_bytes())
+            .write_all(contents)
             .map_err(|e| format!("failed to write to stdout: {e}"))
     } else {
-        std::fs::write(path, text).map_err(|e| format!("failed to write {}: {e}", path.display()))
+        std::fs::write(path, contents)
+            .map_err(|e| format!("failed to write {}: {e}", path.display()))
     }
 }
 

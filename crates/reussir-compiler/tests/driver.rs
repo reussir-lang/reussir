@@ -1165,9 +1165,10 @@ fn emits_a_package_interface() {
     let rri = read(&out);
     assert!(
         rri.starts_with(&format!(
-            "interface {} package \"demo\" producer \"rrc {}\";",
+            "interface {} package \"demo\" producer \"rrc {} ({})\";",
             reussir_core::full::interface::RRI_FORMAT,
-            env!("CARGO_PKG_VERSION")
+            env!("CARGO_PKG_VERSION"),
+            reussir_core::ir_binary::SOURCE_HASH
         )),
         "{rri}"
     );

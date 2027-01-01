@@ -3537,6 +3537,7 @@ dependencies = [
  "reussir-core",
  "reussir-syntax",
  "rustc-hash",
+ "serde",
  "serde_json",
  "tempfile",
  "tracing",
