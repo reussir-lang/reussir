@@ -7331,7 +7331,6 @@ impl<'tcx> IrFolder<'tcx> for Zonk<'_, '_, 'tcx> {
                     Negate(e)
                 }
             }
-            Not(e) => Not(zb(self, e)),
             Arith(l, op, r) => {
                 let tensor_op = match op {
                     ArithOp::Add => Some(crate::intrinsic::TensorFn::Add),
