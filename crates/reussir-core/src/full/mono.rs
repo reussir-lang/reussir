@@ -1110,44 +1110,7 @@ const RECURSION_LIMIT: usize = 128;
 /// without bound (each `f<T>` → `f<Wrap<T>>` step adds a level), which is what
 /// the recursion-limit guard in [`Driver::enqueue`] watches.
 fn ty_depth(ty: Ty<'_>) -> usize {
-    match *ty.kind() {
-        TyKind::Nullable(inner) => 1 + ty_depth(inner),
-        TyKind::Cell { elem: inner, .. } => 1 + ty_depth(inner),
-        TyKind::Arc(inner) | TyKind::ConstSeq(inner) => 1 + ty_depth(inner),
-        TyKind::Ptr { space, .. } => 1 + ty_depth(space),
-        TyKind::DevArray {
-            elem, placement, ..
-        } => 1 + ty_depth(elem).max(ty_depth(placement)),
-        TyKind::Future(ps) | TyKind::Tuple(ps) => {
-            1 + ps.iter().map(|&p| ty_depth(p)).max().unwrap_or(0)
-        }
-        TyKind::Array { elem, .. } | TyKind::Tensor { elem, .. } => 1 + ty_depth(elem),
-        TyKind::Record { args, .. } => 1 + args.iter().map(|&a| ty_depth(a)).max().unwrap_or(0),
-        TyKind::Closure { params, ret } => {
-            1 + params
-                .iter()
-                .copied()
-                .chain(std::iter::once(ret))
-                .map(ty_depth)
-                .max()
-                .unwrap_or(0)
-        }
-        TyKind::Token
-        | TyKind::DefaultPlacement
-        | TyKind::GenericAddrSpace
-        | TyKind::Simd { .. }
-        | TyKind::Int(_)
-        | TyKind::BigInt(_)
-        | TyKind::Fp(_)
-        | TyKind::Bool
-        | TyKind::Str
-        | TyKind::Char
-        | TyKind::Unit
-        | TyKind::Bottom
-        | TyKind::Generic(_)
-        | TyKind::Assoc { .. }
-        | TyKind::Hole(_) => 1,
-    }
+    1 + ty.children().map(ty_depth).max().unwrap_or(0)
 }
 
 /// The surface spelling of an integer type, for diagnostics.
@@ -2312,32 +2275,11 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
 
     /// Collect every record instance reachable from a ground type.
     fn note_records(&mut self, ty: Ty<'tcx>) {
-        match *ty.kind() {
-            TyKind::Record { def, args, .. } => {
+        ty.walk(&mut |t| {
+            if let TyKind::Record { def, args, .. } = *t.kind() {
                 self.records.insert((def, args));
-                for &arg in args {
-                    self.note_records(arg);
-                }
             }
-            TyKind::Closure { params, ret } => {
-                for &p in params {
-                    self.note_records(p);
-                }
-                self.note_records(ret);
-            }
-            TyKind::Nullable(inner) => self.note_records(inner),
-            TyKind::Cell { elem: inner, .. } => self.note_records(inner),
-            TyKind::Arc(inner) | TyKind::ConstSeq(inner) => self.note_records(inner),
-            TyKind::DevArray {
-                elem, placement, ..
-            } => {
-                self.note_records(elem);
-                self.note_records(placement);
-            }
-            TyKind::Future(ps) | TyKind::Tuple(ps) => ps.iter().for_each(|&p| self.note_records(p)),
-            TyKind::Array { elem, .. } | TyKind::Tensor { elem, .. } => self.note_records(elem),
-            _ => {}
-        }
+        });
     }
 
     /// The deferred half of the `Arc` inner check (see the module docs):
@@ -2586,53 +2528,27 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         span: Option<Span>,
         worklist: &mut Vec<(DefId, &'tcx [Ty<'tcx>])>,
     ) {
-        match *ty.kind() {
-            TyKind::Record { def, args, .. } => {
-                if self.records.insert((def, args)) {
-                    let depth = args.iter().map(|&t| ty_depth(t)).max().unwrap_or(0);
-                    if depth > RECURSION_LIMIT {
-                        let shown = self.defs.path(def).display(self.resolver);
-                        self.error(
-                            span,
-                            format!(
-                                "type-argument nesting depth {depth} exceeds the recursion \
-                                 limit ({RECURSION_LIMIT}) while instantiating `{shown}`; this \
-                                 is almost certainly polymorphic recursion through a record \
-                                 member"
-                            ),
-                        );
-                        return;
-                    }
-                    worklist.push((def, args));
-                }
-                for &arg in args {
-                    self.discover_records(arg, span, worklist);
-                }
+        if let TyKind::Record { def, args, .. } = *ty.kind()
+            && self.records.insert((def, args))
+        {
+            let depth = args.iter().map(|&t| ty_depth(t)).max().unwrap_or(0);
+            if depth > RECURSION_LIMIT {
+                let shown = self.defs.path(def).display(self.resolver);
+                self.error(
+                    span,
+                    format!(
+                        "type-argument nesting depth {depth} exceeds the recursion \
+                         limit ({RECURSION_LIMIT}) while instantiating `{shown}`; this \
+                         is almost certainly polymorphic recursion through a record \
+                         member"
+                    ),
+                );
+                return;
             }
-            TyKind::Closure { params, ret } => {
-                for &p in params {
-                    self.discover_records(p, span, worklist);
-                }
-                self.discover_records(ret, span, worklist);
-            }
-            TyKind::Nullable(inner) => self.discover_records(inner, span, worklist),
-            TyKind::Cell { elem: inner, .. } => self.discover_records(inner, span, worklist),
-            TyKind::Arc(inner) | TyKind::ConstSeq(inner) => {
-                self.discover_records(inner, span, worklist)
-            }
-            TyKind::DevArray {
-                elem, placement, ..
-            } => {
-                self.discover_records(elem, span, worklist);
-                self.discover_records(placement, span, worklist);
-            }
-            TyKind::Future(ps) | TyKind::Tuple(ps) => ps
-                .iter()
-                .for_each(|&p| self.discover_records(p, span, worklist)),
-            TyKind::Array { elem, .. } | TyKind::Tensor { elem, .. } => {
-                self.discover_records(elem, span, worklist)
-            }
-            _ => {}
+            worklist.push((def, args));
+        }
+        for child in ty.children() {
+            self.discover_records(child, span, worklist);
         }
     }
 

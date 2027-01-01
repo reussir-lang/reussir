@@ -220,79 +220,8 @@ impl<'a, 'tcx> InferCtxt<'a, 'tcx> {
     ///                        σ ⊢ τ ⇓ κ
     /// ```
     pub fn resolve(&mut self, ty: Ty<'tcx>) -> Ty<'tcx> {
-        let ty = self.shallow_resolve(ty);
-        match ty.kind() {
-            TyKind::Record { def, args, flex } => {
-                let resolved: Vec<Ty<'tcx>> = args.iter().map(|a| self.resolve(*a)).collect();
-                self.tcx.mk(TyKind::Record {
-                    def: *def,
-                    args: self.tcx.intern_tys(&resolved),
-                    flex: *flex,
-                })
-            }
-            TyKind::Assoc {
-                trait_def,
-                name,
-                args,
-            } => {
-                let resolved: Vec<Ty<'tcx>> = args.iter().map(|a| self.resolve(*a)).collect();
-                self.tcx.mk_assoc(*trait_def, *name, &resolved)
-            }
-            TyKind::Closure { params, ret } => {
-                let resolved: Vec<Ty<'tcx>> = params.iter().map(|p| self.resolve(*p)).collect();
-                let ret = self.resolve(*ret);
-                self.tcx.mk(TyKind::Closure {
-                    params: self.tcx.intern_tys(&resolved),
-                    ret,
-                })
-            }
-            TyKind::Nullable(inner) => {
-                let inner = self.resolve(*inner);
-                self.tcx.mk_nullable(inner)
-            }
-            TyKind::Arc(inner) => {
-                let inner = self.resolve(*inner);
-                self.tcx.mk_arc(inner)
-            }
-            TyKind::ConstSeq(elem) => {
-                let elem = self.resolve(*elem);
-                self.tcx.mk_const_seq(elem)
-            }
-            TyKind::Ptr { space, kind } => {
-                let space = self.resolve(*space);
-                self.tcx.mk_ptr(space, *kind)
-            }
-            TyKind::Array { elem, dims } => {
-                let elem = self.resolve(*elem);
-                self.tcx.mk_array(elem, dims)
-            }
-            TyKind::DevArray {
-                elem,
-                dims,
-                placement,
-            } => {
-                let elem = self.resolve(*elem);
-                let placement = Some(self.resolve(*placement));
-                self.tcx.mk_devarray(elem, dims, placement)
-            }
-            TyKind::Future(ps) => {
-                let ps: Vec<_> = ps.iter().map(|&p| self.resolve(p)).collect();
-                self.tcx.mk_future(&ps)
-            }
-            TyKind::Tuple(ps) => {
-                let ps: Vec<_> = ps.iter().map(|&p| self.resolve(p)).collect();
-                self.tcx.mk_tuple(&ps)
-            }
-            TyKind::Tensor { elem, dims } => {
-                let elem = self.resolve(*elem);
-                self.tcx.mk_tensor(elem, dims)
-            }
-            TyKind::Cell { elem, kind } => {
-                let elem = self.resolve(*elem);
-                self.tcx.mk_cell(elem, *kind)
-            }
-            _ => ty,
-        }
+        self.shallow_resolve(ty)
+            .map_children(self.tcx, |child| self.resolve(child))
     }
 
     /// Unify two types, solving holes as needed.
@@ -487,35 +416,9 @@ impl<'a, 'tcx> InferCtxt<'a, 'tcx> {
                     };
             }
         }
-        match self.shallow_resolve(ty).kind() {
-            TyKind::Hole(h2) => self.table.find(key(h)) == self.table.find(key(*h2)),
-            TyKind::Record { args, .. } | TyKind::Assoc { args, .. } => {
-                for a in args.iter() {
-                    if self.occurs(h, *a) {
-                        return true;
-                    }
-                }
-                false
-            }
-            TyKind::Closure { params, ret } => {
-                for p in params.iter() {
-                    if self.occurs(h, *p) {
-                        return true;
-                    }
-                }
-                self.occurs(h, *ret)
-            }
-            TyKind::Nullable(inner) => self.occurs(h, *inner),
-            TyKind::Arc(inner) | TyKind::ConstSeq(inner) => self.occurs(h, *inner),
-            TyKind::Cell { elem: inner, .. } => self.occurs(h, *inner),
-            TyKind::Ptr { space, .. } => self.occurs(h, *space),
-            TyKind::DevArray {
-                elem, placement, ..
-            } => self.occurs(h, *elem) || self.occurs(h, *placement),
-            TyKind::Future(ps) | TyKind::Tuple(ps) => ps.iter().any(|&p| self.occurs(h, p)),
-            TyKind::Array { elem, .. } | TyKind::Tensor { elem, .. } => self.occurs(h, *elem),
-            _ => false,
-        }
+        self.shallow_resolve(ty)
+            .children()
+            .any(|child| self.occurs(h, child))
     }
 
     /// Run `f` speculatively. On `Err`, every unification inside is rolled back;
@@ -960,6 +863,23 @@ mod tests {
             assert!(infer.unify(expected, tcx.mk_future(&[a])).is_err());
             let hole = infer.new_hole_ty();
             assert!(infer.unify(hole, tcx.mk_future(&[hole])).is_err());
+        });
+    }
+
+    #[test]
+    fn simd_element_follows_the_hole_class() {
+        with_tcx(|tcx| {
+            let mut infer = InferCtxt::new(tcx);
+            let elem = infer.new_hole_ty();
+            let alias = infer.new_hole_ty();
+            infer.unify(elem, alias).unwrap();
+            let vector = tcx.mk_simd(elem, &[4], true);
+            assert!(infer.unify(alias, vector).is_err());
+            infer.unify(alias, tcx.mk_bool()).unwrap();
+            assert_eq!(
+                infer.resolve(vector),
+                tcx.mk_simd(tcx.mk_bool(), &[4], true)
+            );
         });
     }
 

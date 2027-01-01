@@ -608,22 +608,7 @@ impl<'tcx> Ty<'tcx> {
         if let Some((_, a)) = self.bigint() {
             return a == atomic;
         }
-        match *self.kind() {
-            TyKind::Record { args, .. } => args.iter().any(|a| a.mentions_bigint(atomic)),
-            TyKind::Closure { params, ret } => {
-                params.iter().any(|p| p.mentions_bigint(atomic)) || ret.mentions_bigint(atomic)
-            }
-            TyKind::Nullable(inner) | TyKind::Arc(inner) | TyKind::ConstSeq(inner) => {
-                inner.mentions_bigint(atomic)
-            }
-            TyKind::Cell { elem, .. }
-            | TyKind::Array { elem, .. }
-            | TyKind::Tensor { elem, .. } => elem.mentions_bigint(atomic),
-            TyKind::Ptr { space, .. } => space.mentions_bigint(atomic),
-            TyKind::DevArray { elem, .. } => elem.mentions_bigint(atomic),
-            TyKind::Tuple(ps) | TyKind::Future(ps) => ps.iter().any(|p| p.mentions_bigint(atomic)),
-            _ => false,
-        }
+        self.children().any(|child| child.mentions_bigint(atomic))
     }
 
     /// Whether this is a machine scalar (integer, float, `bool`, `char`) —
@@ -706,23 +691,7 @@ pub fn simd_extents_text(dims: &[u64], scalable: bool) -> String {
 
 /// Whether a scalable vector occurs anywhere in `ty`.
 pub fn mentions_scalable_simd(ty: Ty<'_>) -> bool {
-    match *ty.kind() {
-        TyKind::Simd { scalable, .. } => scalable,
-        TyKind::Record { args, .. } | TyKind::Tuple(args) | TyKind::Future(args) => {
-            args.iter().any(|&a| mentions_scalable_simd(a))
-        }
-        TyKind::Closure { params, ret } => {
-            params.iter().any(|&p| mentions_scalable_simd(p)) || mentions_scalable_simd(ret)
-        }
-        TyKind::Array { elem, .. }
-        | TyKind::Tensor { elem, .. }
-        | TyKind::DevArray { elem, .. }
-        | TyKind::Cell { elem, .. }
-        | TyKind::Nullable(elem)
-        | TyKind::ConstSeq(elem)
-        | TyKind::Arc(elem) => mentions_scalable_simd(elem),
-        _ => false,
-    }
+    ty.any(&mut |t| matches!(t.kind(), TyKind::Simd { scalable: true, .. }))
 }
 
 /// Whether an associated type occurs anywhere in `ty`.
@@ -951,6 +920,17 @@ impl<'tcx> TyCtxt<'tcx> {
 #[cfg(test)]
 mod tests {
     use super::Flexivity::{Flex, Irrelevant, Regional, Rigid};
+
+    #[test]
+    fn atomic_integer_does_not_count_as_a_plain_integer() {
+        crate::with_tcx(|tcx| {
+            let nat = tcx.mk_bigint(super::BigIntTy::Nat);
+            let atomic = tcx.mk_arc(nat);
+            assert!(atomic.mentions_bigint(true));
+            assert!(!atomic.mentions_bigint(false));
+            assert!(tcx.mk_tuple(&[atomic, nat]).mentions_bigint(false));
+        });
+    }
 
     #[test]
     fn flexivity_compatibility_follows_the_refinement_tree() {
