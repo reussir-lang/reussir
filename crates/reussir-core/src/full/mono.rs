@@ -1238,6 +1238,9 @@ impl<'tcx> wf::WfEnv<'tcx> for MonoSyncEnv<'_, 'tcx> {
                 "this instantiation grounds an `Arc` whose contents are not `Sync`: {}",
                 w.describe()
             ),
+            Error::CellKind(crate::semi::ty::CellKind::Atomic, _, what) => format!(
+                "this instantiation grounds an `Atomic` cell whose element is {what}"
+            ),
             Error::CellKind(kind, _, what) => format!(
                 "this instantiation grounds a `{}` cell whose element is {what}",
                 kind.surface_name()
