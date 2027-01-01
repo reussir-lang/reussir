@@ -209,9 +209,13 @@ pub(crate) fn frontend_package<'c, 'tcx>(
             requirements: &elab.feature_requirements,
             file_root: file_root.as_deref(),
         });
-        let (mut traits, mut impls) = hir::trait_texts(&elab.traits, &elab.defs, elab.resolver);
-        traits.retain(|t| closure.traits.contains(&t.def));
-        impls.retain(|i| closure.traits.contains(&i.trait_def));
+        let (traits, impls) = hir::selected_trait_texts(
+            &elab.traits,
+            &elab.defs,
+            elab.resolver,
+            |t| closure.traits.contains(&t.def),
+            |i| closure.impls.contains(&i.id),
+        );
         let lang = elab.lang.declared_by_def();
         let text = printer
             .with_traits(&traits, &impls)

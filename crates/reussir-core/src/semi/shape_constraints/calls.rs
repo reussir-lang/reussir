@@ -240,13 +240,13 @@ mod tests {
             let parsed =
                 crate::semi::hir::build::parse_program(tcx, &text).expect("trait RRI roundtrip");
             let mut elab = Elaborator::new(tcx, &interner);
-            elab.declare_extern_package(
+            elab.declare_extern_packages(
                 &mut keys,
-                &crate::semi::ExternPackage {
+                &[crate::semi::ExternPackage {
                     name: "dep",
                     parsed: &parsed,
                     files: &[],
-                },
+                }],
             );
             assert!(!elab.has_errors(), "{:?}", elab.reports);
             let implementation = elab.traits.impls().find(|i| !i.methods.is_empty()).unwrap();

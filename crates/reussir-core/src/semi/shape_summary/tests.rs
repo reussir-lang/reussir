@@ -34,13 +34,13 @@ pub(super) fn imported<'a, 'tcx>(
     let text = format!("interface 1 package \"dep\" producer \"rrc 0.1.0\";\n{text}");
     let parsed = parse_program(tcx, &text).expect("RRI body roundtrip");
     let mut consumer = Elaborator::new(tcx, interner);
-    consumer.declare_extern_package(
+    consumer.declare_extern_packages(
         &mut keys,
-        &ExternPackage {
+        &[ExternPackage {
             name: "dep",
             parsed: &parsed,
             files: &[],
-        },
+        }],
     );
     assert!(!consumer.has_errors(), "{:?}", consumer.reports);
     consumer

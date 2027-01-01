@@ -7,11 +7,11 @@
 // module; and the app is a pure *user* — it implements nothing, names the
 // extern traits only in bounds, and dispatches through impls it never
 // wrote. The dependency graph is a diamond (app -> hashkit and app ->
-// hashables -> hashkit), so the trait items load both directly and via
-// the implementer's re-shipped interface — exercising idempotent trait
-// reload — while the app instantiates `hashables`' generic impl method
-// and `hashkit`'s shipped generic bodies at its own call shapes
-// (weak_odr), with the ground methods link-resolved from the archives.
+// hashables -> hashkit), so the interface of `hashables` has impls of
+// traits that only the interface of `hashkit` has, while the app
+// instantiates `hashables`' generic impl method and `hashkit`'s shipped
+// generic bodies at its own call shapes (weak_odr), with the ground
+// methods link-resolved from the archives.
 // The printed values are the real djb2 digests of the little-endian byte
 // streams, pinned against an independent reference computation.
 

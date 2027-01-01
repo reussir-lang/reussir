@@ -1,0 +1,22 @@
+import shape::Digest;
+
+pub struct Point {
+    pub x: i64,
+    pub y: i64,
+}
+
+impl Digest for Point {
+    fn digest(self: Self) -> i64 { self.x + self.y }
+}
+
+pub trait Area {
+    fn area(self: Self) -> i64;
+}
+
+impl Area for shape::Square {
+    fn area(self: Self) -> i64 { self.side * self.side }
+}
+
+pub fn total<T: Digest>(a: T, b: T) -> i64 {
+    a.digest() + b.digest()
+}

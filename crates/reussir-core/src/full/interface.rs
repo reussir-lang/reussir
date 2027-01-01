@@ -19,6 +19,10 @@
 //!   types;
 //! - **strings** shipped bodies reference travel with them.
 //!
+//! All of these are items of this package. An interface names an item of a
+//! dependency by its path, and only the interface of the dependency has the
+//! item, so a consumer must load all transitive dependencies.
+//!
 //! Trampolines (`#[main]`, `extern "C" trampoline`) never ship: they are this
 //! package's own link surface and its monomorphization roots, not something a
 //! consumer may re-instantiate.
@@ -28,19 +32,29 @@ use std::collections::VecDeque;
 
 use crate::semi::ctxt::RecordFields;
 use crate::semi::hir::{DecisionTree, ExprKind, Function, SwitchCases};
+use crate::semi::traits::{ImplDef, ImplId, TraitDb, TraitDef, TraitId};
 use crate::semi::ty::{DefId, Ty, TyKind};
 use crate::surface::Visibility;
 use crate::utils::string::StringToken;
 
 use super::mono::{MonoInput, for_each_expr};
 
-/// Whether a trait belongs in an export closure at all: compiler-provided
-/// declarations — the construction-time builtins and the site-less
-/// comparison-tower fallback — never ship; a consumer session
-/// re-registers them from the compiler itself. A *declared* sealed trait
-/// (`core`'s numeric tower) ships like any other.
-fn exportable(t: &crate::semi::traits::def::TraitDef<'_>) -> bool {
-    !t.compiler_provided()
+/// Whether a trait belongs in an export closure at all: a trait of a
+/// dependency does not, and compiler-provided declarations — the
+/// construction-time builtins and the site-less comparison-tower fallback —
+/// never ship; a consumer session re-registers them from the compiler
+/// itself. A *declared* sealed trait (`core`'s numeric tower) ships like any
+/// other.
+fn exportable(input: &MonoInput<'_, '_>, t: &TraitDef<'_>) -> bool {
+    !t.compiler_provided() && input.declares(t.def)
+}
+
+/// Whether the impl block is in this package. The orphan rule ties each impl to
+/// the package of its trait or of its self type, and no dependency can name an
+/// item of this package.
+fn declares_impl(input: &MonoInput<'_, '_>, db: &TraitDb<'_>, imp: &ImplDef<'_>) -> bool {
+    input.declares(db.trait_def(imp.trait_ref.trait_id).def)
+        || matches!(*imp.self_ty.kind(), TyKind::Record { def, .. } if input.declares(def))
 }
 
 /// The `.rri` format integer, bumped on any change to the textual grammar or
@@ -68,10 +82,12 @@ pub struct ExportClosure {
     pub strings: FxHashSet<StringToken>,
     /// Trait items shipped, by the trait's def: `pub` traits, every trait a
     /// shipped body's `TraitCall` or a shipped binder's bound names, and
-    /// their super-traits. An impl ships iff its trait does (coherence wants
-    /// consumers to see every impl of a trait they can name), so no separate
-    /// impl set exists.
+    /// their super-traits.
     pub traits: FxHashSet<DefId>,
+    /// Impls shipped: each impl of a shipped trait, and each impl of a
+    /// dependency's trait (coherence wants consumers to see every impl of a
+    /// trait they can name).
+    pub impls: FxHashSet<ImplId>,
 }
 
 /// Whether a consumer compiles `func` from its body instead of referring to
@@ -88,9 +104,9 @@ pub(super) fn ships_body(func: &Function<'_>) -> bool {
 /// call target the same way and collects the types and strings it mentions;
 /// the record set then closes over field types.
 ///
-/// Only `elaborated` — this package's own items — seeds or joins the closure:
-/// imported functions (`MonoInput::externs`) are a dependency's surface, and
-/// a consumer never re-exports its dependency.
+/// Only this package's own items seed or join the closure: the imported ones
+/// (`MonoInput::externs`) are a dependency's surface, and a consumer never
+/// re-exports its dependency.
 pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
     let by_def: rustc_hash::FxHashMap<DefId, &crate::semi::hir::Function<'_>> =
         input.elaborated.iter().map(|f| (f.def, f)).collect();
@@ -99,7 +115,7 @@ pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
 
     let db = input.traits.db;
     let mut queue: VecDeque<DefId> = VecDeque::new();
-    let mut trait_queue: VecDeque<crate::semi::traits::TraitId> = VecDeque::new();
+    let mut trait_queue: VecDeque<TraitId> = VecDeque::new();
     for f in input.elaborated {
         if f.visibility != Visibility::Public {
             continue;
@@ -110,25 +126,32 @@ pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
             queue.push_back(f.def);
         }
     }
-    // Lang-bound records — the former anchors, `Ordering` — always ship:
-    // they are declaration sites consumers bind, whether or not a shipped
-    // type mentions them.
+    // This package's lang-bound records — the former anchors, `Ordering` —
+    // always ship: they are declaration sites consumers bind, whether or not
+    // a shipped type mentions them.
     closure.records.extend(
         input
             .lang
             .keys()
-            .filter(|def| input.records.contains_key(def)),
+            .filter(|def| input.records.contains_key(def) && input.declares(**def)),
     );
     // `pub` traits seed the trait closure (compiler-provided traits never
     // ship — see `exportable`).
     if let Some(db) = db {
-        for id in (0..db.traits_len() as u32).map(crate::semi::traits::TraitId) {
+        for id in (0..db.traits_len() as u32).map(TraitId) {
             let t = db.trait_def(id);
-            if exportable(t) && t.visibility == Visibility::Public && closure.traits.insert(t.def) {
+            if exportable(input, t)
+                && t.visibility == Visibility::Public
+                && closure.traits.insert(t.def)
+            {
                 trait_queue.push_back(id);
             }
         }
     }
+    let mut impls: Vec<&ImplDef<'_>> = db
+        .into_iter()
+        .flat_map(|db| db.impls().filter(|imp| declares_impl(input, db, imp)))
+        .collect();
     // The fn queue and the trait queue feed each other: a shipped body's
     // `TraitCall` (or a shipped binder's bound) ships a trait; a shipped
     // trait ships its impls, whose generic methods are walked bodies.
@@ -149,7 +172,7 @@ pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
                         .unwrap_or(&[])
                     {
                         let t = db.trait_def(bound);
-                        if exportable(t) && closure.traits.insert(t.def) {
+                        if exportable(input, t) && closure.traits.insert(t.def) {
                             trait_queue.push_back(bound);
                         }
                     }
@@ -179,7 +202,8 @@ pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
                     }
                     ExprKind::TraitCall { trait_def, .. }
                     | ExprKind::TraitConst { trait_def, .. } => {
-                        if closure.traits.insert(*trait_def)
+                        if input.declares(*trait_def)
+                            && closure.traits.insert(*trait_def)
                             && let Some(db) = db
                             && let Some(id) = db.trait_by_def(*trait_def)
                         {
@@ -190,31 +214,41 @@ pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
                 }
             });
         }
-        let (Some(db), Some(id)) = (db, trait_queue.pop_front()) else {
+        let Some(db) = db else {
             break;
         };
-        // Expand one shipped trait, then drain the fn queue it may refill.
-        let t = db.trait_def(id);
-        for sup in &t.supertraits {
-            let s = db.trait_def(sup.trait_id);
-            if exportable(s) && closure.traits.insert(s.def) {
-                trait_queue.push_back(sup.trait_id);
+        while let Some(id) = trait_queue.pop_front() {
+            let t = db.trait_def(id);
+            for sup in &t.supertraits {
+                let s = db.trait_def(sup.trait_id);
+                if exportable(input, s) && closure.traits.insert(s.def) {
+                    trait_queue.push_back(sup.trait_id);
+                }
             }
-        }
-        for m in &t.methods {
-            tys.extend(m.params.iter().copied());
-            tys.insert(m.ret);
-        }
-        // A const's value (the trait's default or an impl's) has the
-        // declared type, so that type alone closes the records it mentions.
-        for c in &t.assoc_consts {
-            tys.insert(c.ty);
-        }
-        tys.extend(t.assoc_tys.iter().filter_map(|a| a.default));
-        for imp in db.impls() {
-            if imp.trait_ref.trait_id != id {
-                continue;
+            for m in &t.methods {
+                tys.extend(m.params.iter().copied());
+                tys.insert(m.ret);
             }
+            // A const's value (the trait's default or an impl's) has the
+            // declared type, so that type alone closes the records it mentions.
+            for c in &t.assoc_consts {
+                tys.insert(c.ty);
+            }
+            tys.extend(t.assoc_tys.iter().filter_map(|a| a.default));
+        }
+        // Expand the impls whose trait a consumer can name now, then drain the
+        // fn queue they may refill.
+        let shipped: Vec<_> = impls
+            .extract_if(.., |imp| {
+                let def = db.trait_def(imp.trait_ref.trait_id).def;
+                closure.traits.contains(&def) || !input.declares(def)
+            })
+            .collect();
+        if shipped.is_empty() {
+            break;
+        }
+        for imp in shipped {
+            closure.impls.insert(imp.id);
             tys.extend(imp.trait_ref.args.iter().copied());
             tys.extend(imp.assoc_tys.iter().flatten().copied());
             for &m in &imp.methods {
@@ -248,7 +282,7 @@ pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
     // fixed point (the loader resolves layouts through those fields).
     let mut record_queue: VecDeque<DefId> = VecDeque::new();
     for t in tys {
-        note_records(t, &mut closure.records, &mut record_queue);
+        note_records(input, t, &mut closure.records, &mut record_queue);
     }
     while let Some(def) = record_queue.pop_front() {
         let Some(rec) = input.records.get(&def) else {
@@ -263,17 +297,23 @@ pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
             Some(RecordFields::Unit | RecordFields::Opaque) | None => Vec::new(),
         };
         for t in member_tys {
-            note_records(t, &mut closure.records, &mut record_queue);
+            note_records(input, t, &mut closure.records, &mut record_queue);
         }
     }
     closure
 }
 
-/// Note every record a type's structure mentions, queueing fresh ones for the
-/// field-closure pass.
-fn note_records<'tcx>(ty: Ty<'tcx>, records: &mut FxHashSet<DefId>, queue: &mut VecDeque<DefId>) {
+/// Note every record of this package that a type's structure mentions,
+/// queueing fresh ones for the field-closure pass.
+fn note_records<'tcx>(
+    input: &MonoInput<'_, 'tcx>,
+    ty: Ty<'tcx>,
+    records: &mut FxHashSet<DefId>,
+    queue: &mut VecDeque<DefId>,
+) {
     ty.walk(&mut |t| {
         if let TyKind::Record { def, .. } = *t.kind()
+            && input.declares(def)
             && records.insert(def)
         {
             queue.push_back(def);
