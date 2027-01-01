@@ -94,7 +94,7 @@ pub fn elaborate_package_with_externs<'a, 'tcx>(
     tcx: &'a TyCtxt<'tcx>,
     files: &[PackageFile<'_>],
     interner: &'a SessionInterner,
-    externs: &[ExternPackage<'_, 'tcx>],
+    externs: &[ExternPackage<'a, 'tcx>],
     features: crate::feature::FeatureSet,
 ) -> Elaborator<'a, 'tcx> {
     let mut elab = Elaborator::new(tcx, interner);

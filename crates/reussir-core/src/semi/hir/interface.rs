@@ -15,14 +15,21 @@
 //! The entries of the tables and the value at the end are `postcard` values. The
 //! key of an impl for a type that is not a record has an empty path.
 
+use std::cell::Cell;
+
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::ir_binary::table::{HashIndex, Numbers, ProgramTables, Values};
 use crate::ir_binary::{Error, from_bytes, to_bytes};
-use crate::ir_table::{NameId, PathId};
+use crate::ir_table::{NameId, PathId, Tables};
 
-use super::raw::{BodyId, Func, FuncBody, ImplItem, Program, Record, TraitItem, Ty};
+use super::VarId;
+use super::build::{Parsed, build_declarations, parse_raw};
+use super::raw::{
+    BodyId, Func, FuncBody, ImplItem, InterfaceHeader, Program, Record, TraitItem, Ty,
+};
+use crate::semi::ty::TyCtxt;
 
 /// Write the body. An error is a position that is not in the tables.
 pub fn write(program: &Program) -> Result<Vec<u8>, String> {
@@ -135,12 +142,21 @@ impl<'a> Interface<'a> {
     /// Decode all of the program. The header of the file has the header of an
     /// interface.
     pub fn program(&self) -> Result<Program, Error> {
+        let bodies = self.bodies.all()?;
+        Ok(Program {
+            bodies,
+            ..self.declarations()?
+        })
+    }
+
+    /// Decode all but the bodies of the functions.
+    fn declarations(&self) -> Result<Program, Error> {
         let rest: Program = from_bytes(self.rest)?;
         Ok(Program {
             tables: self.tables.decode(rest.tables.strings)?,
             records: self.records.values.all()?,
             funcs: self.funcs.values.all()?,
-            bodies: self.bodies.all()?,
+            bodies: Vec::new(),
             traits: self.traits.values.all()?,
             impls: self.impls.values.all()?,
             ..rest
@@ -215,6 +231,90 @@ impl<'a> Interface<'a> {
             };
             (id, rest) = (parent, front);
         }
+    }
+}
+
+/// An interface that a different package uses. It is for one session, which takes
+/// the bodies of a text interface.
+pub struct Loaded<'a, 'tcx> {
+    /// The declarations. No function has a body here.
+    pub parsed: Parsed<'tcx>,
+    pub functions: Functions<'a>,
+}
+
+impl<'a, 'tcx> Loaded<'a, 'tcx> {
+    pub fn from_text(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Self, String> {
+        let mut program = parse_raw(text)?;
+        let bodies = std::mem::take(&mut program.bodies).into_iter();
+        let bodies = Bodies::Decoded(bodies.map(|body| Cell::new(Some(body))).collect());
+        Self::new(tcx, program, bodies)
+    }
+
+    /// The bodies of the functions stay in the file until they are necessary.
+    pub fn from_binary(
+        tcx: &TyCtxt<'tcx>,
+        header: Option<InterfaceHeader>,
+        body: &'a [u8],
+    ) -> Result<Self, String> {
+        let load = || {
+            let interface = Interface::new(body)?;
+            Ok((interface.declarations()?, interface))
+        };
+        let (mut program, interface) = load().map_err(|error: Error| error.to_string())?;
+        program.header = header;
+        Self::new(tcx, program, Bodies::InFile(Box::new(interface)))
+    }
+
+    fn new(tcx: &TyCtxt<'tcx>, program: Program, bodies: Bodies<'a>) -> Result<Self, String> {
+        Ok(Self {
+            parsed: build_declarations(tcx, &program)?,
+            functions: Functions {
+                tables: program.tables,
+                signatures: program.funcs,
+                bodies,
+            },
+        })
+    }
+}
+
+/// The functions of an interface.
+pub struct Functions<'a> {
+    pub tables: Tables<Ty>,
+    signatures: Vec<Func>,
+    bodies: Bodies<'a>,
+}
+
+enum Bodies<'a> {
+    /// Each body until its first use, because the session makes its own form of it.
+    Decoded(Vec<Cell<Option<FuncBody>>>),
+    InFile(Box<Interface<'a>>),
+}
+
+impl Functions<'_> {
+    /// Whether each body must be read from the file.
+    pub fn is_on_demand(&self) -> bool {
+        matches!(self.bodies, Bodies::InFile(_))
+    }
+
+    /// The variables of the parameters and the body of the function at `row`. A
+    /// prototype has no body. Use this one time for each function: a text interface
+    /// does not keep the body.
+    pub fn take(
+        &self,
+        row: usize,
+    ) -> Result<(impl Iterator<Item = VarId>, Option<FuncBody>), String> {
+        let func = &self.signatures[row];
+        let body = match (func.body, &self.bodies) {
+            (None, _) => None,
+            (Some(BodyId(id)), Bodies::Decoded(bodies)) => {
+                let body = bodies.get(id as usize).and_then(Cell::take);
+                Some(body.ok_or_else(|| format!("body {id} is not in the file"))?)
+            }
+            (Some(id), Bodies::InFile(interface)) => {
+                Some(interface.body(id).map_err(|error| error.to_string())?)
+            }
+        };
+        Ok((func.params.iter().map(|param| VarId(param.var)), body))
     }
 }
 

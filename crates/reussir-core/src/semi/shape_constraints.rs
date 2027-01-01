@@ -10,8 +10,11 @@ use super::shape_rules as rules;
 #[cfg(test)]
 mod tests;
 
+use std::cell::RefCell;
+
 use crate::intrinsic::TensorFn;
 use crate::semi::ctxt::Elaborator;
+use crate::semi::externs::functions::ExternFunctions;
 use crate::semi::hir::{Expr, ExprId, ExprKind, VarId};
 use crate::semi::shape_summary::{
     Argument, Call, Relation, ResidualReason, ScalarBound, SummaryCache, Value,
@@ -192,15 +195,34 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let mut cache = std::mem::take(&mut self.fulfill.shapes.summaries);
         let infer = &mut self.infer;
         let functions = &self.elaborated;
-        let externs = &self.extern_functions;
         let tcx = self.tcx;
+        let externs = ExternFunctions {
+            bodies: &self.extern_bodies,
+            tcx,
+            defs: &self.defs,
+            protos: &self.functions,
+        };
+        let error = RefCell::new(None);
+        let find_extern = |def| match externs.get(def) {
+            Ok(found) => found.map(|found| &found.function),
+            Err(message) => {
+                error.borrow_mut().get_or_insert(message);
+                None
+            }
+        };
         let expansion = cache.expand(
             tcx,
             call,
-            |def| functions.iter().chain(externs).find(|f| f.def == def),
+            |def| {
+                let local = functions.iter().find(|f| f.def == def);
+                local.or_else(|| find_extern(def))
+            },
             |summary, call| summary.instantiate_fresh(tcx, infer, call),
         );
         self.fulfill.shapes.summaries = cache;
+        if let Some(error) = error.into_inner() {
+            self.error(span, error);
+        }
         for relation in expansion.relations {
             self.fulfill
                 .shapes

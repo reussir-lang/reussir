@@ -7,10 +7,11 @@
 //! is offered to resolution, and re-anchoring the interface's file table
 //! into the consumer's source cache so imported spans render and debug.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use elsa::FrozenVec;
 use reussir_core::full::interface::RRI_FORMAT;
-use reussir_core::semi::hir::build::{self, Parsed};
+use reussir_core::semi::hir::interface::Loaded;
 use reussir_core::semi::ty::TyCtxt;
 
 use crate::ir_file::{self, Content};
@@ -82,13 +83,13 @@ pub fn join_specs(
 }
 
 /// A dependency interface loaded into the consumer's `TyCtxt`.
-pub struct LoadedExtern<'tcx> {
-    pub name: String,
-    pub src_root: Option<PathBuf>,
-    pub parsed: Parsed<'tcx>,
+pub struct LoadedExtern<'a, 'tcx> {
+    pub name: &'a str,
+    pub src_root: Option<&'a Path>,
+    pub interface: Loaded<'a, 'tcx>,
 }
 
-impl LoadedExtern<'_> {
+impl LoadedExtern<'_, '_> {
     /// The interface's file table, re-anchored. An `.rri` records its files
     /// package-root-relative on purpose (byte-stability across checkouts);
     /// this is DWARF's `comp_dir` split, and the source root is the base
@@ -98,14 +99,15 @@ impl LoadedExtern<'_> {
     /// unfetchable virtual names carrying the package — locations degrade
     /// to name-only, and never resolve against the consumer's own tree.
     pub fn re_anchored_files(&self) -> Vec<String> {
-        self.parsed
+        self.interface
+            .parsed
             .files
             .iter()
             .map(|rel| {
                 if rel.starts_with('<') {
                     // Already virtual at the producer; keep verbatim.
                     rel.clone()
-                } else if let Some(root) = &self.src_root {
+                } else if let Some(root) = self.src_root {
                     root.join(rel).display().to_string()
                 } else {
                     format!("<{}/{rel}>", self.name)
@@ -139,15 +141,19 @@ impl LoadedExtern<'_> {
 
 /// Load every interface, gating each header: it must be present (a plain
 /// HIR dump is not an interface), carry the supported format, and describe
-/// the package the flag named. The compiling package's own name is
-/// reserved; `core` loads like any other dependency (rene injects the
-/// bundled one), with `core::intrinsic` calls still intercepted by the
-/// checker ahead of resolution.
-pub fn load<'tcx>(
+/// the package the flag named. The compiling package's own name is reserved.
+/// `core` loads like any other dependency (rene injects the bundled one), with
+/// `core::intrinsic` calls still intercepted by the checker ahead of resolution.
+///
+/// `files` keeps the binary interfaces, because the session gets the bodies of
+/// the functions from them. The content of a text interface is not necessary
+/// after its load.
+pub fn load<'a, 'tcx>(
     tcx: &TyCtxt<'tcx>,
-    specs: &[ExternSpec],
+    specs: &'a [ExternSpec],
     root_package: Option<&str>,
-) -> Result<Vec<LoadedExtern<'tcx>>, String> {
+    files: &'a FrozenVec<Vec<u8>>,
+) -> Result<Vec<LoadedExtern<'a, 'tcx>>, String> {
     let mut loaded = Vec::with_capacity(specs.len());
     for spec in specs {
         if Some(spec.name.as_str()) == root_package {
@@ -158,11 +164,13 @@ pub fn load<'tcx>(
         }
         let bytes = std::fs::read(&spec.path)
             .map_err(|e| format!("cannot read `{}`: {e}", spec.path.display()))?;
-        let parsed = Content::new(&bytes)
-            .and_then(ir_file::read_hir)
-            .and_then(|raw| build::build_program(tcx, &raw))
-            .map_err(|e| format!("`{}`: {e}", spec.path.display()))?;
-        let Some(header) = &parsed.header else {
+        let interface = match Content::new(&bytes) {
+            Ok(Content::Text(text)) => Loaded::from_text(tcx, text),
+            Ok(Content::Binary(_)) => ir_file::load_binary_interface(tcx, files.push_get(bytes)),
+            Err(error) => Err(error),
+        };
+        let interface = interface.map_err(|e| format!("`{}`: {e}", spec.path.display()))?;
+        let Some(header) = &interface.parsed.header else {
             return Err(format!(
                 "`{}` is a plain HIR dump, not a package interface; \
                  recompile the dependency with `--emit rri`",
@@ -188,9 +196,9 @@ pub fn load<'tcx>(
             ));
         }
         loaded.push(LoadedExtern {
-            name: spec.name.clone(),
-            src_root: spec.src_root.clone(),
-            parsed,
+            name: &spec.name,
+            src_root: spec.src_root.as_deref(),
+            interface,
         });
     }
     Ok(loaded)
@@ -222,16 +230,16 @@ mod tests {
                 0 = "src/lib.rr";
                 1 = "<prelude>";
             "#;
-            let parsed = build::parse_program(tcx, text).unwrap();
+            let interface = Loaded::from_text(tcx, text).unwrap();
             let mut ext = LoadedExtern {
-                name: "dep".into(),
+                name: "dep",
                 src_root: None,
-                parsed,
+                interface,
             };
             // No root: unfetchable virtual names carrying the package;
             // producer-virtual entries pass through.
             assert_eq!(ext.re_anchored_files(), ["<dep/src/lib.rr>", "<prelude>"]);
-            ext.src_root = Some(PathBuf::from("/vendor/dep"));
+            ext.src_root = Some(Path::new("/vendor/dep"));
             let files = ext.re_anchored_files();
             assert_eq!(
                 files[0],

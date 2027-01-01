@@ -353,10 +353,10 @@ mod tests {
             "#,
                 &interner,
             );
-            let functions = &elab.extern_functions;
+            let functions = elab.extern_functions().all();
             let mut cache = SummaryCache::default();
             let graph = cache.collect(tcx, functions[0].def, |d| {
-                functions.iter().find(|f| f.def == d)
+                functions.iter().copied().find(|f| f.def == d)
             });
             assert_eq!(graph.len(), 2);
             assert_eq!(
@@ -397,7 +397,7 @@ mod tests {
             "#,
                 &interner,
             );
-            let functions = &elab.extern_functions;
+            let functions = elab.extern_functions().all();
             let outer = functions
                 .iter()
                 .find(|f| elab.defs.path(f.def).display(elab.resolver) == "dep::outer")
@@ -418,6 +418,7 @@ mod tests {
                 |def| {
                     functions
                         .iter()
+                        .copied()
                         .find(|f| f.def == def && f.def != middle.def)
                 },
                 |s, c| instantiate_ground(tcx, s, c),
@@ -431,7 +432,7 @@ mod tests {
             let complete = cache.expand(
                 tcx,
                 call,
-                |def| functions.iter().find(|f| f.def == def),
+                |def| functions.iter().copied().find(|f| f.def == def),
                 |s, c| instantiate_ground(tcx, s, c),
             );
             assert!(complete.pending_bodies.is_empty());
@@ -463,7 +464,7 @@ mod tests {
             "#,
                 &interner,
             );
-            let functions = &elab.extern_functions;
+            let functions = elab.extern_functions().all();
             let elem = tcx.mk_fp(FpTy::Ieee(32));
             let ty = tcx.mk_tensor(elem, &[2, 2]);
             let root = functions
@@ -479,7 +480,7 @@ mod tests {
                     args: vec![Argument::unknown(ty)],
                     result: ty,
                 },
-                |def| functions.iter().find(|f| f.def == def),
+                |def| functions.iter().copied().find(|f| f.def == def),
                 |s, c| {
                     calls += 1;
                     instantiate_ground(tcx, s, c)
@@ -517,7 +518,7 @@ mod tests {
             "#,
                 &interner,
             );
-            let function = &elab.extern_functions[0];
+            let function = elab.extern_functions().all()[0];
             let mut prototype = function.clone();
             prototype.body = None;
             let elem = tcx.mk_fp(FpTy::Ieee(32));
@@ -562,7 +563,7 @@ mod tests {
                 source.push_str(&format!("#[kernel] pub fn layer_{level}(x:Tensor<[f32;2]>)->Tensor<[f32;2]>{{ let y=core::intrinsic::tensor::add(x,x); let first=layer_{}(y); layer_{}(y) }}\n", level-1, level-1));
             }
             let elab = imported(tcx, &source, &interner);
-            let functions = &elab.extern_functions;
+            let functions = elab.extern_functions().all();
             let root = functions
                 .iter()
                 .find(|f| elab.defs.path(f.def).display(elab.resolver) == "dep::layer_25")
@@ -577,7 +578,7 @@ mod tests {
                     args: vec![Argument::unknown(root.params[0].2)],
                     result: root.return_ty,
                 },
-                |d| functions.iter().find(|f| f.def == d),
+                |d| functions.iter().copied().find(|f| f.def == d),
                 |summary, call| {
                     count += 1;
                     instantiate_ground(tcx, summary, call)

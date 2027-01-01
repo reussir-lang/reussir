@@ -88,7 +88,7 @@ pub struct InterfaceEmit<'a> {
     pub protos: &'a rustc_hash::FxHashSet<DefId>,
     /// Records printed; everything else is dropped.
     pub records: &'a rustc_hash::FxHashSet<DefId>,
-    /// The optional features each function needs; a prototype that needs
+    /// The optional features each function needs; a function that needs
     /// some carries them as `#[requires("…")]`.
     pub requirements: &'a rustc_hash::FxHashMap<DefId, crate::feature::FeatureSet>,
     /// Strip this prefix from file-table paths and normalize separators to
@@ -662,7 +662,6 @@ impl<'a> Printer<'a> {
         let needed = self
             .interface
             .as_ref()
-            .filter(|_| proto)
             .and_then(|i| i.requirements.get(&f.def));
         if let Some(needed) = needed {
             let names: Vec<String> = needed.iter().map(|f| format!("{:?}", f.name())).collect();

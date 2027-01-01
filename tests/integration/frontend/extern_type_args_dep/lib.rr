@@ -1,0 +1,13 @@
+struct Item { n: i64 }
+
+fn none<T>() -> bool {
+    let empty: Nullable<T> = Nullable::Null;
+    match empty {
+        Nullable::NonNull(_) => false,
+        Nullable::Null => true,
+    }
+}
+
+// `Item` occurs only as a type argument.
+#[inline]
+pub fn no_item() -> bool { none::<Item>() }

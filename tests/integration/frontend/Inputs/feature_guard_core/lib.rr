@@ -11,3 +11,8 @@ pub fn hidden(x: u64) -> u64 { let n = Nat::Zero; x }
 pub fn calls_hidden(x: u64) -> u64 { hidden(x) }
 
 pub fn plain(x: u64) -> u64 { x }
+
+pub fn generic<T>(x: T) -> T {
+    let n = two();
+    x
+}
