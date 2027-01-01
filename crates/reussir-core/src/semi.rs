@@ -39,6 +39,7 @@ pub mod pattern;
 pub mod repl;
 pub mod resolve;
 pub mod ty_eval;
+pub(crate) mod wf;
 
 pub use ctxt::{
     Checkpoint, DefaultCap, Elaborator, PackageFile, Report, Severity, TransformScript,

@@ -45,8 +45,9 @@ use crate::semi::const_eval::{ConstScalar, ConstValue};
 use crate::semi::infer::{Instantiation, shape::Dim};
 use crate::semi::lang::FormerItem;
 use crate::semi::resolve::DefKind;
-use crate::semi::traits::sync::{SyncEnv, SyncVerdict, wf_arc};
+use crate::semi::traits::sync::SyncEnv;
 use crate::semi::ty::{DefId, Flexivity, FpTy, GenericId, IntTy, Ty, TyKind};
+use crate::semi::wf::Site;
 use crate::surface::{self, FpType, IntegralType, TypeKind};
 
 use super::ctxt::{DefaultCap, Elaborator, RecordFields};
@@ -195,7 +196,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         // `RefCell<T>` the exclusive flavor with guarded read-modify-write;
         // `Atomic<T>`, `Mutex<T>`, `FlatLock<T>`, and `RwLock<T>` are the
         // synchronization kinds (thread-safety design §4), each with its own
-        // element bound checked by [`Elaborator::report_cell_wf`].
+        // element bound checked by [`Elaborator::check_wf`].
         if (bare_unshadowed || self.is_core_intrinsic_prefix(&path.segments, "cell"))
             && let Some(kind) = crate::semi::ty::CellKind::parse(self.sym(key))
         {
@@ -203,14 +204,11 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return match args {
                 [inner] => {
                     let inner = self.eval_type(inner);
+                    let ty = self.tcx.mk_cell(inner, kind);
                     if self.records_complete {
-                        // Same staging as `Arc` wf: the lock kinds' `Sync`
-                        // element bound needs record members, so annotation
-                        // sites evaluated before fields populate are
-                        // re-checked by the post-populate sweep.
-                        self.report_cell_wf(inner, kind, Some(span));
+                        self.check_wf(ty, Some(span), Site::Annotation);
                     }
-                    self.tcx.mk_cell(inner, kind)
+                    ty
                 }
                 _ => {
                     self.error(
@@ -264,12 +262,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return match args {
                 [inner] => {
                     let inner = self.eval_type(inner);
-                    // Only a shared rc box can be arc-colored: the box layout
-                    // is the inner type's own, with atomic counting. A
-                    // generic/hole/bottom inner is deferred to the
-                    // instantiation check (it lands with `Arc` construction;
-                    // until then a generic inner can only be grounded from an
-                    // already-checked `Arc` annotation).
+                    let ty = self.tcx.mk_arc(inner);
                     if let Some(kind) = self.arc_inner_rejection(inner) {
                         self.error(
                             Some(span),
@@ -279,14 +272,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                             ),
                         );
                     } else if self.records_complete {
-                        // Body-position annotations run after record fields
-                        // populate, so the member (`Sync`) half of the wf
-                        // check answers here. Signature and member positions
-                        // evaluate earlier and blocked — the post-populate
-                        // sweep re-checks them.
-                        self.report_arc_wf(inner, Some(span));
+                        self.check_wf(ty, Some(span), Site::Annotation);
                     }
-                    self.tcx.mk_arc(inner)
+                    ty
                 }
                 _ => {
                     self.error(Some(span), "`Arc` takes exactly one type argument");
@@ -302,12 +290,11 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return match args {
                 [elem] => {
                     let elem = self.eval_type(elem);
-                    // A record element's fields decide: checked once they
-                    // populate (`report_const_seq_wf`), as for cells.
+                    let ty = self.tcx.mk_const_seq(elem);
                     if self.records_complete {
-                        self.report_const_seq_wf(elem, Some(span));
+                        self.check_wf(ty, Some(span), Site::Annotation);
                     }
-                    self.tcx.mk_const_seq(elem)
+                    ty
                 }
                 _ => {
                     self.error(Some(span), "`ConstSeq` takes exactly one type argument");
@@ -336,12 +323,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 );
             }
             let payloads: Vec<_> = args.iter().map(|arg| self.eval_type(arg)).collect();
-            for &payload in &payloads {
-                if future_payload_rejection(payload).is_some() {
-                    self.error(Some(span), "`Future` payload must be a Tensor type");
-                }
-            }
-            return self.tcx.mk_future(&payloads);
+            let ty = self.tcx.mk_future(&payloads);
+            self.check_wf(ty, Some(span), Site::Annotation);
+            return ty;
         }
 
         // Tensor's shape syntax resembles an array but does not construct a
@@ -1315,73 +1299,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
     }
 
-    /// Report an ill-formed `Arc<inner>` whose kind is admissible but whose
-    /// contents are not `Sync`. Call only where records are complete (the
-    /// post-populate sweep and body checking); a blocked verdict defers to
-    /// the monomorphization backstop.
-    /// Report an ill-formed cell type per its kind's element bound
-    /// (thread-safety design §4.2). `Atomic` demands an integer or
-    /// floating-point primitive; the lock-guarded kinds demand a
-    /// pointer-or-primitive slot shape and a `Sync` element. Concrete
-    /// violations report here; generic elements defer to the
-    /// monomorphization backstop. Plain and exclusive cells have no bound.
-    pub(crate) fn report_cell_wf(
-        &mut self,
-        elem: Ty<'tcx>,
-        kind: crate::semi::ty::CellKind,
-        span: Option<surface::Span>,
-    ) {
-        use crate::semi::traits::sync::sync_verdict;
-        use crate::semi::ty::CellKind;
-        if crate::semi::ctxt::contains_kernel_value(elem) {
-            self.error(span, "a cell cannot contain a scope-confined kernel value");
-            return;
-        }
-        match kind {
-            CellKind::Plain | CellKind::Exclusive => {}
-            CellKind::Atomic => {
-                if let Some(what) = atomic_cell_element_rejection(elem) {
-                    self.error(
-                        span,
-                        format!(
-                            "`Atomic<{}>` is ill-formed: the element is {what}",
-                            self.ty_display(elem)
-                        ),
-                    );
-                }
-            }
-            CellKind::Mutex | CellKind::Flatlock | CellKind::Rwlock => {
-                let name = kind.surface_name();
-                if let Some(what) = lock_cell_slot_rejection(
-                    |def| self.records.get(&def).map(|r| r.default_cap),
-                    elem,
-                ) {
-                    self.error(
-                        span,
-                        format!(
-                            "`{name}<{}>` is ill-formed: the element is {what}",
-                            self.ty_display(elem)
-                        ),
-                    );
-                    return;
-                }
-                if let SyncVerdict::NotSync(w) = sync_verdict(&ElabSyncEnv { el: self }, elem) {
-                    self.error(
-                        span,
-                        format!(
-                            "`{name}<{}>` is ill-formed: {}; the element of a \
-                             lock-guarded cell must be `Sync` — the lock protects \
-                             the stored slot, while clones of the element leave \
-                             the critical section",
-                            self.ty_display(elem),
-                            w.describe()
-                        ),
-                    );
-                }
-            }
-        }
-    }
-
     /// Report a pointer type whose address space is not an `AddrSpace`. An
     /// address space still being inferred is decided by what it unifies with.
     /// The generic address space is one by definition, which `core` relies
@@ -1413,101 +1330,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     "`{}<{}>` is ill-formed: `{1}` does not implement `AddrSpace`",
                     kind.surface_name(),
                     self.ty_display(space)
-                ),
-            );
-        }
-    }
-
-    pub(crate) fn report_arc_wf(&mut self, inner: Ty<'tcx>, span: Option<surface::Span>) {
-        if self.arc_inner_rejection(inner).is_some() {
-            // The kind gate owns this error at its own site.
-            return;
-        }
-        if let SyncVerdict::NotSync(w) = wf_arc(&ElabSyncEnv { el: self }, inner) {
-            self.error(
-                span,
-                format!(
-                    "`Arc<{}>` is ill-formed: {}; every member of an `Arc` inner must be `Sync`",
-                    self.ty_display(inner),
-                    w.describe()
-                ),
-            );
-        }
-    }
-
-    /// Walk a signature or member type and wf-check every `Arc` node inside
-    /// it. Function prototypes are scanned before record fields populate, so
-    /// their annotation-site checks blocked; the post-populate sweep re-runs
-    /// them through this walker (mono's `check_arc_inners` is the ground
-    /// backstop for what still blocks here, e.g. generic inners).
-    pub(crate) fn sweep_arc_wf(&mut self, ty: Ty<'tcx>, span: Option<surface::Span>) {
-        match *ty.kind() {
-            TyKind::DevArray {
-                elem, placement, ..
-            } => {
-                self.sweep_arc_wf(elem, span);
-                self.sweep_arc_wf(placement, span);
-            }
-            TyKind::Arc(inner) => {
-                self.report_arc_wf(inner, span);
-                self.sweep_arc_wf(inner, span);
-            }
-            TyKind::Record { args, .. } | TyKind::Tuple(args) => {
-                for &arg in args {
-                    self.sweep_arc_wf(arg, span);
-                }
-            }
-            TyKind::Closure { params, ret } => {
-                for &p in params {
-                    self.sweep_arc_wf(p, span);
-                }
-                self.sweep_arc_wf(ret, span);
-            }
-            TyKind::Nullable(inner) => self.sweep_arc_wf(inner, span),
-            TyKind::Cell { elem, kind } => {
-                self.report_cell_wf(elem, kind, span);
-                self.sweep_arc_wf(elem, span);
-            }
-            TyKind::Future(ps) => {
-                for &p in ps {
-                    if future_payload_rejection(p).is_some() {
-                        self.error(span, "`Future` payload must be a Tensor type");
-                    }
-                    self.sweep_arc_wf(p, span);
-                }
-            }
-            TyKind::Array { elem, .. } | TyKind::Tensor { elem, .. } => {
-                self.sweep_arc_wf(elem, span)
-            }
-            TyKind::ConstSeq(elem) => {
-                self.report_const_seq_wf(elem, span);
-                self.sweep_arc_wf(elem, span);
-            }
-            _ => {}
-        }
-    }
-
-    /// Report an ill-formed `ConstSeq<elem>`: the element must be a constant
-    /// type ([`Elaborator::check_const_ty`]), which needs record members, so
-    /// this runs once they populate (like [`Self::report_cell_wf`]). A
-    /// generic part defers the check to monomorphization. An element that is
-    /// itself a sequence is reported by that sequence's own check.
-    pub(crate) fn report_const_seq_wf(&mut self, elem: Ty<'tcx>, span: Option<surface::Span>) {
-        if matches!(elem.kind(), TyKind::ConstSeq(_)) {
-            return;
-        }
-        if let Err(part) = self.check_const_ty(elem)
-            && !matches!(
-                part.ty.kind(),
-                TyKind::Generic(_) | TyKind::Assoc { .. } | TyKind::Hole(_) | TyKind::Bottom
-            )
-        {
-            let found = self.non_const_ty_display(elem, &part);
-            self.error(
-                span,
-                format!(
-                    "`ConstSeq` requires a constant element type ({}), found {found}",
-                    crate::semi::const_eval::CONST_TYS
                 ),
             );
         }

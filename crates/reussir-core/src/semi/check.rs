@@ -6866,8 +6866,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         span: Option<Span>,
     ) -> Expr<'tcx> {
         if arc {
-            self.report_arc_wf(ty, span);
             ty = self.tcx.mk_arc(ty);
+            self.check_wf(ty, span, super::wf::Site::Annotation);
         }
         let value = self.mk_expr(kind, ty, span);
         if prelude.is_empty() {
