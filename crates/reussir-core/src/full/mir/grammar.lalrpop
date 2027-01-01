@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use crate::surface::CtorForm;
 
 use crate::full::mir::raw;
-use crate::ir_table::{NameId, TableBuilder, TokenId, TyId};
+use crate::ir_table::{NameId, PathId, TableBuilder, TokenId, TyId};
 use crate::semi::const_eval::ConstScalar;
 use crate::semi::hir::InlineMode;
 use crate::semi::ty::{BigIntTy, CellKind, PtrKind};
@@ -382,22 +382,12 @@ Extent: u64 = {
 };
 
 /// A qualified record-type path with an optional turbofish
-/// (`pkg::m::Cell::<u64>`), factored into one recursive production so the
-/// grammar stays LR(1): after each `::` the next token — an identifier vs
-/// `<` — decides between another path segment and the type-argument list.
-TyPathArgs: (NameId, Vec<TyId>) = <first:SegName> <tail:TyPathArgsTail> => {
-    let (rest, args) = tail;
-    (tables.name(&format!("{first}{rest}")), args)
-};
-
-TyPathArgsTail: (String, Vec<TyId>) = {
-    => (String::new(), Vec::new()),
-    "::" <seg:SegName> <tail:TyPathArgsTail> => {
-        let (rest, args) = tail;
-        (format!("::{seg}{rest}"), args)
-    },
-    "::" "<" <tys:CommaPlus<Ty>> ">" => (String::new(), tys),
-};
+/// (`pkg::m::Cell::<u64>`). It does not use [`QPath`]: only the token after a
+/// `::` (an identifier or `<`) decides between another path segment and the
+/// type-argument list.
+TyPathArgs: (PathId, Vec<TyId>) =
+    <first:SegName> <rest:("::" <SegName>)*> <args:("::" "<" <CommaPlus<Ty>> ">")?>
+    => (tables.path(first, &rest), args.unwrap_or_default());
 
 Cap: raw::Cap = {
     => raw::Cap::None,
@@ -579,7 +569,7 @@ ConstScalar: ConstScalar = {
 
 /// A qualified record path, `a::b::Name`, as a constant record value names
 /// its record.
-QPath: NameId = <first:SegName> <rest:("::" <SegName>)*> => tables.path(first, &rest);
+QPath: PathId = <first:SegName> <rest:("::" <SegName>)*> => tables.path(first, &rest);
 
 /// A constant value, spelled as in HIR: a scalar, a sequence with its
 /// element type (`ConstSeq[1, 2] : ConstSeq<i64>`), or a record value as

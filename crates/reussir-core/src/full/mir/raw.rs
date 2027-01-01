@@ -15,8 +15,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ir_binary;
-use crate::ir_table::{NameId, Tables, TokenId, TyId};
+use crate::ir_binary::{self, table::ProgramTables};
+use crate::ir_table::{NameId, PathId, Tables, TokenId, TyId};
 
 /// A byte-offset span, file-local (the file is carried at the item level).
 pub type Span = (u32, u32);
@@ -37,10 +37,10 @@ pub struct Program {
     pub tables: Tables<Ty>,
     pub drop_order: Option<crate::drop_order::DropOrder>,
     pub files: Vec<FileEntry>,
-    pub records: Vec<RecordDecl>,
-    pub funcs: Vec<Func>,
     pub trampolines: Vec<Tramp>,
     pub transforms: Vec<Transform>,
+    pub records: Vec<RecordDecl>,
+    pub funcs: Vec<Func>,
     pub ffi_imports: Vec<FfiImport>,
     pub ffi_textures: Vec<FfiTexture>,
     pub ffi_rc_glue: Vec<FfiRcGlue>,
@@ -124,6 +124,24 @@ pub enum DefCap {
 }
 
 impl Program {
+    /// Write the body of a binary file: the [`ProgramTables`], and then all other
+    /// parts as one `postcard` value.
+    pub fn write(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        ProgramTables::write(&mut out, &self.tables);
+        out.extend(ir_binary::to_bytes(self));
+        out
+    }
+
+    pub fn read(mut body: &[u8]) -> Result<Self, ir_binary::Error> {
+        let tables = ProgramTables::read(&mut body)?;
+        let program: Self = ir_binary::from_bytes(body)?;
+        Ok(Self {
+            tables: tables.decode(program.tables.strings)?,
+            ..program
+        })
+    }
+
     /// Partition a flat item list into a [`Program`].
     pub fn from_items(
         drop_order: Option<crate::drop_order::DropOrder>,
@@ -267,7 +285,7 @@ pub enum Ty {
     /// `[cap] path<args>` — a regional/value record type.
     Record {
         cap: Cap,
-        path: NameId,
+        path: PathId,
         args: Vec<TyId>,
     },
     Closure {
@@ -395,7 +413,7 @@ pub enum ConstValue {
         elems: Vec<ConstValue>,
     },
     Record {
-        path: NameId,
+        path: PathId,
         variant: Option<usize>,
         #[serde(with = "ir_binary::nested")]
         fields: Vec<ConstValue>,

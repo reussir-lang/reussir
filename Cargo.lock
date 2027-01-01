@@ -3575,6 +3575,7 @@ dependencies = [
  "stumpalo",
  "thiserror 2.0.18",
  "walkdir",
+ "xxhash-rust",
 ]
 
 [[package]]

@@ -9,7 +9,9 @@
 //! | 24..56 | the BLAKE3 hash of all other bytes of the file |
 //! | 56.. | the header, then the body |
 //!
-//! The numbers are little-endian. The header and the body are `postcard` values.
+//! The numbers are little-endian. The header is a `postcard` value. The body of
+//! HIR and of a package interface is in [`crate::semi::hir::interface`], and the
+//! one of MIR in [`crate::full::mir::raw::Program::write`].
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -17,6 +19,8 @@ use std::ops::Range;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+
+pub mod table;
 
 /// The version of the layout and of the content of the body.
 pub const BINARY_FORMAT: u32 = 1;
@@ -75,6 +79,8 @@ pub enum Error {
     Checksum,
     #[error("the binary IR file has invalid content: {0}")]
     Content(#[from] postcard::Error),
+    #[error("the binary IR file has a table that is not valid")]
+    Table,
 }
 
 /// Whether `bytes` start as a binary IR file.
@@ -85,19 +91,12 @@ pub fn is_binary(bytes: &[u8]) -> bool {
 /// Read the header. `bytes` can end after the header, so this function does not
 /// compare the checksum.
 pub fn read_header(bytes: &[u8]) -> Result<Header, Error> {
-    from_all_bytes(split(bytes)?.header)
+    from_bytes(split(bytes)?.header)
 }
 
 /// Write a file.
-///
-/// # Panics
-///
-/// If the `Serialize` implementation of `T` gives an error. A derived one has
-/// no errors.
-pub fn encode<T: Serialize>(header: &Header, program: &T) -> Vec<u8> {
-    span::reset();
+pub fn encode(header: &Header, body: &[u8]) -> Vec<u8> {
     let header = to_bytes(header);
-    let body = to_bytes(program);
     let header_len = u32::try_from(header.len()).expect("the header is shorter than 4 GiB");
 
     let mut file = Vec::with_capacity(CHECKSUM.end + header.len() + body.len());
@@ -113,8 +112,8 @@ pub fn encode<T: Serialize>(header: &Header, program: &T) -> Vec<u8> {
     file
 }
 
-/// Read a complete file.
-pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<(Header, T), Error> {
+/// Read the header and the body of a complete file.
+pub fn decode(bytes: &[u8]) -> Result<(Header, &[u8]), Error> {
     let parts = split(bytes)?;
     match (parts.body.len() as u64).cmp(&parts.body_len) {
         Ordering::Less => return Err(Error::CutShort),
@@ -124,8 +123,7 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<(Header, T), Error> {
     if parts.checksum != checksum(bytes) {
         return Err(Error::Checksum);
     }
-    span::reset();
-    Ok((from_all_bytes(parts.header)?, from_all_bytes(parts.body)?))
+    Ok((from_bytes(parts.header)?, parts.body))
 }
 
 /// The parts of a file, before the checks of the body length and the checksum.
@@ -146,7 +144,7 @@ fn split(bytes: &[u8]) -> Result<Parts<'_>, Error> {
         .split_at_checked(header_len as usize)
         .ok_or(Error::CutShort)?;
     if format != BINARY_FORMAT {
-        let Header { producer, .. } = from_all_bytes(header)?;
+        let Header { producer, .. } = from_bytes(header)?;
         return Err(Error::UnsupportedFormat { format, producer });
     }
     Ok(Parts {
@@ -163,12 +161,20 @@ fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], Error> {
     Ok(*first)
 }
 
-fn to_bytes<T: Serialize>(value: &T) -> Vec<u8> {
+/// Encode a value that [`from_bytes`] can decode alone.
+///
+/// # Panics
+///
+/// If the `Serialize` implementation of `T` gives an error. A derived one has
+/// no errors.
+pub fn to_bytes<T: Serialize>(value: &T) -> Vec<u8> {
+    span::reset();
     postcard::to_stdvec(value).expect("a derived `Serialize` has no errors")
 }
 
 /// Decode a value that uses all of `bytes`.
-fn from_all_bytes<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
+pub fn from_bytes<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
+    span::reset();
     match postcard::take_from_bytes(bytes)? {
         (value, []) => Ok(value),
         _ => Err(Error::ExtraBytes),
@@ -185,7 +191,7 @@ fn checksum(file: &[u8]) -> blake3::Hash {
 /// `#[serde(with)]` for a source span.
 ///
 /// The form is the length plus one, then the difference between the start and
-/// the start of the span before it in the file. No span is a zero.
+/// the start of the span before it in the same value. No span is a zero.
 pub mod span {
     use std::cell::Cell;
 
@@ -426,11 +432,20 @@ mod tests {
         }
     }
 
+    fn file() -> Vec<u8> {
+        encode(&header(), &to_bytes(&program()))
+    }
+
+    fn read(file: &[u8]) -> Result<(Header, Program), Error> {
+        let (header, body) = decode(file)?;
+        Ok((header, from_bytes(body)?))
+    }
+
     #[test]
     fn program_round_trips() {
-        let file = encode(&header(), &program());
+        let file = file();
         assert!(is_binary(&file));
-        assert_eq!(decode(&file).unwrap(), (header(), program()));
+        assert_eq!(read(&file).unwrap(), (header(), program()));
 
         let body_len = to_bytes(&program()).len();
         let without_body = &file[..file.len() - body_len];
@@ -439,8 +454,8 @@ mod tests {
 
     #[test]
     fn damaged_files_are_errors() {
-        let file = encode(&header(), &program());
-        let is_error = |bytes: &[u8]| decode::<Program>(bytes).is_err();
+        let file = file();
+        let is_error = |bytes: &[u8]| read(bytes).is_err();
         for len in 0..file.len() {
             assert!(is_error(&file[..len]), "cut to {len} bytes");
         }
@@ -450,17 +465,17 @@ mod tests {
             assert!(is_error(&changed), "changed byte {at}");
         }
         let longer = [file.as_slice(), &[0]].concat();
-        assert!(matches!(decode::<Program>(&longer), Err(Error::ExtraBytes)));
+        assert!(matches!(read(&longer), Err(Error::ExtraBytes)));
     }
 
     #[test]
     fn a_different_format_names_the_producer() {
-        let mut file = encode(&header(), &program());
+        let mut file = file();
         file[8..12].copy_from_slice(&(BINARY_FORMAT + 1).to_le_bytes());
         let message = "binary IR format 2 from `rrc 0.1.0` is not supported \
                        (this compiler reads format 1)";
         assert_eq!(read_header(&file).unwrap_err().to_string(), message);
-        let error = decode::<Program>(&file).unwrap_err();
+        let error = decode(&file).unwrap_err();
         assert_eq!(error.to_string(), message);
     }
 
@@ -478,9 +493,9 @@ mod tests {
         }
         let leaf = expr(Kind::Seq(Vec::new()), None);
         let deep = (0..DEPTH).fold(leaf, |node, _| expr(Kind::Not(node), None));
-        let file = encode(&header(), &deep);
+        let bytes = to_bytes(&deep);
         assert_eq!(depth(deep), DEPTH);
-        assert_eq!(depth(decode(&file).unwrap().1), DEPTH);
+        assert_eq!(depth(from_bytes(&bytes).unwrap()), DEPTH);
     }
 
     #[test]
@@ -497,7 +512,7 @@ mod tests {
 
         // The form of an integer is the one of an `i64`.
         let read_float =
-            |mantissa: i64, exp10: i64| from_all_bytes::<FloatLit>(&to_bytes(&(mantissa, exp10)));
+            |mantissa: i64, exp10: i64| from_bytes::<FloatLit>(&to_bytes(&(mantissa, exp10)));
         assert_eq!(read_float(25, -1).unwrap(), parse_float("2.5"));
         assert!(read_float(250, -2).is_err());
         assert!(read_float(0, 1).is_err());

@@ -6,22 +6,25 @@
 //! may mention generics (`$n`). A fully elaborated HIR has no inference
 //! holes, so the textual form does not represent them.
 //!
-//! Names, types and string tokens are in the tables of the [`Program`]; the
+//! Names, paths, types and string literals are in the tables of the [`Program`]; the
 //! rest of the tree refers to them by position.
 
 pub use crate::full::mir::raw::{
     ArithOp, Cap, CmpOp, FileEntry, FloatLit, Integer, Span, char_scalar, float_lit,
     float_path_segs, small_u32, small_u64, small_usize,
 };
-pub use crate::ir_table::{NameId, TableBuilder, Tables, TokenId, TyId};
+pub use crate::ir_table::{NameId, PathId, TableBuilder, Tables, TokenId, TyId};
 
 use serde::{Deserialize, Serialize};
 
 use crate::ir_binary;
+use crate::ir_table::position;
 use crate::semi::hir::InlineMode;
 
 /// The whole HIR program: enough to resume into monomorphization — the record
 /// declarations and trampoline roots mono needs, plus the elaborated functions.
+/// The serialized form does not have the items, because a file has them in tables
+/// ([`super::interface`]).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Program {
     pub tables: Tables<Ty>,
@@ -33,14 +36,25 @@ pub struct Program {
     #[serde(skip)]
     pub header: Option<InterfaceHeader>,
     pub files: Vec<FileEntry>,
-    pub records: Vec<Record>,
     pub trampolines: Vec<Tramp>,
     pub transforms: Vec<Transform>,
     pub ffi_preludes: Vec<FfiPrelude>,
+    #[serde(skip)]
+    pub records: Vec<Record>,
+    #[serde(skip)]
     pub funcs: Vec<Func>,
+    /// The bodies of the functions.
+    #[serde(skip)]
+    pub bodies: Vec<FuncBody>,
+    #[serde(skip)]
     pub traits: Vec<TraitItem>,
+    #[serde(skip)]
     pub impls: Vec<ImplItem>,
 }
+
+/// The position of a body in [`Program::bodies`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BodyId(pub u32);
 
 /// A trait declaration item. `generics[0]` is the implicit `Self` binder.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -53,11 +67,11 @@ pub struct TraitItem {
     /// `#[sealed]`: no user impls; the compiler provides them.
     pub sealed: bool,
     pub is_pub: bool,
-    pub path: NameId,
+    pub path: PathId,
     pub generics: Vec<Generic>,
     /// Super-trait references: qualified path + full argument list
     /// (`args[0]` = `Self`).
-    pub supers: Vec<(NameId, Vec<TyId>)>,
+    pub supers: Vec<(PathId, Vec<TyId>)>,
     pub types: Vec<TraitTypeItem>,
     pub consts: Vec<TraitConstItem>,
     pub methods: Vec<TraitMethodItem>,
@@ -93,7 +107,7 @@ pub enum ConstValue {
         elems: Vec<ConstValue>,
     },
     Record {
-        path: NameId,
+        path: PathId,
         variant: Option<usize>,
         #[serde(with = "ir_binary::nested")]
         fields: Vec<ConstValue>,
@@ -134,11 +148,11 @@ pub struct ImplItem {
     pub span: Option<Span>,
     pub file: Option<u32>,
     pub generics: Vec<Generic>,
-    pub trait_path: NameId,
+    pub trait_path: PathId,
     pub args: Vec<TyId>,
     pub types: Vec<(NameId, TyId)>,
     pub consts: Vec<(NameId, ConstValue)>,
-    pub methods: Vec<NameId>,
+    pub methods: Vec<PathId>,
 }
 
 /// The `.rri` header: format integer, the package the interface describes,
@@ -161,7 +175,7 @@ pub enum Item {
     Tramp(Tramp),
     Transform(Transform),
     FfiPrelude(FfiPrelude),
-    Func(Func),
+    Func(Func, Option<FuncBody>),
     Trait(TraitItem),
     Impl(ImplItem),
 }
@@ -183,6 +197,7 @@ impl Program {
             transforms: Vec::new(),
             ffi_preludes: Vec::new(),
             funcs: Vec::new(),
+            bodies: Vec::new(),
             traits: Vec::new(),
             impls: Vec::new(),
         };
@@ -194,7 +209,14 @@ impl Program {
                 Item::Tramp(t) => p.trampolines.push(t),
                 Item::Transform(t) => p.transforms.push(t),
                 Item::FfiPrelude(f) => p.ffi_preludes.push(f),
-                Item::Func(f) => p.funcs.push(f),
+                Item::Func(mut f, body) => {
+                    f.body = body.map(|body| {
+                        let id = BodyId(position(p.bodies.len()));
+                        p.bodies.push(body);
+                        id
+                    });
+                    p.funcs.push(f);
+                }
                 Item::Trait(t) => p.traits.push(t),
                 Item::Impl(i) => p.impls.push(i),
             }
@@ -234,7 +256,7 @@ pub struct Record {
     pub placement: Option<String>,
     pub launch: Option<crate::launch::LaunchConfig>,
     pub kind: RecordKind,
-    pub path: NameId,
+    pub path: PathId,
     pub generics: Vec<Generic>,
     pub body: RecordBody,
 }
@@ -289,7 +311,7 @@ pub struct Tramp {
     pub file: Option<u32>,
     pub abi: NameId,
     pub name: NameId,
-    pub target: NameId,
+    pub target: PathId,
     pub ty_args: Vec<TyId>,
 }
 
@@ -318,18 +340,17 @@ pub struct Func {
     pub is_pub: bool,
     pub regional: bool,
     pub kernel: bool,
-    pub path: NameId,
+    pub path: PathId,
     pub generics: Vec<Generic>,
     pub params: Vec<Param>,
     pub ret: TyId,
-    pub body: FuncBody,
+    /// A declaration has no body.
+    pub body: Option<BodyId>,
 }
 
 /// A function's body in the HIR form.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum FuncBody {
-    /// A declaration (`;`).
-    None,
     /// An elaborated expression body.
     Expr(Expr),
     /// An `#[ffi(import)]` foreign body (`= ffi "...";`).
@@ -340,7 +361,6 @@ pub enum FuncBody {
 /// (and so must be instantiated regionally).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Generic {
-    pub id: u32,
     pub regional: bool,
     /// The binder's source name (`$0 (T)`), carried so `[:T:]` placeholders
     /// in foreign bodies still resolve when an imported generic
@@ -349,7 +369,7 @@ pub struct Generic {
     pub name: Option<NameId>,
     /// The trait paths of the binder's serialized bounds
     /// (`$0 (T): Num + Sync`). Empty in dumps that predate bounds.
-    pub bounds: Vec<NameId>,
+    pub bounds: Vec<PathId>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -383,7 +403,7 @@ pub enum Ty {
     Arc(TyId),
     Record {
         cap: Cap,
-        path: NameId,
+        path: PathId,
         args: Vec<TyId>,
     },
     Closure {
@@ -418,11 +438,13 @@ pub enum Ty {
         elem: TyId,
         dims: Vec<u64>,
     },
+    /// The position of a type parameter in the list of its item. The list of a
+    /// trait method comes after the list of the trait.
     Generic(u32),
     /// An associated type: the trait's qualified path and full argument
     /// list (`args[0]` is the implementing type), then the type's name.
     Assoc {
-        path: NameId,
+        path: PathId,
         args: Vec<TyId>,
         name: NameId,
     },
@@ -530,34 +552,34 @@ pub enum Kind {
         value: Expr,
     },
     Launch {
-        path: NameId,
+        path: PathId,
         ty_args: Vec<TyId>,
         args: Vec<Expr>,
     },
     FuncCall {
         regional: bool,
-        path: NameId,
+        path: PathId,
         ty_args: Vec<TyId>,
         args: Vec<Expr>,
     },
     TraitCall {
-        path: NameId,
+        path: PathId,
         method: u32,
         ty_args: Vec<TyId>,
         args: Vec<Expr>,
     },
     TraitConst {
-        path: NameId,
+        path: PathId,
         ty_args: Vec<TyId>,
         name: NameId,
     },
     CompoundCall {
-        path: NameId,
+        path: PathId,
         ty_args: Vec<TyId>,
         args: Vec<Expr>,
     },
     VariantCall {
-        path: NameId,
+        path: PathId,
         ty_args: Vec<TyId>,
         variant: usize,
         args: Vec<Expr>,

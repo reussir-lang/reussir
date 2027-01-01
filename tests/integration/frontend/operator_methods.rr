@@ -11,7 +11,7 @@
 fn twice<T: Num>(a: T) -> T { a + a }
 
 // HIR-LABEL: fn #opposite
-// HIR: trait#Neg::<$1>#0(v0 : $1)
+// HIR: trait#Neg::<$0>#0(v0 : $0)
 fn opposite<T: Num + Neg>(a: T) -> T { -a }
 
 // The methods are callable by name.

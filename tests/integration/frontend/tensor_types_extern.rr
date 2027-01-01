@@ -10,7 +10,7 @@
 // RUN: echo 'pub fn bad() { dep::scalar<str>() }' > %t.bad.rr
 // RUN: %not %rrc %t.bad.rr --package-name app --extern dep=%t.rri --emit mir -o - 2>&1 | %FileCheck %s --check-prefix=BAD
 // RRI-DAG: : Tensor<[$0; 4]>
-// RRI-DAG: : Tensor<$1>
+// RRI-DAG: : Tensor<$0>
 // MIR-DAG: : Tensor<[i32; 4]>
 // MIR-DAG: : Tensor<f32>
 // BAD: this instantiation grounds a tensor whose element must be a supported
