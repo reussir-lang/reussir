@@ -1,0 +1,25 @@
+// A record that occurs only as the element of a constant sequence, or only in
+// a field of such an element, has a layout.
+
+// RUN: %rrc %s --emit mir --ir-format text --no-source-locations -o %t.mir
+// RUN: %FileCheck %s < %t.mir
+// RUN: %rrc %s --emit obj -o %t.o
+// RUN: %rrc %t.mir --emit obj -o %t.via.o
+
+pub struct [value] Tile { n: i64 }
+pub enum [value] Shape { Point, Line(Edge) }
+pub struct [value] Edge { n: i64 }
+pub struct [value] Row { shapes: ConstSeq<Shape> }
+
+// CHECK-DAG: : value struct #Tile { "n": i64 };
+// CHECK-DAG: : value enum #Shape {
+// CHECK-DAG: : value struct #Edge { "n": i64 };
+
+pub fn tiles() -> u64 {
+    let tiles: ConstSeq<Tile> = [Tile { n: 8 }, Tile { n: 9 }];
+    core::intrinsic::const_seq::len(tiles)
+}
+
+pub fn shapes(row: Row) -> u64 {
+    core::intrinsic::const_seq::len(row.shapes)
+}
