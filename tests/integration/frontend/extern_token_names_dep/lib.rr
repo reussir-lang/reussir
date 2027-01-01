@@ -1,0 +1,10 @@
+mod v1;
+
+#[inline]
+pub fn i1(x: i64) -> i64 { x + 1 }
+
+#[inline]
+pub fn i2(x: i64) -> i64 { x + 2 }
+
+#[inline]
+pub fn call_first(x: i64) -> i64 { i1(x) }

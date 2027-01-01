@@ -10,7 +10,7 @@
 use std::borrow::Cow;
 use crate::surface::CtorForm;
 
-use crate::ir_lex::{LexError, Token};
+use crate::ir_lex::{LexError, Token, number};
 use crate::literal::{FloatLit, Integer};
 use crate::semi::hir::raw::{self, NameId, PathId, TokenId, TyId};
 use crate::semi::const_eval::ConstScalar;
@@ -419,19 +419,21 @@ Name: &'input str = {
     // Scalar-type spellings: a builtin-impl member path names its scalar
     // head (`std::hash::Hash::u64::hash`), and those segments lex as type
     // tokens rather than idents.
-    <w:"ints"> => raw::signed_segment(w),
-    <w:"intu"> => raw::unsigned_segment(w),
-    <w:"fp"> => raw::fp_segment(w),
+    <w:"ints"> => w,
+    <w:"intu"> => w,
+    <w:"fp"> => w,
+    "bf16" => "bf16",
     "bool" => "bool",
     "str" => "str",
     "char" => "char",
 };
 
-/// A path segment or a trait method name. Every IR keyword is unambiguous
-/// in these positions, and a source name may spell one (`Selection::apply`),
-/// so the printer emits it bare.
+/// A path segment or a trait method name. Every IR keyword and variable is
+/// unambiguous in these positions, and a source name may spell one
+/// (`Selection::apply`, `api::v1`), so the printer emits it bare.
 SegName: &'input str = {
     <name:Name> => name,
+    <v:"var"> => v,
     "NonNull" => "NonNull",
     "Null" => "Null",
     "apply" => "apply",
@@ -488,7 +490,11 @@ Body: Option<raw::FuncBody> = {
     "=" "ffi" <b:"quoted"> ";" => Some(raw::FuncBody::Ffi(b.into_owned())),
 };
 
-Param: raw::Param = <var:"var"> "(" <name:DebugName> ")" ":" <ty:Ty>
+/// A local variable, `v<id>`.
+#[inline]
+Var: u32 = <l:@L> <v:"var"> =>? Ok(number(l, v)?);
+
+Param: raw::Param = <var:Var> "(" <name:DebugName> ")" ":" <ty:Ty>
     => raw::Param { var, name: tables.name(&name), ty };
 
 // ----- types -----
@@ -497,9 +503,9 @@ Ty: TyId = <ty:TyEntry> => tables.ty(ty);
 
 /// One entry of the type table. The types in it are in the table already.
 TyEntry: raw::Ty = {
-    <w:"ints"> => raw::Ty::Signed(w),
-    <w:"intu"> => raw::Ty::Unsigned(w),
-    <w:"fp"> => raw::Ty::Ieee(w),
+    <l:@L> <w:"ints"> =>? Ok(raw::Ty::Signed(number(l, w)?)),
+    <l:@L> <w:"intu"> =>? Ok(raw::Ty::Unsigned(number(l, w)?)),
+    <l:@L> <w:"fp"> =>? Ok(raw::Ty::Ieee(number(l, w)?)),
     "bf16" => raw::Ty::BFloat16,
     "bool" => raw::Ty::Bool,
     "str" => raw::Ty::Str,
@@ -631,7 +637,7 @@ Block: raw::Expr = {
 /// block (a `Seq`) are the structural exceptions whose type is not printed.
 Expr: raw::Expr = {
     <a:Atom> ":" <t:Ty> <sp:Span?> => raw::Expr::new(a, t).with_span(sp),
-    "let" <sp:Span?> <var:"var"> "(" <name:DebugName> <nsp:Span?> ")" "=" <value:Expr>
+    "let" <sp:Span?> <var:Var> "(" <name:DebugName> <nsp:Span?> ")" "=" <value:Expr>
         => raw::Expr::new(
             raw::Kind::Let { var, name: tables.name(&name), name_span: nsp, value },
             tables.ty(raw::Ty::Unit),
@@ -640,7 +646,7 @@ Expr: raw::Expr = {
 };
 
 Atom: raw::Kind = {
-    "while" "[" <state:"var"> "=" <initial:Expr> "]" "(" <condition:Expr> ")" "{" <body:Block> "}" => raw::Kind::While { state, initial, condition, body },
+    "while" "[" <state:Var> "=" <initial:Expr> "]" "(" <condition:Expr> ")" "{" <body:Block> "}" => raw::Kind::While { state, initial, condition, body },
     "(" <first:Expr> "," <rest:Comma<Expr>> ")" => {
         let mut fields = vec![first]; fields.extend(rest); raw::Kind::Tuple(fields)
     },
@@ -651,7 +657,7 @@ Atom: raw::Kind = {
     "char" "#" <c:"int"> => raw::Kind::ConstChar(raw::char_scalar(&c)),
     <w:StrWords> => raw::Kind::GlobalStr(w),
     "ConstSeq" "[" <elems:Comma<ConstValue>> "]" => raw::Kind::ConstSeq(elems),
-    <v:"var"> => raw::Kind::Var(v),
+    <v:Var> => raw::Kind::Var(v),
     "poison" => raw::Kind::Poison,
     "-" "(" <e:Expr> ")" => raw::Kind::Negate(e),
     "!" "(" <e:Expr> ")" => raw::Kind::Not(e),
@@ -694,7 +700,7 @@ Atom: raw::Kind = {
     "match" <s:Expr> "{" <t:Tree> "}" => raw::Kind::Match(s, Box::new(t)),
 };
 
-ClosureParam: (u32, TyId) = <v:"var"> ":" <t:Ty> => (v, t);
+ClosureParam: (u32, TyId) = <v:Var> ":" <t:Ty> => (v, t);
 
 // ----- decision trees -----
 
@@ -734,7 +740,7 @@ PathSeg: Vec<u32> = {
 
 Bindings: Vec<raw::Binding> = <Binding*>;
 
-Binding: raw::Binding = <v:"var"> "=" <p:PatRef> => (v, p);
+Binding: raw::Binding = <v:Var> "=" <p:PatRef> => (v, p);
 
 // A string-literal tag: all four `StringToken` words, `#`-separated.
 StrWords: TokenId = "str" "#" <w0:"int"> "#" <w1:"int"> "#" <w2:"int"> "#" <w3:"int">
@@ -792,11 +798,11 @@ extern {
     enum Token<'input> {
         "int" => Token::Int(<Integer>),
         "float" => Token::Float(<&'input str>),
-        "var" => Token::Var(<u32>),
+        "var" => Token::Var(<&'input str>),
         "generic" => Token::Generic(<u32>),
-        "ints" => Token::IntS(<u16>),
-        "intu" => Token::IntU(<u16>),
-        "fp" => Token::Fp(<u16>),
+        "ints" => Token::IntS(<&'input str>),
+        "intu" => Token::IntU(<&'input str>),
+        "fp" => Token::Fp(<&'input str>),
         "ident" => Token::Ident(<&'input str>),
         "bindings" => Token::Bindings,
         "drop_order" => Token::DropOrder,
