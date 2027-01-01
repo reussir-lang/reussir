@@ -1,13 +1,15 @@
 //! Rectangular host/device shard transfers using XLA padded physical tiles. Backend downloads use dense
 //! temporary storage because PJRT plugins need not support strided downloads.
 use super::{Buffer, Error, Result, context, layout::Layout};
+use smallvec::{SmallVec, smallvec};
 use std::{ffi::c_void, mem::MaybeUninit};
 
+type Shape<T> = SmallVec<[T; 8]>;
 pub(super) struct Shard {
-    pub dims: Vec<i64>,
-    global: Vec<usize>,
-    origin: Vec<usize>,
-    valid: Vec<usize>,
+    pub dims: Shape<i64>,
+    global: Shape<usize>,
+    origin: Shape<usize>,
+    valid: Shape<usize>,
 }
 
 impl Shard {
@@ -16,10 +18,10 @@ impl Shard {
             return Err(Error::local("array transfer shard rank mismatch"));
         }
         let mut result = Self {
-            dims: Vec::new(),
-            global: Vec::new(),
-            origin: Vec::new(),
-            valid: Vec::new(),
+            dims: Shape::with_capacity(global.len()),
+            global: Shape::with_capacity(global.len()),
+            origin: Shape::with_capacity(global.len()),
+            valid: Shape::with_capacity(global.len()),
         };
         for ((&size, &count), &coordinate) in global.iter().zip(counts).zip(coordinates) {
             if size < 0 || count <= 0 || coordinate < 0 || coordinate >= count {
@@ -72,15 +74,17 @@ impl Shard {
     }
 
     fn bytes(dims: impl Iterator<Item = usize>, element_bytes: usize) -> Result<usize> {
-        let dims: Vec<_> = dims.collect();
         if element_bytes == 0 {
             return Err(Error::local("array transfer element size must be positive"));
         }
-        if dims.contains(&0) {
-            return Ok(0);
+        let mut total = Some(element_bytes);
+        for d in dims {
+            if d == 0 {
+                return Ok(0);
+            }
+            total = total.and_then(|b| b.checked_mul(d));
         }
-        dims.into_iter()
-            .try_fold(element_bytes, usize::checked_mul)
+        total
             .filter(|&bytes| bytes <= isize::MAX as usize)
             .ok_or_else(|| Error::local("array transfer byte size overflow"))
     }
@@ -92,18 +96,40 @@ impl Shard {
             .any(|(&valid, &physical)| valid as i64 != physical)
     }
 
-    // Decode a physical row, rejecting rows wholly outside the logical domain.
-    // The final coordinate stays zero; the caller copies the valid row prefix.
-    fn row_coordinates(&self, mut row: usize, indices: &mut [usize]) -> bool {
-        let rank = self.dims.len();
-        for dim in (0..rank.saturating_sub(1)).rev() {
-            indices[dim] = row % self.dims[dim] as usize;
-            row /= self.dims[dim] as usize;
-            if indices[dim] >= self.valid[dim] {
-                return false;
-            }
+    // Returns the global byte offset when this tile is unpadded and contiguous.
+    fn direct_byte_offset(&self, eb: usize) -> Option<usize> {
+        let (mut multi, mut off) = (false, 0usize);
+        for ((&v, &g), &o) in self.valid.iter().zip(&self.global).zip(&self.origin) {
+            (!multi || v == g).then_some(())?;
+            multi |= v > 1;
+            off = off.checked_mul(g)?.checked_add(o)?;
         }
-        true
+        (!self.valid.contains(&0) && !self.needs_padding()).then(|| off.checked_mul(eb))?
+    }
+
+    fn outer_strides(dims: impl DoubleEndedIterator<Item = usize>, eb: usize) -> Shape<usize> {
+        let (mut it, mut strides) = (dims.rev(), Shape::new());
+        let mut stride = it.next().unwrap_or(1) * eb;
+        for dim in it {
+            strides.push(stride);
+            stride *= dim;
+        }
+        strides.reverse();
+        strides
+    }
+
+    // Advances valid outer row coordinates and adjusts tracked byte offsets.
+    fn advance_outer(&self, idx: &mut [usize], offs: &mut [(&mut usize, &[usize])]) -> bool {
+        for d in (0..self.dims.len().saturating_sub(1)).rev() {
+            if idx[d] + 1 < self.valid[d] {
+                idx[d] += 1;
+                offs.iter_mut().for_each(|(o, s)| **o += s[d]);
+                return true;
+            }
+            offs.iter_mut().for_each(|(o, s)| **o -= idx[d] * s[d]);
+            idx[d] = 0;
+        }
+        false
     }
 
     /// Pack an edge tile into zero-initialized dense physical storage. `data`
@@ -120,17 +146,19 @@ impl Shard {
                 "array transfer requires source data and one stride per dimension",
             ));
         }
-        let mut packed = vec![0; bytes];
         if self.valid.contains(&0) {
-            return Ok(packed);
+            return Ok(vec![0; bytes]);
         }
         let row_bytes = self.dims.last().copied().unwrap_or(1) as usize * element_bytes;
         let valid_columns = self.valid.last().copied().unwrap_or(1);
-        let mut indices = vec![0; self.dims.len()];
-        for (row, output) in packed.chunks_exact_mut(row_bytes).enumerate() {
-            if !self.row_coordinates(row, &mut indices) {
-                continue;
-            }
+        let valid_bytes = valid_columns * element_bytes;
+        let phys = Self::outer_strides(self.dims.iter().map(|&d| d as usize), element_bytes);
+        let (mut packed, mut dst, mut cursor) = (Vec::<u8>::with_capacity(bytes), 0, 0);
+        let out = packed.as_mut_ptr();
+        let zero = |at, n| (n > 0).then(|| unsafe { out.add(at).write_bytes(0, n) });
+        let mut indices: Shape<usize> = smallvec![0; self.dims.len()];
+        loop {
+            zero(cursor, dst - cursor);
             let offset = self
                 .origin
                 .iter()
@@ -160,12 +188,20 @@ impl Shard {
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         data.cast::<u8>().offset(source_offset),
-                        output[column * copy_bytes..].as_mut_ptr(),
+                        out.add(dst + column * copy_bytes),
                         copy_bytes,
                     );
                 }
             }
+            zero(dst + valid_bytes, row_bytes - valid_bytes);
+            cursor = dst + row_bytes;
+            if !self.advance_outer(&mut indices, &mut [(&mut dst, &phys)]) {
+                break;
+            }
         }
+        zero(cursor, bytes - cursor);
+        // The loop above copies or zeroes every byte in 0..bytes.
+        unsafe { packed.set_len(bytes) };
         Ok(packed)
     }
 
@@ -183,29 +219,24 @@ impl Shard {
         if self.valid.contains(&0) {
             return Ok(());
         }
-        let rank = self.dims.len();
-        let row_bytes = self.dims.last().copied().unwrap_or(1) as usize * element_bytes;
         let valid_bytes = self.valid.last().copied().unwrap_or(1) * element_bytes;
-        let mut indices = vec![0; rank];
-        for (row, values) in source.chunks_exact(row_bytes).enumerate() {
-            if !self.row_coordinates(row, &mut indices) {
-                continue;
-            }
-            let mut offset = self.origin.last().copied().unwrap_or(0);
-            let mut stride = self.global.last().copied().unwrap_or(1);
-            for dim in (0..rank.saturating_sub(1)).rev() {
-                offset += (self.origin[dim] + indices[dim]) * stride;
-                stride *= self.global[dim];
-            }
-            let start = offset * element_bytes;
+        let s_st = Self::outer_strides(self.dims.iter().map(|&d| d as usize), element_bytes);
+        let d_st = Self::outer_strides(self.global.iter().copied(), element_bytes);
+        let mut idx: Shape<usize> = smallvec![0; self.dims.len().saturating_sub(1)];
+        let (mut src, f) = (0usize, |a, (&o, &g)| a * g + o);
+        let mut start = self.origin.iter().zip(&self.global).fold(0, f) * element_bytes;
+        loop {
             // Padding is never copied into host storage, which may remain
             // uninitialized outside the tiles already gathered.
             unsafe {
                 std::ptr::copy_nonoverlapping(
-                    values.as_ptr(),
+                    source[src..src + valid_bytes].as_ptr(),
                     destination[start..start + valid_bytes].as_mut_ptr().cast(),
                     valid_bytes,
                 );
+            }
+            if !self.advance_outer(&mut idx, &mut [(&mut src, &s_st), (&mut start, &d_st)]) {
+                break;
             }
         }
         Ok(())
@@ -220,7 +251,7 @@ impl Shard {
     ) -> Result<()> {
         let total = Self::bytes(self.global.iter().copied(), element_bytes)?;
         let bytes = Self::bytes(self.dims.iter().map(|&dim| dim as usize), element_bytes)?;
-        let mut actual = vec![0; self.dims.len()];
+        let mut actual: Shape<i64> = smallvec![0; self.dims.len()];
         let context = context::get()?;
         unsafe {
             buffer.dimensions(context.api, actual.as_mut_ptr(), actual.len())?;
@@ -228,7 +259,7 @@ impl Shard {
         if actual != self.dims {
             return Err(Error::local("array transfer shard shape mismatch"));
         }
-        let order: Vec<_> = (0..self.dims.len() as i64).rev().collect();
+        let order: Shape<i64> = (0..self.dims.len() as i64).rev().collect();
         let layout = Layout::new(&order, &[], &[])?;
         if unsafe { buffer.host_size(Some(&layout))? } != bytes {
             return Err(Error::local("array transfer host byte size mismatch"));
@@ -236,9 +267,17 @@ impl Shard {
         if data.is_null() {
             return Err(Error::local("array transfer destination must be non-null"));
         }
-        let mut staging = vec![0u8; bytes];
+        if self.valid.contains(&0) {
+            return unsafe { buffer.wait_ready() };
+        }
+        if let Some(offset) = self.direct_byte_offset(element_bytes) {
+            return unsafe { buffer.to_host(data.byte_add(offset), bytes, Some(&layout)) };
+        }
+        let mut staging: Vec<u8> = Vec::with_capacity(bytes);
         unsafe {
-            buffer.to_host(staging.as_mut_ptr().cast(), bytes, Some(&layout))?;
+            let dst = staging.spare_capacity_mut().as_mut_ptr().cast();
+            buffer.to_host(dst, bytes, Some(&layout))?;
+            staging.set_len(bytes);
         }
         self.scatter(
             &staging,
@@ -322,7 +361,7 @@ mod tests {
         for a in 0..2 {
             for b in 0..2 {
                 let shard = Shard::new(&[3, 5], &[2, 2], &[a, b]).unwrap();
-                assert_eq!(shard.dims, [2, 3]);
+                assert_eq!(shard.dims.as_slice(), [2, 3]);
                 let packed = unsafe {
                     shard
                         .pack(source.as_ptr().add(14).cast(), &[-5, -1], 1)
@@ -342,8 +381,8 @@ mod tests {
     #[test]
     fn wholly_padded_tiles_never_access_host_data() {
         let shard = Shard::new(&[1, 1], &[4, 4], &[3, 2]).unwrap();
-        assert_eq!(shard.dims, [1, 1]);
-        assert_eq!(shard.origin, [1, 1]);
+        assert_eq!(shard.dims.as_slice(), [1, 1]);
+        assert_eq!(shard.origin.as_slice(), [1, 1]);
         let source = [7u8];
         let packed = unsafe {
             shard
@@ -359,12 +398,12 @@ mod tests {
         assert_eq!(destination, [99]);
         let extreme = Shard::new(&[i64::MAX], &[i64::MAX - 1], &[i64::MAX - 2]).unwrap();
         assert_eq!(extreme.origin[0] as i64, i64::MAX);
-        assert_eq!(extreme.valid, [0]);
+        assert_eq!(extreme.valid.as_slice(), [0]);
     }
 
     #[test]
     fn validates_shapes_sizes_and_signed_offsets() {
-        assert_eq!(Shard::new(&[3], &[2], &[0]).unwrap().dims, [2]);
+        assert_eq!(Shard::new(&[3], &[2], &[0]).unwrap().dims.as_slice(), [2]);
         assert!(Shard::new(&[-2], &[2], &[0]).is_err());
         assert!(Shard::new(&[4], &[0], &[0]).is_err());
         assert!(Shard::new(&[4], &[2], &[2]).is_err());
@@ -377,5 +416,55 @@ mod tests {
                 .is_err()
         );
         assert!(Shard::bytes([usize::MAX, 2].into_iter(), 4).is_err());
+        assert_eq!(Shard::bytes([usize::MAX, 2, 0].into_iter(), 4).unwrap(), 0);
+        assert!(Shard::bytes([0].into_iter(), 0).is_err());
+    }
+
+    #[test]
+    fn direct_offsets_and_3d_uneven_or_high_rank_transfers() {
+        let (c9, i9) = ([2, 1, 1, 1, 1, 1, 1, 1, 1], [1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        for &(g, c, i, eb, expect) in &[
+            (&[][..], &[][..], &[][..], 4, Some(0)),
+            (&[5], &[2], &[1], 4, None),
+            (&[4, 6, 8], &[4, 2, 1], &[2, 1, 0], 1, Some(120)),
+            (&[4, 6, 8], &[2, 2, 1], &[1, 1, 0], 1, None),
+            (&[1, 1], &[4, 4], &[3, 2], 4, None),
+            (&[2; 9], &c9, &i9, 2, Some(512)),
+        ] {
+            assert_eq!(Shard::new(g, c, i).unwrap().direct_byte_offset(eb), expect);
+        }
+        let (src, mut dst): (Vec<u8>, [u8; 45]) = ((1..=45).collect(), [0xEE; 45]);
+        for n in 0..8 {
+            let s = Shard::new(&[3, 3, 5], &[2, 2, 2], &[n / 4, (n / 2) % 2, n % 2]).unwrap();
+            let p = unsafe { s.pack(src.as_ptr().cast(), &[15, 5, 1], 1).unwrap() };
+            let nz: usize = s.valid.iter().product();
+            assert_eq!(p.iter().filter(|&&b| b > 0).count(), nz);
+            s.scatter(&p, uninit_view(&mut dst), 1).unwrap();
+        }
+        assert_eq!(dst, src.as_slice());
+    }
+
+    #[test]
+    #[ignore = "requires REUSSIR_PJRT_PLUGIN pointing to a trusted CPU plugin"]
+    fn download_direct_staged_and_wholly_padded_on_plugin() {
+        let ty = reussir_pjrt_sys::PJRT_Buffer_Type_PJRT_Buffer_Type_S32;
+        let run = |s: &Shard, p: &[u8], out: &mut [i32]| unsafe {
+            let b = Buffer::from_host(0, ty, &s.dims, p.as_ptr().cast(), None, Default::default());
+            let b = b.unwrap();
+            s.download(b, out.as_mut_ptr().cast(), 4).unwrap();
+            b.deallocate().unwrap();
+        };
+        let src: Vec<i32> = (10..25).collect();
+        let (mut direct, mut uneven, mut pad) = ([-1; 15], [-1; 15], [99i32]);
+        for (c, out) in [([3, 1], &mut direct), ([2, 2], &mut uneven)] {
+            for i in 0..c[0] * c[1] {
+                let s = Shard::new(&[3, 5], &c, &[i / c[1], i % c[1]]).unwrap();
+                let p = unsafe { s.pack(src.as_ptr().cast(), &[20, 4], 4).unwrap() };
+                run(&s, &p, out);
+            }
+        }
+        let wp = Shard::new(&[1, 1], &[4, 4], &[3, 2]).unwrap();
+        run(&wp, &777i32.to_ne_bytes(), &mut pad);
+        assert_eq!((&direct[..], &uneven[..], pad), (&src[..], &src[..], [99]));
     }
 }
