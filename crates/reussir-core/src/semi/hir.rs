@@ -376,6 +376,34 @@ pub enum SwitchCases<'tcx> {
     },
 }
 
+impl<'tcx> SwitchCases<'tcx> {
+    /// The trees of the cases, and then the tree for all other values.
+    pub fn trees(&self) -> Vec<&DecisionTree<'tcx>> {
+        match self {
+            Self::Int {
+                cases,
+                ranges,
+                default,
+            } => {
+                let cases = cases.iter().map(|(_, tree)| tree);
+                let ranges = ranges.iter().map(|(_, tree)| tree);
+                cases.chain(ranges).chain([&**default]).collect()
+            }
+            Self::Bool { if_true, if_false } => vec![if_true, if_false],
+            Self::Char { cases, default } => {
+                let cases = cases.iter().map(|(_, tree)| tree);
+                cases.chain([&**default]).collect()
+            }
+            Self::Ctor(trees) => trees.iter().collect(),
+            Self::String { cases, default } => {
+                let cases = cases.iter().map(|(_, tree)| tree);
+                cases.chain([&**default]).collect()
+            }
+            Self::Nullable { non_null, null } => vec![non_null, null],
+        }
+    }
+}
+
 /// A trait item in print-ready form: paths and names pre-rendered. Both the
 /// elaborator (from its `TraitDb`, via [`trait_texts`]) and the HIR-text
 /// parser produce this shape, so one printer serves emission and the

@@ -325,7 +325,7 @@ pub enum Ty {
 }
 
 /// The per-use capability prefix printed before a record type (absent = value).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cap {
     None,
     Flex,
