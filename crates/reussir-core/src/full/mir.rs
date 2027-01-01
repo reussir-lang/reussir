@@ -158,10 +158,8 @@ pub struct Function<'tcx> {
     /// The function is private, but another package can use its symbol (see
     /// [`super::mono::mono_exports`]): it refers to a ground function across
     /// the link, or defines its own copy of a generic instance or an
-    /// `#[inline]` function. In-memory only — computed by one traversal of
-    /// the HIR bodies (elaborated or loaded from a textual dump), never
-    /// serialized; a program re-entered from textual MIR has no generic
-    /// bodies left to witness reachability and defaults to `false`.
+    /// `#[inline]` function. MIR has no generic bodies that show this, so the
+    /// serialized form has the mark `#[mono_exported]`.
     pub mono_exported: bool,
     pub is_regional: bool,
     pub is_kernel: bool,

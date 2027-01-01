@@ -339,7 +339,8 @@ impl<'tcx> Parsed<'tcx> {
             names.insert(g, name);
         }
         for t in &self.traits {
-            for (g, name) in &t.generics {
+            let methods = t.methods.iter().map(|m| &m.generics);
+            for (g, name) in methods.flatten().chain(&t.generics) {
                 names.insert(*g, self.names.intern(name.as_deref().unwrap_or("_")));
             }
         }
@@ -436,6 +437,7 @@ pub fn parse_program<'tcx>(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Parsed<'tcx
         defs: DefTable::new(),
         generic_bounds: FxHashMap::default(),
         next_expr_id: 0,
+        has_locations: !files.is_empty(),
     };
     // Records first so their `DefId`s exist before function bodies reference them.
     let records: FxHashMap<DefId, Record<'tcx>> = raw.records.iter().map(|r| b.record(r)).collect();
@@ -497,7 +499,7 @@ pub fn parse_program<'tcx>(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Parsed<'tcx
                 FfiImport {
                     body: body.clone(),
                     span: span_of(raw.span),
-                    file: file_of(raw.file),
+                    file: b.file_of(raw.file),
                 },
             )),
             _ => None,
@@ -509,7 +511,7 @@ pub fn parse_program<'tcx>(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Parsed<'tcx
         .map(|p| FfiPrelude {
             body: p.body.clone(),
             span: span_of(p.span),
-            file: file_of(p.file),
+            file: b.file_of(p.file),
         })
         .collect();
     let transform_scripts = raw
@@ -518,7 +520,7 @@ pub fn parse_program<'tcx>(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Parsed<'tcx
         .map(|script| TransformScript {
             body: script.body.clone(),
             span: span_of(script.span),
-            file: file_of(script.file),
+            file: b.file_of(script.file),
         })
         .collect();
     let trampolines = raw.trampolines.iter().map(|t| b.trampoline(t)).collect();
@@ -556,9 +558,21 @@ struct Builder<'a, 'tcx> {
     generic_bounds: FxHashMap<GenericId, Vec<Bound>>,
     /// Monotonic counter for fresh [`ExprId`]s during the rebuild.
     next_expr_id: u32,
+    /// Whether the dump has a source-file table.
+    has_locations: bool,
 }
 
 impl<'tcx> Builder<'_, 'tcx> {
+    /// The file of an item. An item without one belongs to the primary file in
+    /// a dump without locations, and to a different package in all others.
+    fn file_of(&self, file: Option<u32>) -> FileId {
+        match file {
+            Some(index) => FileId::from_index(index),
+            None if self.has_locations => FileId::UNKNOWN,
+            None => FileId::ROOT,
+        }
+    }
+
     fn fresh_expr_id(&mut self) -> ExprId {
         let id = ExprId(self.next_expr_id);
         self.next_expr_id += 1;
@@ -699,7 +713,7 @@ impl<'tcx> Builder<'_, 'tcx> {
             fields: Some(fields),
             regional_generics,
             span: span_of(r.span),
-            file: file_of(r.file),
+            file: self.file_of(r.file),
         };
         (def, record)
     }
@@ -711,7 +725,7 @@ impl<'tcx> Builder<'_, 'tcx> {
             target: self.function_def(&t.target),
             ty_args: self.tys(&t.ty_args),
             span: span_of(t.span),
-            file: file_of(t.file),
+            file: self.file_of(t.file),
         }
     }
 
@@ -747,7 +761,7 @@ impl<'tcx> Builder<'_, 'tcx> {
             cold: f.cold,
             body,
             span: span_of(f.span),
-            file: file_of(f.file),
+            file: self.file_of(f.file),
         }
     }
 
@@ -818,7 +832,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                     span: span_of(m.span),
                 })
                 .collect(),
-            file: file_of(t.file),
+            file: self.file_of(t.file),
             span: span_of(t.span),
         }
     }
@@ -840,7 +854,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                 .map(|(name, value)| (name.clone(), self.const_value(value)))
                 .collect(),
             methods: i.methods.clone(),
-            file: file_of(i.file),
+            file: self.file_of(i.file),
             span: span_of(i.span),
         }
     }
@@ -1361,12 +1375,6 @@ fn span_of(sp: Option<raw::Span>) -> Option<crate::surface::Span> {
     sp.map(|(start, end)| crate::surface::Span { start, end })
 }
 
-/// A raw `in <id>` file reference; a dump printed without locations has none
-/// and everything indexes the primary file.
-fn file_of(f: Option<u32>) -> FileId {
-    f.map_or(FileId::ROOT, FileId::from_index)
-}
-
 /// Reject an `in <id>` reference past the end of the dump's file table.
 fn file_ref_check(files: &[String], file: Option<u32>) -> Option<String> {
     match file {
@@ -1579,8 +1587,28 @@ mod tests {
                 pub fn value(self: Self) -> i64 { self.apply() }
             }
             pub fn proj(s: S) -> i64 { s.value() }
+            pub fn record(s: S) -> i64 { proj(s) }
             "#,
         );
+    }
+
+    #[test]
+    fn items_of_other_packages_stay_without_a_location() {
+        use reussir_syntax::source::SourceCache;
+        let text = "0 = \"<test>\";\n\n\
+                    pub [value] struct #S in 0 [0..9] { \"x\": i64 };\n\n\
+                    pub [value] struct #dep::T { \"x\": i64 };\n";
+        with_tcx(|tcx| {
+            let parsed = parse_program(tcx, text).expect("parse");
+            let cache = SourceCache::single("<test>", "");
+            let reprinted = Printer::with_sources(&parsed.defs, &parsed.names, &cache).program(
+                &parsed.funcs,
+                &parsed.strings,
+                &parsed.records,
+                &parsed.trampolines,
+            );
+            assert_eq!(reprinted.trim_end(), text.trim_end());
+        });
     }
 
     #[test]
@@ -1967,6 +1995,16 @@ mod tests {
     }
 
     #[test]
+    fn roundtrips_quoted_names() {
+        roundtrip(
+            "pub struct [value] S { cafe\u{301}: i64 } \
+             pub enum E { V { cafe\u{301}: i64 }, W } \
+             pub fn f(s: S) -> i64 { s.cafe\u{301} } \
+             extern \"C\" trampoline \"a\\\"b\" = f;",
+        );
+    }
+
+    #[test]
     fn roundtrips_a_polymorphic_function() {
         roundtrip("fn id<T>(x: T) -> T { x } pub fn use_it(n: i32) -> i32 { id(n) }");
     }
@@ -2171,6 +2209,19 @@ mod tests {
              impl Show for P { fn show(self: Self) -> i64 { self.x } }\n\
              impl<T: Num> Show for Box<T> { fn show(self: Self) -> i64 { 1 } }",
         );
+    }
+
+    #[test]
+    fn the_generic_environment_has_the_names_of_method_generics() {
+        use reussir_syntax::kind::Resolver;
+        with_tcx(|tcx| {
+            let text = "trait #Show<$0 (Self)> { fn show<$1 (U)>($0, $1) -> i64; }";
+            let mut parsed = parse_program(tcx, text).expect("parse");
+            let traits = parsed.rebuild_traits(tcx);
+            let env = parsed.rebuild_generic_env(&traits);
+            let names = env.iter().map(|info| parsed.names.resolve(info.name));
+            assert_eq!(names.collect::<Vec<_>>(), ["Self", "U"]);
+        });
     }
 
     #[test]

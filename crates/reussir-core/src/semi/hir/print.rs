@@ -563,7 +563,7 @@ impl<'a> Printer<'a> {
             Visibility::Private => Doc::Null,
         };
         let name = match name {
-            Some(n) => text(format!("\"{}\": ", self.resolver.resolve(n))),
+            Some(n) => text(format!("{:?}: ", self.resolver.resolve(n))),
             None => Doc::Null,
         };
         let marker = if is_mut { text("field ") } else { Doc::Null };
@@ -572,7 +572,7 @@ impl<'a> Printer<'a> {
 
     fn trampoline(&self, t: &TrampolineRoot<'_>) -> Doc<'static> {
         text(format!(
-            "extern \"{}\" trampoline \"{}\" = #{}",
+            "extern {:?} trampoline {:?} = #{}",
             t.abi,
             t.name,
             self.path(t.target)
@@ -679,7 +679,7 @@ impl<'a> Printer<'a> {
         // references *that* package's sources, which this dump's file table
         // does not carry. Its location lives in the owning interface; omit
         // it here rather than emit a dangling index.
-        if !cache.ids().any(|id| id == file) {
+        if !cache.contains(file) {
             return Doc::Null;
         }
         text(format!(" in {}", file.index())) + self.span_doc(span)
