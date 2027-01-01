@@ -21,7 +21,7 @@ use crate::{
 use super::Produced;
 use super::cli::{Cli, parse_transform_scripts, resolve_drop_order, write_output};
 use super::link::{ScratchMembers, link_product, polyffi_paths};
-use super::stage::{IrFormat, Stage};
+use super::stage::{IrFormat, Stage, is_compressed_name};
 
 /// The contents of the output file of a serialized stage.
 fn serialize(text: String, stage: Stage, format: IrFormat) -> Result<Vec<u8>, String> {
@@ -50,7 +50,10 @@ pub(crate) fn backend(
 ) -> Result<bool, String> {
     let (modules, partitioned, exports) = match produced {
         Produced::Text(text) => {
-            let contents = serialize(text, target, cli.ir_format.unwrap_or_default())?;
+            let mut contents = serialize(text, target, cli.ir_format.unwrap_or_default())?;
+            if is_compressed_name(output) {
+                contents = ir_file::compress(&contents)?;
+            }
             write_output(output, &contents)?;
             return Ok(true);
         }

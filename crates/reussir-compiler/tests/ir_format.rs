@@ -1,8 +1,9 @@
 //! The binary form of `hir`, `rri` and `mir` files: it changes to the text and
 //! back without a difference, and a build from it gives the same result.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use reussir_core::ir_binary::{self, Form};
 use tempfile::TempDir;
@@ -36,6 +37,22 @@ fn rrc(args: &[&str]) -> Output {
         .args(args)
         .output()
         .expect("spawn rrc")
+}
+
+/// Run `rrc` with an input on stdin and return its output.
+fn rrc_with_stdin(args: &[&str], input: &[u8]) -> Vec<u8> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rrc"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn rrc");
+    let mut stdin = child.stdin.take().expect("a pipe");
+    stdin.write_all(input).expect("write to rrc");
+    drop(stdin);
+    let output = child.wait_with_output().expect("run rrc");
+    assert!(output.status.success(), "rrc {args:?} failed");
+    output.stdout
 }
 
 /// A directory with source files, in which each test writes its outputs.
@@ -227,6 +244,115 @@ fn a_dump_has_the_traits_of_a_dependency_without_their_locations() {
             assert!(head("pub fn #app::go").contains(" in 0 "), "{dump}");
         }
     }
+}
+
+/// An instance of a function of a dependency has locations in its source file.
+#[test]
+fn debug_info_is_the_same_from_each_form() {
+    let dir = Scratch::new();
+    let app = "pub fn go(x: i64) -> i64 { dep::size(dep::Tree::Leaf::<i64>) + x }";
+    std::fs::write(dir.path("app.rr"), app).expect("write source");
+    let sources = format!("dep={}", path_str(dir.0.path()));
+    let debug = ["-g", "--instrument-coverage"];
+    let forms = [("text", ""), ("binary", ""), ("binary", ".zst")];
+    let [text, binary, packed] = forms.map(|(format, end)| {
+        let [rri, mir] = ["dep.rri", "app.mir"].map(|name| format!("{name}{end}"));
+        let format = ["--ir-format", format];
+        dir.emit(
+            "dep.rr",
+            &rri,
+            &[&["--package-name", "dep"], &format[..]].concat(),
+        );
+        let dep = format!("dep={}", path_str(&dir.path(&rri)));
+        let package = [
+            "--package-name",
+            "app",
+            "--extern",
+            &dep,
+            "--extern-src",
+            &sources,
+        ];
+        let mlir = dir.emit("app.rr", "app.mlir", &[&package[..], &debug].concat());
+        dir.emit("app.rr", &mir, &[&package[..], &format].concat());
+        [mlir, dir.emit(&mir, "app.mlir", &debug)]
+    });
+    let mlir = String::from_utf8_lossy(&text[0]);
+    assert!(mlir.contains("dep.rr\""), "{mlir}");
+    assert!(text[1] == text[0] && binary == text && packed == text);
+}
+
+#[test]
+fn compressed_files_have_the_same_content() {
+    let dir = Scratch::new();
+    let package = ["--package-name", "dep"];
+    std::fs::write(
+        dir.path("app.rr"),
+        "pub fn go(x: i64) -> i64 { dep::size(dep::Tree::Node(dep::Tree::Leaf, x, dep::Tree::Leaf)) }\n",
+    )
+    .expect("write consumer");
+    for format in ["text", "binary"] {
+        let format = ["--ir-format", format];
+        let mlir = |input: &str| dir.emit(input, "out.mlir", &[]);
+        let mir = dir.emit("prog.rr", "plain.mir", &format);
+        let packed = dir.emit("prog.rr", "packed.mir.zst", &format);
+        assert!(packed.len() < mir.len());
+        assert_eq!(zstd::decode_all(&packed[..]).expect("a frame"), mir);
+        assert_eq!(dir.emit("prog.rr", "again.mir.zst", &format), packed);
+        assert_eq!(mlir("packed.mir.zst"), mlir("plain.mir"));
+
+        // The content shows the form, not the name. The tool does not know the
+        // size of a stream.
+        let stream = zstd::encode_all(&mir[..], 19).expect("compress");
+        std::fs::write(dir.path("stream.mir"), &stream).expect("write file");
+        assert_eq!(mlir("stream.mir"), mlir("plain.mir"));
+        let from_stdin = rrc_with_stdin(
+            &["-", "--from", "mir", "--emit", "mlir", "-o", "-"],
+            &stream,
+        );
+        assert_eq!(from_stdin, mlir("plain.mir"));
+
+        let args = [&package[..], &format].concat();
+        dir.emit("dep.rr", "plain.rri", &args);
+        dir.emit("dep.rr", "packed.rri.zst", &args);
+        let [from_plain, from_packed] = ["plain.rri", "packed.rri.zst"].map(|file| {
+            let dep = format!("dep={}", path_str(&dir.path(file)));
+            let args = ["--package-name", "app", "--extern", &dep];
+            dir.emit("app.rr", "app.mir", &args)
+        });
+        assert_eq!(from_packed, from_plain);
+    }
+}
+
+#[test]
+fn wrong_compressed_files_are_errors() {
+    let dir = Scratch::new();
+    let packed = dir.emit("prog.rr", "prog.mir.zst", &[]);
+    std::fs::write(dir.path("short.mir"), &packed[..packed.len() / 2]).expect("write file");
+    let message = dir.error("short.mir", &["--emit", "mir"]);
+    assert!(
+        message.contains("short.mir: the compressed file is not complete"),
+        "{message}"
+    );
+
+    let dep = format!("dep={}", path_str(&dir.path("short.mir")));
+    let args = ["--package-name", "app", "--extern", &dep, "--emit", "mir"];
+    let message = dir.error("prog.rr", &args);
+    assert!(
+        message.contains("short.mir`: the compressed file is not complete"),
+        "{message}"
+    );
+
+    std::fs::write(dir.path("packed.rr"), &packed).expect("write file");
+    let message = dir.error("packed.rr", &["--emit", "mir"]);
+    assert!(
+        message.contains("a compressed file cannot be read as `rr`"),
+        "{message}"
+    );
+
+    let output = dir.path("prog.o.zst");
+    let result = rrc(&[path_str(&dir.path("prog.rr")), "-o", path_str(&output)]);
+    let message = String::from_utf8(result.stderr).expect("a message in UTF-8");
+    assert!(message.contains("a `.zst` output applies to"), "{message}");
 }
 
 #[test]

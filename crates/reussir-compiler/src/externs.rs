@@ -13,7 +13,7 @@ use elsa::FrozenVec;
 use reussir_core::full::interface::RRI_FORMAT;
 use reussir_core::semi::hir::interface::Loaded;
 
-use crate::ir_file::{self, Content};
+use crate::ir_file::{self, Content, Decompressor};
 
 /// One `--extern` occurrence, joined with its optional `--extern-src` root.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +149,7 @@ pub fn load<'a>(
     root_package: Option<&str>,
     files: &'a FrozenVec<Vec<u8>>,
 ) -> Result<Vec<LoadedExtern<'a>>, String> {
+    let mut decompressor = Decompressor::default();
     let mut loaded = Vec::with_capacity(specs.len());
     for spec in specs {
         if Some(spec.name.as_str()) == root_package {
@@ -159,12 +160,14 @@ pub fn load<'a>(
         }
         let bytes = std::fs::read(&spec.path)
             .map_err(|e| format!("cannot read `{}`: {e}", spec.path.display()))?;
+        let in_file = |e| format!("`{}`: {e}", spec.path.display());
+        let bytes = decompressor.content(bytes).map_err(in_file)?;
         let interface = match Content::new(&bytes) {
             Ok(Content::Text(text)) => Loaded::from_text(text),
             Ok(Content::Binary(_)) => ir_file::load_binary_interface(files.push_get(bytes)),
             Err(error) => Err(error),
         };
-        let interface = interface.map_err(|e| format!("`{}`: {e}", spec.path.display()))?;
+        let interface = interface.map_err(in_file)?;
         let Some(header) = interface.header() else {
             return Err(format!(
                 "`{}` is a plain HIR dump, not a package interface; \

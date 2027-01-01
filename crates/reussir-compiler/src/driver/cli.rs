@@ -8,12 +8,13 @@ use palc::Parser;
 use reussir_backend::pipeline::{Anchor, OptLevel};
 use reussir_codegen::source::{FileId, SourceCache};
 use reussir_core::drop_order::DropOrder;
+use reussir_core::ir_binary::is_binary;
 
 use super::stage::{
     FallbackVscale, IrFormat, Lto, RuntimeLinkage, SanitizerCli, Stage, VariantEncoding,
 };
 use crate::RelocMode;
-use crate::ir_file::Content;
+use crate::ir_file::{Content, Decompressor, is_compressed};
 
 /// When diagnostics and tracing should carry ANSI styling.
 #[derive(Clone, Copy, PartialEq, Eq, palc::ValueEnum)]
@@ -88,8 +89,10 @@ pub(crate) struct Cli {
 
     /// How to write a `hir`, `rri` or `mir` output: `binary` (the default),
     /// which is small and loads fast, or `text`, to read or compare the
-    /// content. An input or an `--extern` can have either form; the content
-    /// shows which one. A binary `rri` loads only in the compiler that wrote it.
+    /// content. An output name that ends in `.zst` gives a file that is also
+    /// compressed with Zstandard. An input or an `--extern` can have each of
+    /// these forms; the content shows which one. A binary `rri` loads only in
+    /// the compiler that wrote it.
     #[arg(long = "ir-format", value_enum)]
     pub(crate) ir_format: Option<IrFormat>,
 
@@ -482,7 +485,7 @@ pub(crate) struct Input {
 }
 
 impl Input {
-    pub(crate) fn read(path: &Path) -> Result<Input, String> {
+    pub(crate) fn read(path: &Path, stage: Stage) -> Result<Input, String> {
         use std::io::Read;
         let is_stdin = path.as_os_str() == "-";
         let mut bytes = Vec::new();
@@ -497,22 +500,37 @@ impl Input {
             path.display().to_string()
         };
         read.map_err(|e| format!("failed to read {name}: {e}"))?;
+        let form = if is_compressed(&bytes) {
+            Some("compressed")
+        } else if is_binary(&bytes) {
+            Some("binary IR")
+        } else {
+            None
+        };
+        if let Some(form) = form
+            && !stage.is_serialized()
+        {
+            return Err(format!(
+                "{name}: a {form} file cannot be read as `{stage}`; pass --from"
+            ));
+        }
+        let failed = |e| format!("failed to read {name}: {e}");
+        let bytes = Decompressor::default().content(bytes).map_err(failed)?;
         let mut sources = SourceCache::new();
-        let binary =
-            match Content::new(&bytes).map_err(|e| format!("failed to read {name}: {e}"))? {
-                Content::Binary(_) => {
-                    sources.add_unavailable(name);
-                    Some(bytes)
-                }
-                Content::Text(text) if is_stdin => {
-                    sources.add_virtual(name, text);
-                    None
-                }
-                Content::Text(text) => {
-                    sources.add_file(path, text);
-                    None
-                }
-            };
+        let binary = match Content::new(&bytes).map_err(failed)? {
+            Content::Binary(_) => {
+                sources.add_unavailable(name);
+                Some(bytes)
+            }
+            Content::Text(text) if is_stdin => {
+                sources.add_virtual(name, text);
+                None
+            }
+            Content::Text(text) => {
+                sources.add_file(path, text);
+                None
+            }
+        };
         Ok(Input { sources, binary })
     }
 

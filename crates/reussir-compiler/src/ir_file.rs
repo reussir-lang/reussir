@@ -8,11 +8,80 @@ use reussir_core::ir_binary::{self, Form, Header, SOURCE_HASH};
 use reussir_core::semi::hir;
 use reussir_core::semi::hir::interface::{self, Interface, Loaded};
 use reussir_core::semi::hir::raw::InterfaceHeader;
+use zstd::zstd_safe::{self, DCtx, InBuffer, OutBuffer};
 
 /// The name of this compiler in the files that it writes. The version is equal
 /// for all builds between two releases, but the hash is not.
 pub static PRODUCER: LazyLock<String> =
     LazyLock::new(|| format!("rrc {} ({SOURCE_HASH})", env!("CARGO_PKG_VERSION")));
+
+/// The first bytes of a Zstandard frame. No text and no binary form starts with
+/// them.
+const ZSTD_MAGIC: [u8; 4] = zstd_safe::MAGICNUMBER.to_le_bytes();
+
+pub fn is_compressed(bytes: &[u8]) -> bool {
+    bytes.starts_with(&ZSTD_MAGIC)
+}
+
+/// Compress the content of a file. Equal contents give equal bytes.
+pub fn compress(content: &[u8]) -> Result<Vec<u8>, String> {
+    zstd::bulk::compress(content, zstd::DEFAULT_COMPRESSION_LEVEL)
+        .map_err(|e| format!("cannot compress the file: {e}"))
+}
+
+/// Decompresses files. All files of one compile use the same context.
+#[derive(Default)]
+pub struct Decompressor(Option<DCtx<'static>>);
+
+impl Decompressor {
+    /// The content of a file, which can be compressed.
+    pub fn content(&mut self, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+        if !is_compressed(&bytes) {
+            return Ok(bytes);
+        }
+        let content = self.decompress(&bytes)?;
+        if is_compressed(&content) {
+            return Err("the compressed file contains a different compressed file".to_owned());
+        }
+        Ok(content)
+    }
+
+    fn decompress(&mut self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        let context = self.0.get_or_insert_with(DCtx::create);
+        let mut input = InBuffer::around(bytes);
+        let mut content = Vec::new();
+        // With space for all the content, one step is sufficient. A tool that
+        // compresses a stream does not write the size.
+        let size = zstd_safe::get_frame_content_size(bytes);
+        if let Ok(Some(size)) = size {
+            let size = usize::try_from(size).unwrap_or(usize::MAX);
+            let result = content.try_reserve_exact(size);
+            result.map_err(|e| format!("cannot decompress the file: {e}"))?;
+        }
+        loop {
+            if content.len() == content.capacity() {
+                content.reserve(DCtx::out_size());
+            }
+            let start = content.len();
+            let mut output = OutBuffer::around_pos(&mut content, start);
+            let rest = context
+                .decompress_stream(&mut output, &mut input)
+                .map_err(|code| {
+                    let error = zstd_safe::get_error_name(code);
+                    format!("cannot decompress the file: {error}")
+                })?;
+            if input.pos() < bytes.len() {
+                continue;
+            }
+            if rest == 0 {
+                return Ok(content);
+            }
+            if content.len() < content.capacity() {
+                return Err("the compressed file is not complete".to_owned());
+            }
+        }
+    }
+}
 
 /// The content of a file, which shows the form that the file has.
 #[derive(Clone, Copy)]
@@ -114,4 +183,75 @@ fn decode<'a>(bytes: &'a [u8], forms: &[Form]) -> Result<(Header, &'a [u8]), Str
         ));
     }
     ir_binary::decode(bytes).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    /// Compress as the `zstd` tool does: with a checksum, and with the size of the
+    /// content only if the tool knows it.
+    fn frame(content: &[u8], level: i32, with_size: bool) -> Vec<u8> {
+        let mut encoder = zstd::Encoder::new(Vec::new(), level).unwrap();
+        encoder.include_checksum(true).unwrap();
+        if with_size {
+            encoder
+                .set_pledged_src_size(Some(content.len() as u64))
+                .unwrap();
+        }
+        encoder.write_all(content).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    /// More than one block, with parts that do not repeat.
+    fn large_content() -> Vec<u8> {
+        let lines = (0..60_000u64).map(|n| format!("v{n}: {:x};\n", n.wrapping_mul(n << 20)));
+        lines.collect::<String>().into_bytes()
+    }
+
+    #[test]
+    fn a_frame_of_each_level_has_its_content() {
+        let large = large_content();
+        let mut decompressor = Decompressor::default();
+        let mut check = |bytes: Vec<u8>, content: &[u8]| {
+            assert!(decompressor.content(bytes).unwrap() == content);
+        };
+        for with_size in [false, true] {
+            for level in zstd::compression_level_range().filter(|&level| level >= -5) {
+                check(frame(b"interface", level, with_size), b"interface");
+            }
+            for level in [1, 3, 19] {
+                check(frame(&large, level, with_size), &large);
+            }
+            check(frame(b"", 3, with_size), b"");
+            let two = [frame(b"one ", 3, with_size), frame(b"two", 3, with_size)];
+            check(two.concat(), b"one two");
+        }
+        check(compress(&large).unwrap(), &large);
+        check(b"fn f();".to_vec(), b"fn f();");
+    }
+
+    #[test]
+    fn a_damaged_frame_is_an_error() {
+        let content = &large_content()[..2000];
+        for with_size in [false, true] {
+            let good = frame(content, 3, with_size);
+            for length in ZSTD_MAGIC.len()..good.len() {
+                let result = Decompressor::default().content(good[..length].to_vec());
+                assert!(result.is_err(), "{length} of {} bytes", good.len());
+            }
+            for bit in ZSTD_MAGIC.len() * 8..good.len() * 8 {
+                let mut bytes = good.clone();
+                bytes[bit / 8] ^= 1 << (bit % 8);
+                // Some bits in the head of the frame have no effect.
+                if let Ok(result) = Decompressor::default().content(bytes) {
+                    assert_eq!(result, content, "bit {bit}");
+                }
+            }
+            let twice = Decompressor::default().content(frame(&good, 3, with_size));
+            assert!(twice.unwrap_err().contains("a different compressed file"));
+        }
+    }
 }
