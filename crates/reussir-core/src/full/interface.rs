@@ -548,7 +548,10 @@ mod tests {
             assert_eq!(header.format, RRI_FORMAT);
             assert_eq!(header.package, "demo");
             assert_eq!(header.producer, "rrc-test");
-            assert_eq!(parsed.funcs.len(), 8);
+            assert_eq!(
+                parsed.funcs.len(),
+                closure.bodies.len() + closure.protos.len()
+            );
             let body_of = |name: &str| {
                 parsed
                     .funcs
@@ -559,8 +562,9 @@ mod tests {
                     .is_some()
             };
             assert!(body_of("api") && body_of("mid"));
+            assert!(body_of("copy") && body_of("kernel_helper"));
             assert!(!body_of("deep") && !body_of("ground") && !body_of("helper"));
-            assert!(!body_of("bar"), "ground bodies never ship");
+            assert!(!body_of("bar"));
         });
     }
 }
