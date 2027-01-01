@@ -14,7 +14,6 @@ use std::cell::RefCell;
 
 use crate::intrinsic::TensorFn;
 use crate::semi::ctxt::Elaborator;
-use crate::semi::externs::functions::ExternFunctions;
 use crate::semi::hir::{Expr, ExprId, ExprKind, VarId};
 use crate::semi::shape_summary::{
     Argument, Call, Relation, ResidualReason, ScalarBound, SummaryCache, Value,
@@ -196,14 +195,9 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let infer = &mut self.infer;
         let functions = &self.elaborated;
         let tcx = self.tcx;
-        let externs = ExternFunctions {
-            bodies: &self.extern_bodies,
-            tcx,
-            defs: &self.defs,
-            protos: &self.functions,
-        };
+        let externs = self.externs.as_deref();
         let error = RefCell::new(None);
-        let find_extern = |def| match externs.get(def) {
+        let find_extern = |def| match externs?.function(def) {
             Ok(found) => found.map(|found| &found.function),
             Err(message) => {
                 error.borrow_mut().get_or_insert(message);

@@ -9,7 +9,7 @@
 //! [`crate::full::mono::MonoFeatures`]), and a program that calls one is
 //! rejected at the call, like any other use of the feature.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::feature::{Feature, FeatureSet};
 use crate::full::mono::for_each_expr;
@@ -69,12 +69,12 @@ fn add_ty_features(ty: Ty<'_>, needed: &mut FeatureSet) {
 }
 
 /// The features each function needs, closed over calls. `known` gives the
-/// needs of the functions that are not in `functions`: an interface has them.
+/// needs of a function that is not in `functions`.
 /// A function without a body (an intrinsic or foreign declaration) needs what
 /// its signature mentions. The result omits functions that need nothing.
 pub fn function_requirements<'f, 'tcx: 'f>(
     functions: impl IntoIterator<Item = &'f Function<'tcx>>,
-    known: &FxHashMap<DefId, FeatureSet>,
+    known: impl Fn(DefId) -> FeatureSet,
 ) -> FxHashMap<DefId, FeatureSet> {
     // What each function needs by itself, and the functions it calls.
     let mut direct: Vec<(DefId, FeatureSet, Vec<DefId>)> = Vec::new();
@@ -103,9 +103,13 @@ pub fn function_requirements<'f, 'tcx: 'f>(
         });
         direct.push((f.def, needed, callees));
     }
-    let mut needs = known.clone();
-    for (def, ..) in &direct {
-        needs.remove(def);
+    let mut needs = FxHashMap::default();
+    let local: FxHashSet<DefId> = direct.iter().map(|&(def, ..)| def).collect();
+    for (_, own, callees) in &mut direct {
+        let known = callees
+            .extract_if(.., |def| !local.contains(def))
+            .map(&known);
+        *own = known.fold(*own, FeatureSet::union);
     }
     loop {
         let mut changed = false;
@@ -132,8 +136,11 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// a feature this program may not use. Calls to local functions need no
     /// check: a local body reports its own uses.
     pub(super) fn check_feature_requirements(&mut self, first_body: usize) {
-        self.feature_requirements =
-            function_requirements(&self.elaborated, &self.feature_requirements);
+        let known = |def: DefId| match &self.externs {
+            Some(externs) if def.is_extern() => externs.requirements(def),
+            _ => FeatureSet::EMPTY,
+        };
+        self.feature_requirements = function_requirements(&self.elaborated, known);
         let mut calls = Vec::new();
         for f in &self.elaborated[first_body..] {
             let Some(body) = &f.body else {
@@ -143,11 +150,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 let ExprKind::FuncCall { target, .. } = &e.kind else {
                     return;
                 };
-                if !self.extern_defs.contains_key(target) {
+                if !target.is_extern() {
                     return;
                 }
-                let needed = self.feature_requirements.get(target).copied();
-                let missing = self.features.missing(needed.unwrap_or(FeatureSet::EMPTY));
+                let missing = self.features.missing(known(*target));
                 if !missing.is_empty() {
                     calls.push((f.file, *target, e.span, missing));
                 }

@@ -16,7 +16,6 @@
 //! record value becomes the constructor call that builds it.
 
 use reussir_syntax::kind::TokenKey;
-use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::ir_binary;
@@ -27,6 +26,7 @@ use crate::surface::{self, Const, Span, UnaryOp};
 
 use super::constructor::{CtorArgs, CtorUse};
 use super::ctxt::{DefaultCap, Elaborator, Record, RecordFields};
+use super::externs::table::Records;
 
 /// A scalar constant, representable in the type it was evaluated against.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,7 +100,7 @@ impl NonConstField<'_> {
 /// infinite-size `[value]` cycle, reported where the records are declared,
 /// and no constant type.
 pub fn const_ty_rejection<'tcx>(
-    records: &FxHashMap<DefId, Record<'tcx>>,
+    records: &Records<'_, 'tcx>,
     sym: &dyn Fn(TokenKey) -> String,
     ty: Ty<'tcx>,
 ) -> Result<(), NonConstField<'tcx>> {
@@ -110,7 +110,7 @@ pub fn const_ty_rejection<'tcx>(
 /// `enclosing` pairs each record being walked with the number of sequences
 /// crossed before entering it; `seqs` is that count at `ty`.
 fn const_ty_rejection_in<'tcx>(
-    records: &FxHashMap<DefId, Record<'tcx>>,
+    records: &Records<'_, 'tcx>,
     sym: &dyn Fn(TokenKey) -> String,
     ty: Ty<'tcx>,
     enclosing: &mut Vec<(DefId, usize)>,
@@ -210,7 +210,7 @@ fn ctor_fields<'tcx>(
 /// from its fields' expressions, each numbered by `fresh_id`.
 pub fn const_value_kind<'tcx>(
     tcx: &TyCtxt<'tcx>,
-    records: &FxHashMap<DefId, Record<'tcx>>,
+    records: &Records<'_, 'tcx>,
     value: &ConstValue<'tcx>,
     span: Option<Span>,
     fresh_id: &mut impl FnMut() -> ExprId,

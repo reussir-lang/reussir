@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use elsa::FrozenVec;
 use reussir_core::full::interface::RRI_FORMAT;
 use reussir_core::semi::hir::interface::Loaded;
-use reussir_core::semi::ty::TyCtxt;
 
 use crate::ir_file::{self, Content};
 
@@ -82,14 +81,14 @@ pub fn join_specs(
     Ok(specs)
 }
 
-/// A dependency interface loaded into the consumer's `TyCtxt`.
-pub struct LoadedExtern<'a, 'tcx> {
+/// A loaded dependency interface.
+pub struct LoadedExtern<'a> {
     pub name: &'a str,
     pub src_root: Option<&'a Path>,
-    pub interface: Loaded<'a, 'tcx>,
+    pub interface: Loaded<'a>,
 }
 
-impl LoadedExtern<'_, '_> {
+impl LoadedExtern<'_> {
     /// The interface's file table, re-anchored. An `.rri` records its files
     /// package-root-relative on purpose (byte-stability across checkouts);
     /// this is DWARF's `comp_dir` split, and the source root is the base
@@ -100,13 +99,11 @@ impl LoadedExtern<'_, '_> {
     /// to name-only, and never resolve against the consumer's own tree.
     pub fn re_anchored_files(&self) -> Vec<String> {
         self.interface
-            .parsed
-            .files
-            .iter()
+            .files()
             .map(|rel| {
                 if rel.starts_with('<') {
                     // Already virtual at the producer; keep verbatim.
-                    rel.clone()
+                    rel.to_owned()
                 } else if let Some(root) = self.src_root {
                     root.join(rel).display().to_string()
                 } else {
@@ -145,15 +142,13 @@ impl LoadedExtern<'_, '_> {
 /// `core` loads like any other dependency (rene injects the bundled one), with
 /// `core::intrinsic` calls still intercepted by the checker ahead of resolution.
 ///
-/// `files` keeps the binary interfaces, because the session gets the bodies of
-/// the functions from them. The content of a text interface is not necessary
-/// after its load.
-pub fn load<'a, 'tcx>(
-    tcx: &TyCtxt<'tcx>,
+/// `files` keeps the binary interfaces, because the session gets the items from
+/// them. The content of a text interface is not necessary after its load.
+pub fn load<'a>(
     specs: &'a [ExternSpec],
     root_package: Option<&str>,
     files: &'a FrozenVec<Vec<u8>>,
-) -> Result<Vec<LoadedExtern<'a, 'tcx>>, String> {
+) -> Result<Vec<LoadedExtern<'a>>, String> {
     let mut loaded = Vec::with_capacity(specs.len());
     for spec in specs {
         if Some(spec.name.as_str()) == root_package {
@@ -165,12 +160,12 @@ pub fn load<'a, 'tcx>(
         let bytes = std::fs::read(&spec.path)
             .map_err(|e| format!("cannot read `{}`: {e}", spec.path.display()))?;
         let interface = match Content::new(&bytes) {
-            Ok(Content::Text(text)) => Loaded::from_text(tcx, text),
-            Ok(Content::Binary(_)) => ir_file::load_binary_interface(tcx, files.push_get(bytes)),
+            Ok(Content::Text(text)) => Loaded::from_text(text),
+            Ok(Content::Binary(_)) => ir_file::load_binary_interface(files.push_get(bytes)),
             Err(error) => Err(error),
         };
         let interface = interface.map_err(|e| format!("`{}`: {e}", spec.path.display()))?;
-        let Some(header) = &interface.parsed.header else {
+        let Some(header) = interface.header() else {
             return Err(format!(
                 "`{}` is a plain HIR dump, not a package interface; \
                  recompile the dependency with `--emit rri`",
@@ -224,43 +219,41 @@ mod tests {
 
     #[test]
     fn file_tables_re_anchor_onto_the_source_root() {
-        reussir_core::in_arena(|tcx| {
-            let text = r#"
-                interface 1 package "dep" producer "t";
-                0 = "src/lib.rr";
-                1 = "<prelude>";
-            "#;
-            let interface = Loaded::from_text(tcx, text).unwrap();
-            let mut ext = LoadedExtern {
-                name: "dep",
-                src_root: None,
-                interface,
-            };
-            // No root: unfetchable virtual names carrying the package;
-            // producer-virtual entries pass through.
-            assert_eq!(ext.re_anchored_files(), ["<dep/src/lib.rr>", "<prelude>"]);
-            ext.src_root = Some(Path::new("/vendor/dep"));
-            let files = ext.re_anchored_files();
-            assert_eq!(
-                files[0],
-                std::path::Path::new("/vendor/dep")
-                    .join("src/lib.rr")
-                    .display()
-                    .to_string()
-            );
-            assert_eq!(files[1], "<prelude>");
-            // Registration appends after the consumer's own entries and
-            // returns the producer-index → consumer-id map.
-            let mut cache = reussir_syntax::source::SourceCache::single("lib.rr", "");
-            let ids = ext.register_sources(&mut cache);
-            assert_eq!(ids.len(), 2);
-            assert_eq!(ids[0].index(), 1);
-            assert_eq!(ids[1].index(), 2);
-            assert!(
-                !cache.is_available(ids[1]),
-                "virtual entries stay name-only"
-            );
-        });
+        let text = r#"
+            interface 1 package "dep" producer "t";
+            0 = "src/lib.rr";
+            1 = "<prelude>";
+        "#;
+        let interface = Loaded::from_text(text).unwrap();
+        let mut ext = LoadedExtern {
+            name: "dep",
+            src_root: None,
+            interface,
+        };
+        // No root: unfetchable virtual names carrying the package;
+        // producer-virtual entries pass through.
+        assert_eq!(ext.re_anchored_files(), ["<dep/src/lib.rr>", "<prelude>"]);
+        ext.src_root = Some(Path::new("/vendor/dep"));
+        let files = ext.re_anchored_files();
+        assert_eq!(
+            files[0],
+            std::path::Path::new("/vendor/dep")
+                .join("src/lib.rr")
+                .display()
+                .to_string()
+        );
+        assert_eq!(files[1], "<prelude>");
+        // Registration appends after the consumer's own entries and
+        // returns the producer-index → consumer-id map.
+        let mut cache = reussir_syntax::source::SourceCache::single("lib.rr", "");
+        let ids = ext.register_sources(&mut cache);
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0].index(), 1);
+        assert_eq!(ids[1].index(), 2);
+        assert!(
+            !cache.is_available(ids[1]),
+            "virtual entries stay name-only"
+        );
     }
 
     #[test]

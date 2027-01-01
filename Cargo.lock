@@ -3561,6 +3561,7 @@ dependencies = [
  "atuin-nucleo-matcher",
  "bitflags 2.13.0",
  "blake3",
+ "elsa",
  "ena",
  "fixedbitset 0.5.7",
  "ftree",
@@ -3594,6 +3595,7 @@ version = "0.1.0"
 dependencies = [
  "libfuzzer-sys",
  "reussir-core",
+ "reussir-syntax",
  "serde",
 ]
 

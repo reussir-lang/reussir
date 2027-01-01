@@ -35,7 +35,7 @@ const IR_PRINTER: PpPrinter = PpPrinter {
 
 /// Renders a Full MIR program to text.
 pub struct Printer<'a> {
-    defs: &'a DefTable,
+    defs: &'a DefTable<'a>,
     resolver: &'a dyn Resolver<TokenKey>,
     /// When present, the dump carries source locations: the file table
     /// (`0 = "path";`), each function's `in <file> [span]`, and every node's
@@ -45,7 +45,7 @@ pub struct Printer<'a> {
 }
 
 impl<'a> Printer<'a> {
-    pub fn new(defs: &'a DefTable, resolver: &'a dyn Resolver<TokenKey>) -> Self {
+    pub fn new(defs: &'a DefTable<'a>, resolver: &'a dyn Resolver<TokenKey>) -> Self {
         Printer {
             defs,
             resolver,
@@ -55,7 +55,7 @@ impl<'a> Printer<'a> {
 
     /// A printer that also serializes source locations against `sources`.
     pub fn with_sources(
-        defs: &'a DefTable,
+        defs: &'a DefTable<'a>,
         resolver: &'a dyn Resolver<TokenKey>,
         sources: &'a SourceCache,
     ) -> Self {
@@ -170,7 +170,7 @@ impl<'a> Printer<'a> {
 /// source identifier resolver for one render.
 struct Render<'a> {
     symbols: &'a lasso::Rodeo,
-    defs: &'a DefTable,
+    defs: &'a DefTable<'a>,
     resolver: &'a dyn Resolver<TokenKey>,
     sources: Option<&'a SourceCache>,
 }

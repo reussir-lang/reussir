@@ -146,6 +146,86 @@ fn only_an_interface_must_come_from_the_same_compiler() {
 }
 
 #[test]
+fn the_extern_list_does_not_change_an_interface() {
+    let dir = Scratch::new();
+    let shapes = "pub struct Pair<T> { pub a: T, pub b: T }\n\
+                  pub fn first<T>(p: Pair<T>) -> T { p.a }\n";
+    let app = "import dep::Tree;\n\
+               pub fn leaf<T>(p: shapes::Pair<T>) -> Tree<T> {\n    \
+                   Tree::Node(Tree::Leaf, shapes::first(p), Tree::Leaf)\n\
+               }\n\
+               pub fn go<T : dep::Measure>(p: shapes::Pair<T>) -> i64 { dep::size(leaf(p)) }\n";
+    for (name, source) in [("shapes.rr", shapes), ("app.rr", app)] {
+        std::fs::write(dir.path(name), source).expect("write source");
+    }
+    // The package `unused` has the same items as `dep`.
+    let packages = [
+        ("dep", "dep.rr"),
+        ("shapes", "shapes.rr"),
+        ("unused", "dep.rr"),
+    ];
+    for format in ["text", "binary"] {
+        let format = ["--ir-format", format];
+        for (name, source) in packages {
+            let args = [&["--package-name", name][..], &format].concat();
+            dir.emit(source, &format!("{name}.rri"), &args);
+        }
+        let interface = |names: &[&str]| {
+            let path = |name| dir.path(&format!("{name}.rri"));
+            let externs = names
+                .iter()
+                .map(|name| format!("{name}={}", path_str(&path(name))));
+            let externs: Vec<String> = externs.collect();
+            let mut args = [&["--package-name", "app"][..], &format].concat();
+            for value in &externs {
+                args.extend(["--extern", value]);
+            }
+            dir.emit("app.rr", "app.rri", &args)
+        };
+        let expected = interface(&["dep", "shapes"]);
+        for names in [
+            &["shapes", "dep"][..],
+            &["unused", "dep", "shapes"],
+            &["shapes", "unused", "dep"],
+        ] {
+            assert!(interface(names) == expected, "{format:?}, {names:?}");
+        }
+    }
+}
+
+/// The source files of a dependency are not in the file table of a dump.
+#[test]
+fn a_dump_has_the_traits_of_a_dependency_without_their_locations() {
+    let dir = Scratch::new();
+    let app = "pub fn go<T : dep::Measure>(x: T) -> i64 { x.measure() }";
+    std::fs::write(dir.path("app.rr"), app).expect("write source");
+    let dep = format!("dep={}", path_str(&dir.path("dep.rri")));
+    for format in ["text", "binary"] {
+        for locations in [&[][..], &["--no-source-locations"]] {
+            let args = [&["--package-name", "dep", "--ir-format", format], locations].concat();
+            dir.emit("dep.rr", "dep.rri", &args);
+            let args = [
+                "--package-name",
+                "app",
+                "--extern",
+                &dep,
+                "--ir-format",
+                "text",
+            ];
+            let dump = String::from_utf8(dir.emit("app.rr", "app.hir", &args)).expect("a text");
+            let head = |start: &str| {
+                let line = dump.lines().find(|line| line.starts_with(start));
+                line.unwrap_or_else(|| panic!("no `{start}` in\n{dump}"))
+            };
+            for start in ["pub trait #dep::Measure", "impl #dep::Measure::<i64>"] {
+                assert!(!head(start).contains(" in "), "{format}:\n{dump}");
+            }
+            assert!(head("pub fn #app::go").contains(" in 0 "), "{dump}");
+        }
+    }
+}
+
+#[test]
 fn wrong_binary_files_are_errors() {
     let dir = Scratch::new();
     let mir = dir.emit("prog.rr", "prog.mir", &BINARY);

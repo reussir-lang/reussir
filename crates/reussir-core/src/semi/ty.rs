@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use stumpalo::ArenaRef;
 
+use crate::semi::traits::{ImplId, TraitId};
+
 /// Identifies a resolved top-level item (a record or function). Globally unique
 /// and path-aware (see [`crate::semi::resolve`]); two same-named records in
 /// different modules get distinct `DefId`s, hence distinct nominal types.
@@ -38,6 +40,36 @@ pub struct GenericId(pub u32);
 /// Identifies a unification variable.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct HoleId(pub u32);
+
+/// The bit of an id that comes from the interface of a different package.
+const EXTERN: u32 = 1 << 31;
+
+/// Give each id type two groups of numbers. The numbers of this package have no
+/// gaps. The numbers of the other packages are in the order in which a session
+/// asks for the items, so an output must not depend on them.
+macro_rules! extern_ids {
+    ($($id:ident),*) => {$(
+        impl $id {
+            /// Whether the id comes from the interface of a different package.
+            pub fn is_extern(self) -> bool {
+                self.0 & EXTERN != 0
+            }
+
+            pub(in crate::semi) fn from_extern(index: usize) -> Self {
+                let index = u32::try_from(index).ok().filter(|index| index & EXTERN == 0);
+                Self(index.expect("a session uses less than 2^31 extern items") | EXTERN)
+            }
+
+            /// The position in the table of the items of all other packages.
+            pub(in crate::semi) fn extern_index(self) -> usize {
+                debug_assert!(self.is_extern());
+                (self.0 & !EXTERN) as usize
+            }
+        }
+    )*};
+}
+
+extern_ids!(DefId, GenericId, TraitId, ImplId);
 
 /// The sentinel marking a dynamic dimension in an array or tensor shape
 /// (`[f64; ?, 4]`) — the extent is a runtime value carried by the

@@ -652,7 +652,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 return None;
             }
             if !rec.ty_params.is_empty() {
-                if self.traits_declaring(const_named(name)).is_empty() {
+                if self.traits_declaring(name, const_named(name)).is_empty() {
                     return None;
                 }
                 let shown = self.path_display(&tpath);
@@ -676,13 +676,13 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         };
         let cands = match self_ty.kind() {
             TyKind::Generic(g) => self.generic_trait_candidates(*g, const_named(name)),
-            _ => self.ground_trait_candidates(self_ty, const_named(name)),
+            _ => self.ground_trait_candidates(self_ty, name, const_named(name)),
         };
         let (tid, idx) = match cands[..] {
             // A trait declares the const but the type holds no impl (or
             // bound): steer toward the missing impl, as for a method.
             [] => {
-                let (declaring, _) = *self.traits_declaring(const_named(name)).first()?;
+                let (declaring, _) = *self.traits_declaring(name, const_named(name)).first()?;
                 let shown = self.ty_display(self_ty);
                 self.error(
                     span,
@@ -2032,7 +2032,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             // ask for annotations when a matching trait method could exist.
             let rcur = self.infer.resolve(cur);
             if ty_has_hole(rcur) {
-                if !self.traits_declaring(method_named(*name)).is_empty() {
+                if !self.traits_declaring(*name, method_named(*name)).is_empty() {
                     self.error(
                         span,
                         format!(
@@ -2044,7 +2044,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     return self.poison(span);
                 }
             } else {
-                let cands = self.ground_trait_candidates(rcur, method_named(*name));
+                let cands = self.ground_trait_candidates(rcur, *name, method_named(*name));
                 match cands[..] {
                     [] => {}
                     [(tid, midx)] => {
@@ -2108,7 +2108,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     // A trait declares it but the receiver holds no impl:
                     // steer toward the missing impl instead of a bare miss.
                     let hint = self
-                        .traits_declaring(method_named(*name))
+                        .traits_declaring(*name, method_named(*name))
                         .first()
                         .map(|&(tid, _)| {
                             format!(
@@ -2194,9 +2194,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         // with the same is-private (not not-found) wording as path
         // resolution. After dispatch, deliberately: privacy reports, it
         // never redirects the call to a field.
-        if let Some(&head) = self.extern_defs.get(&def)
-            && self.functions[&def].visibility != surface::Visibility::Public
-        {
+        if def.is_extern() && self.functions[&def].visibility != surface::Visibility::Public {
+            let head = self.defs.path(def).0[0];
             self.error(
                 span,
                 format!(
@@ -2306,24 +2305,19 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     // ----- trait-method dispatch -----
 
     /// Every trait declaring the `member` ([`method_named`] or
-    /// [`const_named`]), with the member's index. Deterministic: ascending
-    /// trait id. Multi-parameter traits never qualify — a dot call (or a
-    /// `Trait::m` / `Type::m` path) supplies only `Self`, so their
-    /// non-`Self` arguments have no instantiation source until turbofish
-    /// lands on trait-member paths.
+    /// [`const_named`]) with this name, with the member's index. The order is
+    /// that of [`TraitDb::traits_with_member`]. Multi-parameter traits never
+    /// qualify — a dot call (or a `Trait::m` / `Type::m` path) supplies only
+    /// `Self`, so their non-`Self` arguments have no instantiation source until
+    /// turbofish lands on trait-member paths.
     fn traits_declaring(
         &self,
+        name: TokenKey,
         member: impl Fn(&TraitDef<'tcx>) -> Option<usize>,
     ) -> Vec<(TraitId, usize)> {
-        (0..self.traits.traits_len() as u32)
-            .map(TraitId)
-            .filter_map(|tid| {
-                let def = self.traits.trait_def(tid);
-                if !def.params.is_empty() {
-                    return None;
-                }
-                member(def).map(|idx| (tid, idx))
-            })
+        (self.traits.traits_with_member(name))
+            .filter(|def| def.params.is_empty())
+            .filter_map(|def| Some((def.id, member(def)?)))
             .collect()
     }
 
@@ -2334,9 +2328,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     fn ground_trait_candidates(
         &self,
         recv: Ty<'tcx>,
+        name: TokenKey,
         member: impl Fn(&TraitDef<'tcx>) -> Option<usize>,
     ) -> Vec<(TraitId, usize)> {
-        self.traits_declaring(member)
+        self.traits_declaring(name, member)
             .into_iter()
             .filter(|&(tid, _)| {
                 let goal = Obligation::Trait(TraitRef {
@@ -2373,7 +2368,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     .map(|s| s.trait_id),
             );
         }
-        reach.sort_by_key(|t| t.0);
+        self.traits.sort_traits(&mut reach);
         reach
             .into_iter()
             .filter_map(|tid| {
@@ -2487,7 +2482,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         args: &[surface::Expr],
         span: Option<Span>,
     ) -> Expr<'tcx> {
-        let mut candidates = self.ground_trait_candidates(recv_ty, method_named(name));
+        let mut candidates = self.ground_trait_candidates(recv_ty, name, method_named(name));
         candidates.retain(|&(tid, _)| !self.lang.is_superseded(tid));
         match candidates.as_slice() {
             [] => {
@@ -3000,7 +2995,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let name = fc.name.basename;
         let cands = match self_ty.kind() {
             TyKind::Generic(g) => self.generic_trait_candidates(*g, method_named(name)),
-            _ => self.ground_trait_candidates(self_ty, method_named(name)),
+            _ => self.ground_trait_candidates(self_ty, name, method_named(name)),
         };
         let (tid, midx) = match cands[..] {
             [] => return None,

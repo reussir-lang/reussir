@@ -62,13 +62,13 @@ impl<'tcx> FromIterator<(GenericId, Ty<'tcx>)> for Subst<'tcx> {
 pub struct Grounding<'a, 'tcx> {
     pub tcx: &'a TyCtxt<'tcx>,
     /// `None` for an input that carries no trait tables.
-    pub traits: Option<&'a TraitDb<'tcx>>,
+    pub traits: Option<&'a TraitDb<'a, 'tcx>>,
     /// The first associated type no impl decided, for the caller to report.
     failed: RefCell<Option<(Ty<'tcx>, AssocError<'tcx>)>>,
 }
 
 impl<'a, 'tcx> Grounding<'a, 'tcx> {
-    pub fn new(tcx: &'a TyCtxt<'tcx>, traits: Option<&'a TraitDb<'tcx>>) -> Self {
+    pub fn new(tcx: &'a TyCtxt<'tcx>, traits: Option<&'a TraitDb<'a, 'tcx>>) -> Self {
         Self {
             tcx,
             traits,

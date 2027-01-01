@@ -68,7 +68,7 @@ pub(crate) fn frontend_package<'c, 'tcx>(
     // before any consumer resolution runs.
     let extern_specs = crate::externs::join_specs(&cli.externs, &cli.extern_srcs)?;
     let extern_files = elsa::FrozenVec::new();
-    let externs = crate::externs::load(tcx, &extern_specs, Some(pkg_name), &extern_files)?;
+    let externs = crate::externs::load(&extern_specs, Some(pkg_name), &extern_files)?;
 
     // Extern sources join the consumer's cache only when the pipeline runs
     // into monomorphization: that is where reports and debug locations can
@@ -107,7 +107,7 @@ pub(crate) fn frontend_package<'c, 'tcx>(
             program,
         })
         .collect();
-    let extern_pkgs: Vec<ExternPackage<'_, 'tcx>> = externs
+    let extern_pkgs: Vec<ExternPackage<'_>> = externs
         .iter()
         .zip(&extern_files)
         .map(|(ext, files)| ExternPackage {
@@ -123,6 +123,13 @@ pub(crate) fn frontend_package<'c, 'tcx>(
         return Err(String::new());
     }
     if target == Stage::Hir {
+        // The dump has all traits and impls of the dependencies. This makes those
+        // that the package did not use.
+        let (traits, impls) = hir::trait_texts(&elab.traits, &elab.defs, elab.resolver);
+        elab.report_extern_errors();
+        if render_reports(cli, &pkg.cache, &elab.reports) {
+            return Err(String::new());
+        }
         let bounds = elab.bound_names();
         let printer = if cli.no_source_locations {
             hir::print::Printer::new(&elab.defs, elab.resolver)
@@ -133,14 +140,10 @@ pub(crate) fn frontend_package<'c, 'tcx>(
         .with_ffi_metadata(&elab.ffi_preludes, &elab.ffi_imports)
         .with_bounds(&bounds)
         .with_drop_order(Some(resolve_drop_order(cli, None)?));
-        let (traits, impls) = hir::trait_texts(&elab.traits, &elab.defs, elab.resolver);
         let lang = elab.lang.declared_by_def();
         let printer = printer.with_traits(&traits, &impls).with_lang(&lang);
         let strings = elab.strings.entries();
-        // The dump describes the consumer package: extern-imported records
-        // are filtered out (extern bodies never joined `elaborated`).
-        let records = elab.local_records();
-        let text = printer.program(&elab.elaborated, &strings, &records, &elab.trampolines);
+        let text = printer.program(&elab.elaborated, &strings, &elab.records, &elab.trampolines);
         return Ok(Produced::Text(text));
     }
     if target == Stage::Rri {
