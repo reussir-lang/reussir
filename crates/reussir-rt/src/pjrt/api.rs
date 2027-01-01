@@ -14,19 +14,36 @@ pub(super) fn non_null<T>(pointer: *mut T, name: &str) -> Result<NonNull<T>> {
     NonNull::new(pointer).ok_or_else(|| Error::local(format!("PjRt returned null {name}")))
 }
 
+pub(super) fn slice_ptr<T>(s: &[T]) -> *const T {
+    if s.is_empty() {
+        std::ptr::null()
+    } else {
+        s.as_ptr()
+    }
+}
+
 // Required fields are checked when constructing Api; optional persistence APIs
 // are checked before enabling the artifact cache. Never form a reference to the
 // entire PJRT_Api: compatible older plugins may have a shorter tail.
 macro_rules! call {
     ($api:expr, $function:ident { $($field:ident $(: $value:expr)?),* $(,)? }) => {{
         let api = $api;
-        let function = unsafe { (*api.0.as_ptr()).$function.unwrap() };
+        let end = std::mem::offset_of!(crate::pjrt::sys::PJRT_Api, $function)
+            + std::mem::size_of::<crate::pjrt::sys::$function>();
+        #[allow(unused_unsafe)]
+        let function = unsafe {
+            let raw = api.0.as_ptr();
+            ((*raw).struct_size == 0 || (*raw).struct_size >= end)
+                .then(|| (*raw).$function)
+                .flatten()
+        }
+        .ok_or_else(|| crate::pjrt::Error::local(concat!("missing ", stringify!($function))));
         paste::paste! {
-            api.call(function, [<$function _Args>] {
+            function.and_then(|f| api.call(f, [<$function _Args>] {
                 struct_size: [<$function _Args_STRUCT_SIZE>] as usize,
                 $($field $(: $value)?,)*
                 ..Default::default()
-            })
+            }))
         }
     }};
 }
@@ -73,7 +90,6 @@ impl Api {
             PJRT_Client_CreateUninitializedBuffer,
             PJRT_Client_BufferFromHostBuffer,
             PJRT_Buffer_Destroy,
-            PJRT_Buffer_CopyToDevice,
             PJRT_Buffer_ToHostBuffer,
             PJRT_Buffer_ReadyEvent,
             PJRT_Buffer_UnpaddedDimensions,
@@ -101,7 +117,7 @@ impl Api {
                 ..Default::default()
             };
             (*self.0.as_ptr()).PJRT_Error_Message.unwrap()(&mut message);
-            let message = if message.message_size == 0 {
+            let message = if message.message_size == 0 || message.message.is_null() {
                 String::new()
             } else {
                 String::from_utf8_lossy(std::slice::from_raw_parts(
@@ -169,6 +185,26 @@ mod tests {
             assert!(Api::new(&api).is_err());
             api.pjrt_api_version.major_version = PJRT_API_MAJOR as i32;
             assert!(Api::new(&api).is_err()); // Missing required function pointers.
+            unsafe extern "C" fn fail(_: *mut PJRT_Event_Await_Args) -> *mut PJRT_Error {
+                ptr::dangling_mut()
+            }
+            unsafe extern "C" fn msg(a: *mut PJRT_Error_Message_Args) {
+                unsafe { (*a).message_size = 8 };
+            }
+            unsafe extern "C" fn code(_: *mut PJRT_Error_GetCode_Args) -> *mut PJRT_Error {
+                ptr::null_mut()
+            }
+            unsafe extern "C" fn drop_err(_: *mut PJRT_Error_Destroy_Args) {}
+            api.PJRT_Event_Await = Some(fail);
+            api.PJRT_Error_Message = Some(msg);
+            api.PJRT_Error_GetCode = Some(code);
+            api.PJRT_Error_Destroy = Some(drop_err);
+            let a = Api(NonNull::from(&mut api));
+            assert!(call!(a, PJRT_Executable_Serialize {}).is_err());
+            let err = call!(a, PJRT_Event_Await {});
+            assert!(matches!(err, Err(Error::Backend { message, .. }) if message.is_empty()));
+            api.struct_size = mem::offset_of!(PJRT_Api, PJRT_Event_Await);
+            assert!(call!(Api(NonNull::from(&mut api)), PJRT_Event_Await {}).is_err());
         }
     }
 }
