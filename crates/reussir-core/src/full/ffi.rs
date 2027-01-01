@@ -56,7 +56,8 @@ use std::fmt::Write as _;
 
 use rustc_hash::FxHashMap;
 
-use crate::semi::ctxt::{DefaultCap, GenericInfo, Record};
+use crate::semi::ctxt::{DefaultCap, GenericInfo};
+use crate::semi::externs::table::Records;
 use crate::semi::lang::LangItem;
 use crate::semi::traits::TraitDb;
 use crate::semi::ty::{DefId, FpTy, IntTy, Ty, TyKind};
@@ -227,8 +228,8 @@ impl WrapperDecl<'_> {
 /// Rendering context: the elaborated record table (capabilities, `#[ffi]`
 /// templates, generic parameter names) and a symbol source for instances.
 pub struct FfiCtx<'a, 'tcx> {
-    pub records: &'a FxHashMap<DefId, Record<'tcx>>,
-    pub traits: Option<&'a TraitDb<'tcx>>,
+    pub records: &'a Records<'a, 'tcx>,
+    pub traits: Option<&'a TraitDb<'a, 'tcx>>,
     pub generic_env: Option<&'a [GenericInfo]>,
     pub lang: &'a FxHashMap<DefId, LangItem>,
     /// Mangle a ground record instance to its v0 symbol.
@@ -372,12 +373,10 @@ impl<'a, 'tcx> FfiCtx<'a, 'tcx> {
     /// Comparison lang items implied by the declared bounds on one generic.
     /// A custom bound such as `T: Sorted` is recognized when `Sorted: Ord`.
     fn generic_bridge_needs(&self, generic: crate::semi::ty::GenericId) -> ComparisonBridgeNeeds {
-        let (Some(db), Some(info)) = (
-            self.traits,
-            self.generic_env.and_then(|env| env.get(generic.0 as usize)),
-        ) else {
+        let (Some(db), Some(env)) = (self.traits, self.generic_env) else {
             return ComparisonBridgeNeeds::default();
         };
+        let bounds = db.generic_bounds(env, generic);
         let mut needs = ComparisonBridgeNeeds::default();
         for item in LangItem::CMP_TRAITS {
             let Some(target) = self
@@ -387,7 +386,7 @@ impl<'a, 'tcx> FfiCtx<'a, 'tcx> {
             else {
                 continue;
             };
-            if info.bounds.iter().any(|&have| db.implies(have, target)) {
+            if bounds.iter().any(|&have| db.implies(have, target)) {
                 needs.insert_lang(item);
             }
         }

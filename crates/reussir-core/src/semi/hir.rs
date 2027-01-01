@@ -3,13 +3,18 @@
 //! Every [`Expr`] carries its [`Ty`], which may contain generics or holes.
 //! Pattern matches are compiled to a [`DecisionTree`].
 
-use reussir_syntax::kind::TokenKey;
+use reussir_syntax::kind::{Resolver, TokenKey};
 use reussir_syntax::source::FileId;
 use serde::{Deserialize, Serialize};
 
 use crate::literal::{FloatLit, Integer};
 use crate::semi::const_eval::ConstValue;
-use crate::semi::ty::{DefId, GenericId, Ty};
+use crate::semi::resolve::DefTable;
+use crate::semi::traits::def::{MethodSig, ReceiverForm};
+use crate::semi::traits::{
+    AssocConstDef, AssocTyDef, ImplDef, ImplId, Obligation, TraitDb, TraitDef, TraitId, TraitRef,
+};
+use crate::semi::ty::{DefId, GenericId, Ty, TyCtxt};
 use crate::surface::Span;
 use crate::utils::string::StringToken;
 
@@ -474,7 +479,7 @@ pub struct TraitMethodText<'tcx> {
     pub name: String,
     pub generics: Vec<(GenericId, Option<String>)>,
     /// `None` is an associated function (no receiver).
-    pub receiver: Option<crate::semi::traits::def::ReceiverForm>,
+    pub receiver: Option<ReceiverForm>,
     pub params: Vec<Ty<'tcx>>,
     pub ret: Ty<'tcx>,
     pub span: Option<Span>,
@@ -498,17 +503,143 @@ pub struct ImplText<'tcx> {
     pub span: Option<Span>,
 }
 
+/// The names to which the text form of a trait or an impl refers.
+pub(in crate::semi) trait TraitNames {
+    fn key(&mut self, name: &str) -> TokenKey;
+    fn trait_id(&mut self, path: &str) -> Option<TraitId>;
+    fn function(&mut self, path: &str) -> Option<DefId>;
+    /// The bounds of a type parameter.
+    fn bounds(&mut self, generic: GenericId) -> Vec<TraitId>;
+
+    fn binder(&mut self, generics: &[(GenericId, Option<String>)]) -> Vec<(TokenKey, GenericId)> {
+        let named = generics.iter();
+        named
+            .map(|(id, name)| (self.key(name.as_deref().unwrap_or("_")), *id))
+            .collect()
+    }
+}
+
+impl<'tcx> TraitText<'tcx> {
+    /// The reverse of [`trait_texts`]. The result does not have a super-trait that
+    /// `names` does not find.
+    pub(in crate::semi) fn to_def(
+        &self,
+        id: TraitId,
+        names: &mut impl TraitNames,
+    ) -> TraitDef<'tcx> {
+        let binder = names.binder(&self.generics);
+        let (&(_, self_param), params) = binder
+            .split_first()
+            .expect("trait binders carry `Self` first");
+        let supers = self.supers.iter().filter_map(|(path, args)| {
+            Some(TraitRef {
+                trait_id: names.trait_id(path)?,
+                args: args.clone(),
+            })
+        });
+        TraitDef {
+            id,
+            def: self.def,
+            visibility: match self.is_pub {
+                true => crate::surface::Visibility::Public,
+                false => crate::surface::Visibility::Private,
+            },
+            sealed: self.sealed,
+            self_param,
+            params: params.to_vec(),
+            supertraits: supers.collect(),
+            methods: (self.methods.iter())
+                .map(|m| MethodSig {
+                    name: names.key(&m.name),
+                    generics: names.binder(&m.generics),
+                    receiver: m.receiver,
+                    params: m.params.clone(),
+                    ret: m.ret,
+                    is_regional: m.regional,
+                    is_kernel: m.kernel,
+                    span: m.span,
+                })
+                .collect(),
+            assoc_tys: (self.types.iter())
+                .map(|a| AssocTyDef {
+                    name: names.key(&a.name),
+                    default: a.default,
+                    span: a.span,
+                })
+                .collect(),
+            assoc_consts: (self.consts.iter())
+                .map(|c| AssocConstDef {
+                    name: names.key(&c.name),
+                    ty: c.ty,
+                    default: c.default.clone(),
+                    span: c.span,
+                })
+                .collect(),
+            span: self.span,
+            file: self.file,
+        }
+    }
+}
+
 impl<'tcx> ImplText<'tcx> {
+    /// The reverse of [`trait_texts`]. `trait_def` is `None` for a trait without
+    /// members.
+    pub(in crate::semi) fn to_def(
+        &self,
+        tcx: &TyCtxt<'tcx>,
+        id: ImplId,
+        trait_id: TraitId,
+        trait_def: Option<&TraitDef<'tcx>>,
+        names: &mut impl TraitNames,
+    ) -> Result<ImplDef<'tcx>, String> {
+        let (consts, types): (&[_], &[_]) = match trait_def {
+            Some(def) => (&def.assoc_consts, &def.assoc_tys),
+            None => (&[], &[]),
+        };
+        let assoc_consts = self
+            .assoc_consts_in_order(consts, |name| names.key(name))
+            .ok_or("an associated constant of the trait has no value")?;
+        let assoc_tys = self
+            .assoc_tys_in_order(types, |name| names.key(name))
+            .ok_or("an associated type of the trait has no type")?;
+        let methods = self.methods.iter();
+        let methods = methods.filter_map(|path| names.function(path)).collect();
+        let bounds = self.generics.iter().flat_map(|&(generic, _)| {
+            let bounds = names.bounds(generic).into_iter();
+            bounds.map(move |bound| (bound, generic))
+        });
+        Ok(ImplDef {
+            id,
+            generics: self.generics.iter().map(|&(generic, _)| generic).collect(),
+            trait_ref: TraitRef {
+                trait_id,
+                args: self.args.clone(),
+            },
+            self_ty: self.args[0],
+            where_clauses: bounds
+                .map(|(trait_id, generic)| {
+                    Obligation::Trait(TraitRef {
+                        trait_id,
+                        args: vec![tcx.mk_generic(generic)],
+                    })
+                })
+                .collect(),
+            methods,
+            assoc_consts,
+            assoc_tys,
+            span: self.span,
+            file: self.file,
+        })
+    }
+
     /// The const values in the order of the trait's declarations `decls`,
     /// matched by name (`key` interns a name in the session's key space),
     /// as [`ImplDef::assoc_consts`] stores them: `None` where the impl omits
     /// a const with a default value. `None` overall when a declared const
     /// without a default value has no value here.
-    ///
-    /// [`ImplDef::assoc_consts`]: crate::semi::traits::ImplDef::assoc_consts
     pub fn assoc_consts_in_order(
         &self,
-        decls: &[crate::semi::traits::AssocConstDef<'tcx>],
+        decls: &[AssocConstDef<'tcx>],
         mut key: impl FnMut(&str) -> TokenKey,
     ) -> Option<Vec<Option<crate::semi::const_eval::ConstValue<'tcx>>>> {
         let decls = decls.iter().map(|d| (d.name, d.default.is_some()));
@@ -518,11 +649,9 @@ impl<'tcx> ImplText<'tcx> {
     /// The type bindings in the order of the trait's declarations `decls`,
     /// as [`ImplDef::assoc_tys`] stores them; the counterpart of
     /// [`Self::assoc_consts_in_order`].
-    ///
-    /// [`ImplDef::assoc_tys`]: crate::semi::traits::ImplDef::assoc_tys
     pub fn assoc_tys_in_order(
         &self,
-        decls: &[crate::semi::traits::AssocTyDef<'tcx>],
+        decls: &[AssocTyDef<'tcx>],
         mut key: impl FnMut(&str) -> TokenKey,
     ) -> Option<Vec<Option<Ty<'tcx>>>> {
         let decls = decls.iter().map(|d| (d.name, d.default.is_some()));
@@ -550,24 +679,38 @@ fn in_decl_order<V: Clone>(
         .collect()
 }
 
-/// Render the user-declared traits and impls of `db` print-ready. Sealed
-/// traits (the builtins) and their impls are skipped: they are re-registered
-/// from the compiler itself in every session, never shipped.
+/// Render the user-declared traits and impls of `db` print-ready, those of the
+/// loaded packages first. Sealed traits (the builtins) and their impls are
+/// skipped: they are re-registered from the compiler itself in every session,
+/// never shipped.
 pub fn trait_texts<'tcx>(
-    db: &crate::semi::traits::TraitDb<'tcx>,
-    defs: &crate::semi::resolve::DefTable,
-    resolver: &dyn reussir_syntax::kind::Resolver<TokenKey>,
+    db: &TraitDb<'_, 'tcx>,
+    defs: &DefTable<'_>,
+    resolver: &dyn Resolver<TokenKey>,
 ) -> (Vec<TraitText<'tcx>>, Vec<ImplText<'tcx>>) {
-    selected_trait_texts(db, defs, resolver, |_| true, |_| true)
+    render_traits(db, defs, resolver, db.all_traits(), db.all_impls())
 }
 
-/// [`trait_texts`] of the traits and impls that the two predicates select.
+/// [`trait_texts`] of the traits and impls of this package that the two
+/// predicates select.
 pub fn selected_trait_texts<'tcx>(
-    db: &crate::semi::traits::TraitDb<'tcx>,
-    defs: &crate::semi::resolve::DefTable,
-    resolver: &dyn reussir_syntax::kind::Resolver<TokenKey>,
-    select_trait: impl Fn(&crate::semi::traits::TraitDef<'tcx>) -> bool,
-    select_impl: impl Fn(&crate::semi::traits::ImplDef<'tcx>) -> bool,
+    db: &TraitDb<'_, 'tcx>,
+    defs: &DefTable<'_>,
+    resolver: &dyn Resolver<TokenKey>,
+    select_trait: impl Fn(&TraitDef<'tcx>) -> bool,
+    select_impl: impl Fn(&ImplDef<'tcx>) -> bool,
+) -> (Vec<TraitText<'tcx>>, Vec<ImplText<'tcx>>) {
+    let traits = db.traits().filter(|&t| select_trait(t));
+    let impls = db.impls().filter(|&i| select_impl(i));
+    render_traits(db, defs, resolver, traits, impls)
+}
+
+fn render_traits<'d, 'tcx: 'd>(
+    db: &TraitDb<'_, 'tcx>,
+    defs: &DefTable<'_>,
+    resolver: &dyn Resolver<TokenKey>,
+    trait_defs: impl Iterator<Item = &'d TraitDef<'tcx>>,
+    impl_defs: impl Iterator<Item = &'d ImplDef<'tcx>>,
 ) -> (Vec<TraitText<'tcx>>, Vec<ImplText<'tcx>>) {
     let path_of = |def: DefId| {
         defs.path(def)
@@ -578,14 +721,13 @@ pub fn selected_trait_texts<'tcx>(
             .join("::")
     };
     let mut traits = Vec::new();
-    for id in (0..db.traits_len() as u32).map(crate::semi::traits::TraitId) {
-        let t = db.trait_def(id);
+    for t in trait_defs {
         // Compiler-provided declarations (the construction-time builtins,
         // the site-less comparison fallback, and the scalar impls below)
         // never serialize: every session re-registers its own. A *declared*
         // sealed trait — `core`'s numeric tower — ships, `#[sealed]` and
         // all.
-        if t.compiler_provided() || !select_trait(t) {
+        if t.compiler_provided() {
             continue;
         }
         let mut generics = vec![(t.self_param, Some("Self".to_string()))];
@@ -647,11 +789,11 @@ pub fn selected_trait_texts<'tcx>(
         });
     }
     let mut impls = Vec::new();
-    for imp in db.impls() {
+    for imp in impl_defs {
         // Compiler-provided impls (the no-`core` fallback's) never
         // serialize; source-declared builtin impls — including those of the
         // sealed numeric tower — ship like any other.
-        if imp.compiler_provided() || !select_impl(imp) {
+        if imp.compiler_provided() {
             continue;
         }
         impls.push(ImplText {

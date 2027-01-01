@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use xxhash_rust::xxh3::xxh3_64;
 
 use super::{Error, from_bytes, take, to_bytes};
-use crate::ir_table::{NameId, Path, PathId, StringLiteral, Tables};
+use crate::ir_table::{Lens, NameId, Path, PathId, StringLiteral, Tables};
 
 /// Numbers with one width: the smallest one, from 1 to 4 bytes, that holds the
 /// largest number.
@@ -145,6 +145,10 @@ impl<'a, T: DeserializeOwned> Values<'a, T> {
         })
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.entries.ends.len()
+    }
+
     pub fn get(&self, row: usize) -> Result<T, Error> {
         from_bytes(self.entries.get(row)?)
     }
@@ -187,11 +191,19 @@ impl<'a, T: DeserializeOwned> ProgramTables<'a, T> {
         })
     }
 
+    pub fn lens(&self) -> Lens {
+        Lens {
+            names: self.names.ends.len(),
+            paths: self.paths.len() / 2,
+            tys: self.tys.len(),
+        }
+    }
+
     /// Decode all entries.
     pub fn decode(&self, strings: Vec<StringLiteral>) -> Result<Tables<T>, Error> {
-        let ids = |len: usize| 0..len as u32;
-        let names = ids(self.names.ends.len()).map(|id| Ok(self.name(NameId(id))?.to_owned()));
-        let paths = ids(self.paths.len() / 2).map(|id| self.path(PathId(id)));
+        let lens = self.lens();
+        let names = (0..lens.names).map(|id| Ok(self.name(NameId(id as u32))?.to_owned()));
+        let paths = (0..lens.paths).map(|id| self.path(PathId(id as u32)));
         Ok(Tables {
             names: names.collect::<Result<_, Error>>()?,
             paths: paths.collect::<Result<_, _>>()?,

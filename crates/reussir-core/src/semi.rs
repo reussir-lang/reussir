@@ -82,11 +82,9 @@ pub fn elaborate_package<'a, 'tcx>(
     elab
 }
 
-/// [`elaborate_package`] against loaded dependency interfaces: every extern
-/// package's items are declared first (the declare-only twin of the
-/// in-package scan, see [`externs`]), so consumer references `dep::item`
-/// resolve during the same run — `pub` items only. Extern paths re-intern
-/// into the session table. The package may use only `features`.
+/// [`elaborate_package`] against loaded dependency interfaces: a reference
+/// `dep::item` resolves in the interface of `dep` — `pub` items only (see
+/// [`externs`]). The package may use only `features`.
 ///
 /// `externs` must have each package that its interfaces name. If one is
 /// missing, the result has only the errors that report it.
@@ -94,7 +92,7 @@ pub fn elaborate_package_with_externs<'a, 'tcx>(
     tcx: &'a TyCtxt<'tcx>,
     files: &[PackageFile<'_>],
     interner: &'a SessionInterner,
-    externs: &[ExternPackage<'a, 'tcx>],
+    externs: &[ExternPackage<'a>],
     features: crate::feature::FeatureSet,
 ) -> Elaborator<'a, 'tcx> {
     let mut elab = Elaborator::new(tcx, interner);
@@ -102,19 +100,13 @@ pub fn elaborate_package_with_externs<'a, 'tcx>(
     if elab.report_missing_packages(externs) {
         return elab;
     }
-    // The extern declare pass is generic over `&mut impl Interner` (it
-    // also serves owned tables); the session table satisfies that
-    // spelling by a handle copy — an `Arc` clone, not a table copy.
-    let mut handle = interner.clone();
-    elab.declare_extern_packages(&mut handle, externs);
+    elab.declare_extern_packages(externs);
     elab.run_package(files);
     elab
 }
 
 #[cfg(test)]
 mod tests {
-    use reussir_syntax::SharedInterner;
-
     use super::*;
 
     use crate::semi::ty::{Flexivity, IntTy, TyKind};
@@ -2115,73 +2107,6 @@ mod tests {
             ],
             |elab, _| assert!(!elab.has_errors(), "{:#?}", elab.reports),
         );
-    }
-
-    #[test]
-    fn orphan_rule_package_granularity() {
-        use std::sync::Arc;
-        with_tcx(|tcx| {
-            let interner = Arc::new(reussir_syntax::new_threaded_interner());
-            let parse = |src: &str| {
-                let p = reussir_syntax::parse_with_interner(src, interner.clone());
-                assert!(p.ok(), "parse errors for {src:?}: {:#?}", p.errors);
-                p
-            };
-            let mut elab = Elaborator::new(tcx, &interner);
-            let p1 = parse(
-                "pub trait Ext { fn e(self: Self) -> i64; }\n\
-                 pub struct Far { pub x: i64 }",
-            );
-            elab.try_extend(&surface::program(&p1.root)).expect("decls");
-            // Mark both as extern-owned, simulating .rri provenance (trait
-            // serialization lands in a later stack; the gate reads only the
-            // provenance map).
-            let head = interner.intern("dep");
-            let trait_def = (0..elab.defs.len() as u32)
-                .map(crate::semi::ty::DefId)
-                .find(|d| {
-                    elab.defs.info(*d).kind == crate::semi::resolve::DefKind::Trait
-                        && elab.sym(elab.defs.path(*d).name()) == "Ext"
-                })
-                .expect("trait def");
-            let far_def = (0..elab.defs.len() as u32)
-                .map(crate::semi::ty::DefId)
-                .find(|d| {
-                    elab.defs.info(*d).kind == crate::semi::resolve::DefKind::Record
-                        && elab.sym(elab.defs.path(*d).name()) == "Far"
-                })
-                .expect("record def");
-            elab.extern_defs.insert(trait_def, head);
-            elab.extern_defs.insert(far_def, head);
-
-            // Both extern: rejected by the orphan rule.
-            let p2 = parse("impl Ext for Far { fn e(self: Self) -> i64 { 1 } }");
-            let errs = elab
-                .try_extend(&surface::program(&p2.root))
-                .expect_err("orphan");
-            assert!(
-                errs.iter().any(|r| r
-                    .message
-                    .contains("the trait or the self type's head must be local")),
-                "{errs:#?}"
-            );
-
-            // A local trait for the extern type is admissible.
-            let p3 = parse(
-                "pub trait Local { fn l(self: Self) -> i64; }\n\
-                 impl Local for Far { fn l(self: Self) -> i64 { self.x } }",
-            );
-            elab.try_extend(&surface::program(&p3.root))
-                .expect("local trait, extern head");
-
-            // The extern trait for a local type is admissible too.
-            let p4 = parse(
-                "pub struct Near { pub y: i64 }\n\
-                 impl Ext for Near { fn e(self: Self) -> i64 { self.y } }",
-            );
-            elab.try_extend(&surface::program(&p4.root))
-                .expect("extern trait, local head");
-        });
     }
 
     #[test]

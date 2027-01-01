@@ -17,7 +17,9 @@ use rustc_hash::FxHashMap;
 
 use crate::full::mir::{self, grammar as ir, raw};
 use crate::ir_lex::lex;
-use crate::ir_table::{NameId, PathId, PerEntry, Segments, TableBuilder, Tables, TokenId, TyId};
+use crate::ir_table::{
+    Entries, NameId, PathId, PerEntry, Segments, TableBuilder, Tables, TokenId, TyId,
+};
 use crate::semi::const_eval::ConstValue;
 use crate::semi::ctxt::{DefaultCap, TransformScript};
 use crate::semi::hir::{ArithOp, CmpOp, IntRange, VarId};
@@ -28,7 +30,7 @@ use crate::utils::string::StringToken;
 /// A parsed program plus the fresh tables needed to re-print it.
 pub struct Parsed<'tcx> {
     pub program: mir::Program<'tcx>,
-    pub defs: DefTable,
+    pub defs: DefTable<'static>,
     pub names: Names,
     /// The dump's source-file table, in id order: each file's display name.
     /// Function/expr spans are byte offsets into these files (by `FileId` =
@@ -161,7 +163,7 @@ struct Builder<'a, 'tcx> {
     records: PerEntry<PathId, DefId>,
     symbols: Rodeo,
     names: Names,
-    defs: DefTable,
+    defs: DefTable<'static>,
     /// Fresh [`mir::ExprId`] anchors, regenerated deterministically on each
     /// parse. Ids are not part of the textual form, so a freshly re-interned
     /// tree re-numbers from zero without affecting round-trip text equality.

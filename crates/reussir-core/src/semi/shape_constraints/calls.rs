@@ -237,19 +237,18 @@ mod tests {
                     &producer.trampolines,
                 );
             let text = format!("interface 1 package \"dep\" producer \"rrc 0.1.0\";\n{text}");
-            let parsed = crate::semi::hir::interface::Loaded::from_text(tcx, &text)
-                .expect("trait RRI roundtrip");
+            let parsed =
+                crate::semi::hir::interface::Loaded::from_text(&text).expect("trait RRI roundtrip");
             let mut elab = Elaborator::new(tcx, &interner);
-            elab.declare_extern_packages(
-                &mut keys,
-                &[crate::semi::ExternPackage {
-                    name: "dep",
-                    interface: &parsed,
-                    files: &[],
-                }],
-            );
+            elab.declare_extern_packages(&[crate::semi::ExternPackage {
+                name: "dep",
+                interface: &parsed,
+                files: &[],
+            }]);
             assert!(!elab.has_errors(), "{:?}", elab.reports);
-            let implementation = elab.traits.impls().find(|i| !i.methods.is_empty()).unwrap();
+            let mut impls = elab.traits.all_impls().cloned();
+            let implementation = impls.find(|i| !i.methods.is_empty()).unwrap();
+            drop(impls);
             let trait_def = elab.traits.trait_def(implementation.trait_ref.trait_id).def;
             let receiver = implementation.self_ty;
             let elem = tcx.mk_fp(crate::semi::ty::FpTy::Ieee(32));

@@ -4,6 +4,8 @@
 //! caller may request a callee's typed body regardless of declaration order.
 //! Re-entering an active definition stops at its declared contract, preserving
 //! recursive calls as declared contracts instead of checking them indefinitely.
+use rustc_hash::FxHashSet;
+
 use super::*;
 
 #[derive(Default)]
@@ -68,7 +70,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     pub(in crate::semi) fn ensure_body_checked(&mut self, def: DefId) -> bool {
         if self.body_scheduler.checked.contains(&def)
             || self.elaborated.iter().any(|f| f.def == def)
-            || self.extern_functions().contains(def)
+            || def.is_extern()
         {
             return true;
         }

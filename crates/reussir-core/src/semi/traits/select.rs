@@ -94,7 +94,7 @@ pub const SELECT_DEPTH_LIMIT: usize = 64;
 
 /// The in-scope assumptions selection may discharge a goal against: the
 /// enclosing definition's generics with their declared bounds, dense by
-/// [`GenericId`]. Empty at monomorphization time, where every self type is
+/// [`GenericId`]. The [`TraitDb`] has those of the loaded packages. Empty at monomorphization time, where every self type is
 /// ground.
 pub type ParamEnv<'a> = &'a [GenericInfo];
 
@@ -102,14 +102,14 @@ pub type ParamEnv<'a> = &'a [GenericInfo];
 /// memo table keyed by goal. Construct per obligation sweep (or per mono
 /// instance); the memo pays for repeated sub-goals within one proof.
 pub struct SelectCtxt<'a, 'tcx> {
-    db: &'a TraitDb<'tcx>,
+    db: &'a TraitDb<'a, 'tcx>,
     tcx: &'a TyCtxt<'tcx>,
     env: ParamEnv<'a>,
     memo: FxHashMap<(TraitId, Vec<Ty<'tcx>>), Result<Evidence<'tcx>, SelectError<'tcx>>>,
 }
 
 impl<'a, 'tcx> SelectCtxt<'a, 'tcx> {
-    pub fn new(db: &'a TraitDb<'tcx>, tcx: &'a TyCtxt<'tcx>, env: ParamEnv<'a>) -> Self {
+    pub fn new(db: &'a TraitDb<'a, 'tcx>, tcx: &'a TyCtxt<'tcx>, env: ParamEnv<'a>) -> Self {
         Self {
             db,
             tcx,
@@ -177,7 +177,7 @@ impl<'a, 'tcx> SelectCtxt<'a, 'tcx> {
         // of a vector share a header shape and differ in their clauses, so a
         // failing clause moves on to the next candidate.
         let mut failed_clause = None;
-        for &id in db.impls_for(goal.trait_id, head) {
+        for id in db.impls_for(goal.trait_id, head) {
             let imp = db.impl_def(id);
             let Some(subst) = match_impl(&imp.trait_ref.args, goal.args.as_slice(), imp) else {
                 continue;
@@ -242,9 +242,8 @@ impl<'a, 'tcx> SelectCtxt<'a, 'tcx> {
         self_ty: Ty<'tcx>,
         goal: &TraitRef<'tcx>,
     ) -> Option<Evidence<'tcx>> {
-        let env = self.env;
-        env.get(g.0 as usize)?
-            .bounds
+        self.db
+            .generic_bounds(self.env, g)
             .iter()
             .enumerate()
             .find_map(|(index, &have)| {

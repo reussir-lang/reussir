@@ -3,11 +3,13 @@
 
 mod bodies;
 
+use std::rc::Rc;
+
 use reussir_syntax::SharedInterner;
 use reussir_syntax::diagnostics::Related;
 use reussir_syntax::kind::{Resolver, TokenKey};
 use reussir_syntax::source::{FileId, SourceCache};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::semi::infer::InferCtxt;
 use crate::semi::resolve::{DefKind, DefTable};
@@ -19,7 +21,8 @@ use crate::utils::frecency::Frecency;
 use crate::utils::fuzzy::FuzzyIndex;
 use crate::utils::string::StringUniqifier;
 
-use super::externs::functions::ExternBodies;
+use super::externs::items::ExternItems;
+use super::externs::table::{Protos, Records};
 use super::fulfill::FulfillCtxt;
 use super::hir;
 use super::hir::{ExprId, Function, InlineMode, VarId};
@@ -331,11 +334,7 @@ fn cyclic_members(deps: &[Vec<usize>]) -> Vec<usize> {
         .collect()
 }
 
-fn collect_private_records<'tcx>(
-    records: &FxHashMap<DefId, Record<'tcx>>,
-    ty: Ty<'tcx>,
-    out: &mut Vec<DefId>,
-) {
+fn collect_private_records<'tcx>(records: &Records<'_, 'tcx>, ty: Ty<'tcx>, out: &mut Vec<DefId>) {
     match *ty.kind() {
         TyKind::Record { def, args, .. } => {
             if records
@@ -555,22 +554,24 @@ pub struct Elaborator<'a, 'tcx> {
     /// `core` is elaborated with every feature yet compiled by builds that
     /// lack some. Every feature unless the driver narrows it.
     pub lowered_features: crate::feature::FeatureSet,
-    /// The features each function needs, closed over calls (see
-    /// [`crate::semi::feature_use`]); functions needing none are absent.
-    /// An interface has the needs of its functions. Those of this package are
-    /// added after each run.
+    /// The features each function of this package needs, closed over calls (see
+    /// [`crate::semi::feature_use`]); functions needing none are absent. They are
+    /// added after each run. The interface of a dependency has the needs of its
+    /// functions.
     pub feature_requirements: FxHashMap<DefId, crate::feature::FeatureSet>,
+    /// The table of the names in the session.
+    pub(super) interner: &'a reussir_syntax::SessionInterner,
     /// Resolves the surface AST's interned token keys back into source text.
     pub resolver: &'a dyn Resolver<TokenKey>,
-    pub traits: TraitDb<'tcx>,
+    pub traits: TraitDb<'a, 'tcx>,
     pub lang: crate::semi::lang::LangItems,
     /// Resolution registry: item `DefId`s and their fully-qualified paths.
-    pub defs: DefTable,
+    pub defs: DefTable<'a>,
     /// Frequency-and-recency weight per name, accumulated as names resolve
     /// successfully during checking; used to rank "did you mean" suggestions.
     pub frecency: Frecency<TokenKey>,
-    pub records: FxHashMap<DefId, Record<'tcx>>,
-    pub functions: FxHashMap<DefId, FuncProto<'tcx>>,
+    pub records: Records<'a, 'tcx>,
+    pub functions: Protos<'a, 'tcx>,
     /// Resolved extern-trampoline roots (mono seeds). See [`TrampolineRoot`].
     pub trampolines: Vec<TrampolineRoot<'tcx>>,
     /// Functions explicitly marked with `#[transform_anchor]`, in source order.
@@ -586,24 +587,14 @@ pub struct Elaborator<'a, 'tcx> {
     /// restores it by truncation; lookups scan it filtered by the current
     /// file — files hold a handful of bindings at most.
     pub imports: Vec<ImportBinding>,
+    /// The type parameters of the items of this package.
     pub generics: Vec<GenericInfo>,
     pub strings: StringUniqifier,
-    /// Heads of loaded extern packages
-    /// ([`Elaborator::declare_extern_packages`]): a reference path led by one
-    /// resolves in that package's table only — never module-relatively — so an
-    /// extern head and a local module cannot shadow one another.
-    pub extern_heads: FxHashSet<TokenKey>,
-    /// Extern-owned defs and the package head that owns each. The `pub` gate
-    /// keys on this, and the HIR dump excludes these
-    /// ([`Elaborator::local_records`]) — the dump describes the consumer
-    /// package only.
-    pub extern_defs: FxHashMap<DefId, TokenKey>,
-    /// The functions of the loaded packages, for cross-package
-    /// monomorphization ([`MonoInput::externs`]). Never part of the printed
-    /// program or the export surface. Use [`Elaborator::extern_functions`].
-    ///
-    /// [`MonoInput::externs`]: crate::full::mono::MonoInput::externs
-    pub(super) extern_bodies: ExternBodies<'a, 'tcx>,
+    /// The items of the loaded packages
+    /// ([`Elaborator::declare_extern_packages`]). `defs`, `traits`, `records` and
+    /// `functions` get them from here. They are never part of the printed program
+    /// or the export surface.
+    pub externs: Option<Rc<ExternItems<'a, 'tcx>>>,
     /// String literals referenced by extern bodies. Tokens are
     /// content-addressed (BLAKE3), so entries carry over without remapping.
     pub extern_strings: Vec<(crate::utils::string::StringToken, String)>,
@@ -696,7 +687,8 @@ pub struct Checkpoint {
     pub(super) lang: usize,
     /// `Num`'s super-trait count — the one mutation a batch makes to a
     /// *pre-existing* trait def (the `Num ⊴ PartialOrd` edge,
-    /// [`Elaborator::ensure_num_partial_ord_edge`]); truncating restores it.
+    /// [`Elaborator::ensure_num_partial_ord_edge`]); truncating restores it. Not
+    /// used if `Num` is in a loaded package.
     pub(super) num_supers: usize,
     /// The wired tower fields ([`crate::semi::lang::LangItems::fields`]) —
     /// a batch that binds `#[lang("num")]` repoints them, so rollback must
@@ -742,6 +734,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             ["eq", "lt", "le", "gt", "ge", "cmp"].map(|name| interner.intern(name));
         Elaborator {
             tcx,
+            interner,
             features: crate::feature::FeatureSet::all(),
             lowered_features: crate::feature::FeatureSet::all(),
             feature_requirements: FxHashMap::default(),
@@ -756,13 +749,11 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             ffi_preludes: Vec::new(),
             ffi_imports: FxHashMap::default(),
             imports: Vec::new(),
-            records: FxHashMap::default(),
-            functions: FxHashMap::default(),
+            records: Records::default(),
+            functions: Protos::default(),
             generics: Vec::new(),
             strings: StringUniqifier::new(),
-            extern_heads: FxHashSet::default(),
-            extern_defs: FxHashMap::default(),
-            extern_bodies: ExternBodies::new(interner),
+            externs: None,
             extern_strings: Vec::new(),
             extern_ffi_preludes: Vec::new(),
             elaborated: Vec::new(),
@@ -1061,8 +1052,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             }
             TyKind::Bottom => out.push('!'),
             TyKind::Generic(g) => out.push_str(
-                self.generics
-                    .get(g.0 as usize)
+                self.traits
+                    .generic_info(&self.generics, g)
                     .map_or("_", |info| self.resolver.resolve(info.name)),
             ),
             TyKind::Hole(_) => out.push('_'),
@@ -1368,12 +1359,14 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
 
     // ----- extern-package resolution -----
 
-    /// The path's first segment when it names a loaded extern package.
+    /// The path's first segment when it names a loaded extern package. Such a
+    /// path resolves in that package only — never module-relatively — so an
+    /// extern head and a local module cannot shadow one another.
     fn extern_head(&self, path: &surface::Path) -> Option<TokenKey> {
         path.segments
             .first()
             .copied()
-            .filter(|k| self.extern_heads.contains(k))
+            .filter(|&k| self.defs.is_extern_package(k))
     }
 
     /// Resolve a reference into a loaded extern package: the path is looked
@@ -1450,16 +1443,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             segments: mods.iter().copied().collect(),
         };
         self.extern_private_msg(&qualifier, DefKind::Record)
-    }
-
-    /// The consumer package's own records — extern-imported ones excluded —
-    /// for printing: the HIR/rri dumps describe this package only.
-    pub fn local_records(&self) -> FxHashMap<DefId, Record<'tcx>> {
-        self.records
-            .iter()
-            .filter(|(def, _)| !self.extern_defs.contains_key(def))
-            .map(|(def, rec)| (*def, rec.clone()))
-            .collect()
     }
 
     /// Whether `prefix` is `core::<module>`.
@@ -1593,19 +1576,21 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     }
 
     pub fn generic_bounds(&self, generic: GenericId) -> &[TraitId] {
-        &self.generics[generic.0 as usize].bounds
+        self.traits.generic_bounds(&self.generics, generic)
     }
 
     /// Every bounded generic's bounds, for the HIR printer's binder
     /// serialization (`$0 (T): Num`). Derived data — no new elaborator
-    /// state. Segments come from the trait's qualified path: builtin traits
+    /// state. It has the generics of the extern items that the session made until
+    /// now. Segments come from the trait's qualified path: builtin traits
     /// live at the crate root, so their serialization stays one segment.
     pub fn bound_names(&self) -> FxHashMap<GenericId, Vec<hir::Bound>> {
-        self.generics
-            .iter()
-            .enumerate()
+        let own = self.generics.iter().enumerate();
+        let own = own.map(|(index, info)| (GenericId(index as u32), info));
+        let externs = self.externs.iter().flat_map(|externs| externs.generics());
+        own.chain(externs)
             .filter(|(_, info)| !info.bounds.is_empty())
-            .map(|(i, info)| {
+            .map(|(id, info)| {
                 let bounds = info
                     .bounds
                     .iter()
@@ -1621,7 +1606,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                         hir::Bound::Trait(hir::BoundPath { segments })
                     })
                     .collect();
-                (GenericId(i as u32), bounds)
+                (id, bounds)
             })
             .collect()
     }
@@ -1683,38 +1668,6 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         )
     }
 
-    /// Resolve a serialized bound's path segments (interned) — the `.rri`
-    /// reload side. Absolute lookup: a single segment is a crate-root name,
-    /// exactly where the builtins live.
-    pub(super) fn resolve_bound_segments(
-        &mut self,
-        segments: &[TokenKey],
-        span: Option<Span>,
-    ) -> Option<TraitId> {
-        let trait_id = self
-            .defs
-            .lookup_trait(segments)
-            .map(|def| match segments {
-                [_] => self.lang.override_builtin(def, &self.traits),
-                _ => def,
-            })
-            .and_then(|def| self.traits.trait_by_def(def));
-        if trait_id.is_none() {
-            let shown = segments
-                .iter()
-                .map(|&s| self.sym(s))
-                .collect::<Vec<_>>()
-                .join("::");
-            let hint = if segments.len() == 1 {
-                self.trait_suggestion(self.sym(segments[0]))
-            } else {
-                String::new()
-            };
-            self.error(span, format!("unknown trait bound `{shown}`{hint}"));
-        }
-        trait_id
-    }
-
     fn resolve_bounds(&mut self, bounds: &[surface::TraitRef], span: Option<Span>) -> Vec<TraitId> {
         bounds
             .iter()
@@ -1772,7 +1725,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             elaborated: self.elaborated.len(),
             lang: self.lang.len(),
             reports: self.reports.len(),
-            num_supers: self.traits.trait_def(self.lang.num).supertraits.len(),
+            num_supers: match self.lang.num.is_extern() {
+                true => 0,
+                false => self.traits.trait_def(self.lang.num).supertraits.len(),
+            },
             lang_fields: self.lang.fields(),
         }
     }
@@ -1800,10 +1756,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         self.lang.truncate(cp.lang);
         self.reports.truncate(cp.reports);
         self.lang.restore_fields(cp.lang_fields);
-        self.traits
-            .trait_def_mut(self.lang.num)
-            .supertraits
-            .truncate(cp.num_supers);
+        if !self.lang.num.is_extern() {
+            let num = self.traits.trait_def_mut(self.lang.num);
+            num.supertraits.truncate(cp.num_supers);
+        }
     }
 
     /// Incrementally elaborate one batch of items against the accumulated
@@ -2146,7 +2102,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     fn ensure_scalar_impl(&mut self, trait_id: TraitId, self_ty: Ty<'tcx>) {
         use crate::semi::traits::def::ImplDef;
         let head = crate::semi::traits::coherence::head_key(self_ty).expect("scalars have heads");
-        if !self.traits.impls_for(trait_id, head).is_empty() {
+        if self.traits.impls_for(trait_id, head).next().is_some() {
             return;
         }
         self.traits.add_impl(ImplDef {
@@ -2182,6 +2138,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             return;
         };
         let num = self.lang.num;
+        // The interface of `core` has the edge.
+        if num.is_extern() {
+            return;
+        }
         if self
             .traits
             .trait_def(num)
@@ -2729,6 +2689,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             self.collect_trampoline(tramp, *span);
         });
         self.check_feature_requirements(first_body);
+        self.report_extern_errors();
     }
 
     fn validate_transform_anchor(
@@ -3278,7 +3239,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let nones = vec![None; ib.members.len()];
         let tdef = self.traits.trait_def(tid);
         let lang_bound = self.lang.item_of(tdef.def).is_some();
-        let local = !self.extern_defs.contains_key(&tdef.def);
+        let local = !tdef.def.is_extern();
         if !lang_bound || !local {
             self.error(
                 span,
@@ -3346,7 +3307,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         // A scalar impl is ground, so an existing impl conflicts exactly when
         // it has the same self type (`Arc<Nat>` and `Arc<Int>` share a head).
         let head = crate::semi::traits::coherence::head_key(self_ty).expect("scalars have heads");
-        if self.traits.impls_for(tid, head).iter().any(|&other| {
+        if self.traits.impls_for(tid, head).any(|other| {
             let other = self.traits.impl_def(other).self_ty;
             crate::semi::traits::coherence::vector_impls_overlap(other, self_ty)
                 .unwrap_or(other == self_ty)
@@ -3514,7 +3475,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         if scalar_target.is_some() || vector_target {
             let tdef = self.traits.trait_def(tid);
             let lang_bound = self.lang.item_of(tdef.def).is_some();
-            let local = !self.extern_defs.contains_key(&tdef.def);
+            let local = !tdef.def.is_extern();
             if lang_bound && local {
                 return self.scan_builtin_impl(ib, tid, targs_surface, scalar_target, span);
             }
@@ -3647,13 +3608,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             .for_each(|msg| self.error(span, msg));
 
         // ORPHAN (package granularity): the trait or the self type's head
-        // must be local — extern provenance is exactly the extern_defs map.
-        // A builtin head belongs to the language, never to this package, so
-        // a scalar target demands the local trait.
-        let trait_local = !self
-            .extern_defs
-            .contains_key(&self.traits.trait_def(tid).def);
-        let head_local = target.is_some_and(|t| !self.extern_defs.contains_key(&t));
+        // must be local. A builtin head belongs to the language, never to this
+        // package, so a scalar target demands the local trait.
+        let trait_local = !tid.is_extern();
+        let head_local = target.is_some_and(|t| !t.is_extern());
         if !trait_local && !head_local {
             self.error(
                 span,
@@ -3676,27 +3634,23 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         let new_args: Vec<Ty<'tcx>> = std::iter::once(self_ty)
             .chain(trait_args.iter().copied())
             .collect();
-        let conflict = self
-            .traits
-            .impls_for(tid, head)
-            .iter()
-            .find_map(|&existing| {
-                let other = self.traits.impl_def(existing);
-                let vars: rustc_hash::FxHashSet<GenericId> = other
-                    .generics
-                    .iter()
-                    .chain(generics.iter().map(|(_, g)| g))
-                    .copied()
-                    .collect();
-                let mut subst = FxHashMap::default();
-                crate::semi::traits::coherence::unify_args(
-                    &other.trait_ref.args,
-                    &new_args,
-                    &vars,
-                    &mut subst,
-                )
-                .then_some(other.self_ty)
-            });
+        let conflict = self.traits.impls_for(tid, head).find_map(|existing| {
+            let other = self.traits.impl_def(existing);
+            let vars: rustc_hash::FxHashSet<GenericId> = other
+                .generics
+                .iter()
+                .chain(generics.iter().map(|(_, g)| g))
+                .copied()
+                .collect();
+            let mut subst = FxHashMap::default();
+            crate::semi::traits::coherence::unify_args(
+                &other.trait_ref.args,
+                &new_args,
+                &vars,
+                &mut subst,
+            )
+            .then_some(other.self_ty)
+        });
         if let Some(other_self) = conflict {
             self.error(
                 span,
@@ -4298,7 +4252,8 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             }
             return None;
         };
-        if !extern_target_ok && let Some(&head) = self.extern_defs.get(&def) {
+        if !extern_target_ok && def.is_extern() {
+            let head = self.defs.path(def).0[0];
             self.error(
                 span,
                 format!(
@@ -4984,6 +4939,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 }
                 let next = supers[*edge].trait_id;
                 *edge += 1;
+                // A trait of a loaded package cannot name one of this package.
+                if next.is_extern() {
+                    continue;
+                }
                 match color[next.0 as usize] {
                     Color::White => {
                         color[next.0 as usize] = Color::Gray;

@@ -246,7 +246,7 @@ impl Elaborator<'_, '_> {
             "root" => Some("the root module"),
             "super" => Some("the parent module"),
             "core" => Some("a dependency"),
-            _ => self.extern_heads.contains(&name).then_some("a dependency"),
+            _ => self.defs.is_extern_package(name).then_some("a dependency"),
         }
     }
 

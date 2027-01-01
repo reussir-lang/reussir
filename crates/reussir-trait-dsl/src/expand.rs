@@ -357,8 +357,8 @@ pub(crate) fn expand(input: TokenStream) -> syn::Result<TokenStream> {
             /// crate root — prelude visibility for bare references,
             /// shadowable by a same-named module-local trait.
             pub fn register<'tcx>(
-                db: &mut crate::semi::traits::TraitDb<'tcx>,
-                defs: &mut crate::semi::resolve::DefTable,
+                db: &mut crate::semi::traits::TraitDb<'_, 'tcx>,
+                defs: &mut crate::semi::resolve::DefTable<'_>,
                 interner: &mut impl reussir_syntax::Interner<reussir_syntax::kind::TokenKey>,
                 tcx: &crate::semi::ty::TyCtxt<'tcx>,
             ) -> Builtins {

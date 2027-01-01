@@ -23,6 +23,7 @@ use crate::semi::const_eval::{ConstScalar, ConstValue};
 use crate::semi::ctxt::{
     DefaultCap, FfiImport, FfiPrelude, Record, RecordFields, TrampolineRoot, TransformScript,
 };
+use crate::semi::externs::table::Records;
 use crate::semi::hir::{
     ArithOp, Bound, CmpOp, DecisionTree, Expr, ExprKind, Function, PatVarRef, SwitchCases, VarId,
 };
@@ -39,7 +40,7 @@ const IR_PRINTER: PpPrinter = PpPrinter {
 
 /// Renders Semi (HIR) functions to text.
 pub struct Printer<'a> {
-    defs: &'a DefTable,
+    defs: &'a DefTable<'a>,
     resolver: &'a dyn Resolver<TokenKey>,
     /// When present, the dump carries source locations: the file table
     /// (`0 = "path";`), each item's `in <file> [span]`, and every node's
@@ -97,7 +98,7 @@ pub struct InterfaceEmit<'a> {
 }
 
 impl<'a> Printer<'a> {
-    pub fn new(defs: &'a DefTable, resolver: &'a dyn Resolver<TokenKey>) -> Self {
+    pub fn new(defs: &'a DefTable<'a>, resolver: &'a dyn Resolver<TokenKey>) -> Self {
         Printer {
             defs,
             resolver,
@@ -118,7 +119,7 @@ impl<'a> Printer<'a> {
 
     /// A printer that also serializes source locations against `sources`.
     pub fn with_sources(
-        defs: &'a DefTable,
+        defs: &'a DefTable<'a>,
         resolver: &'a dyn Resolver<TokenKey>,
         sources: &'a SourceCache,
     ) -> Self {
@@ -168,7 +169,6 @@ impl<'a> Printer<'a> {
         self
     }
 
-    /// Attach per-generic bounds to serialize in binders.
     /// Attach trait/impl items to emit.
     pub fn with_traits(
         mut self,
@@ -189,6 +189,7 @@ impl<'a> Printer<'a> {
         self
     }
 
+    /// Attach per-generic bounds to serialize in binders.
     pub fn with_bounds(mut self, bounds: &'a rustc_hash::FxHashMap<GenericId, Vec<Bound>>) -> Self {
         self.bounds = Some(bounds);
         self
@@ -207,7 +208,7 @@ impl<'a> Printer<'a> {
         &self,
         funcs: &[Function<'_>],
         strings: &[(StringToken, String)],
-        records: &rustc_hash::FxHashMap<DefId, Record<'_>>,
+        records: &Records<'_, '_>,
         trampolines: &[TrampolineRoot<'_>],
     ) -> String {
         let mut items: Vec<Doc<'static>> = Vec::new();

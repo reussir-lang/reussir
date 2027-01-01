@@ -10,7 +10,8 @@
 //!
 //! Records (the *type* namespace) and functions (the *value* namespace) are
 //! resolved separately, mirroring the surface, but share one dense `DefId`
-//! space so a single id keys the type/HIR layers.
+//! space so a single id keys the type/HIR layers. The items of the loaded
+//! packages have a separate part of this space, see [`ExternDefs`].
 //!
 //! The scopes are keyed by **full path**: a bare reference resolves in the
 //! current module first and falls back to the crate root; a qualified
@@ -19,14 +20,17 @@
 //! `super::` keywords are classified by the *caller* (the elaborator owns the
 //! text of interned segments) into [`PathSeg`]s before resolution.
 
+use std::rc::Rc;
+
 use reussir_syntax::kind::{Resolver, TokenKey};
 use rustc_hash::FxHashMap;
 use smallvec::{SmallVec, smallvec};
 
+use crate::semi::externs::defs::ExternDefs;
 use crate::semi::ty::DefId;
 
 /// Which namespace an item lives in.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum DefKind {
     Record,
     Function,
@@ -77,7 +81,7 @@ pub struct DefInfo {
 /// The resolution registry: every item's [`DefInfo`] (indexed by [`DefId`])
 /// plus the full-path-keyed namespaces and the current module.
 #[derive(Default)]
-pub struct DefTable {
+pub struct DefTable<'a> {
     defs: Vec<DefInfo>,
     /// The module path items currently declare under and bare references
     /// resolve against (empty = crate root; `[pkg, sub]` inside a package).
@@ -87,11 +91,26 @@ pub struct DefTable {
     types: FxHashMap<Box<[TokenKey]>, DefId>,
     values: FxHashMap<Box<[TokenKey]>, DefId>,
     traits: FxHashMap<Box<[TokenKey]>, DefId>,
+    externs: Option<Rc<ExternDefs<'a>>>,
 }
 
-impl DefTable {
+impl<'a> DefTable<'a> {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(super) fn set_externs(&mut self, externs: Rc<ExternDefs<'a>>) {
+        self.externs = Some(externs);
+    }
+
+    /// Whether this is the name of a loaded package.
+    pub fn is_extern_package(&self, name: TokenKey) -> bool {
+        self.externs.as_ref().is_some_and(|e| e.has_package(name))
+    }
+
+    /// Whether this is the path of a module of a loaded package.
+    pub fn is_extern_module(&self, path: &[TokenKey]) -> bool {
+        self.externs.as_ref().is_some_and(|e| e.is_module(path))
     }
 
     /// Switch the module items declare under and references resolve against.
@@ -130,11 +149,13 @@ impl DefTable {
 
     /// Look up an exact fully-qualified path in the namespace of `kind`.
     pub fn lookup(&self, kind: DefKind, path: &[TokenKey]) -> Option<DefId> {
-        match kind {
-            DefKind::Record => self.lookup_record(path),
-            DefKind::Function => self.lookup_function(path),
-            DefKind::Trait => self.lookup_trait(path),
-        }
+        let scope = match kind {
+            DefKind::Record => &self.types,
+            DefKind::Function => &self.values,
+            DefKind::Trait => &self.traits,
+        };
+        let own = scope.get(path).copied();
+        own.or_else(|| self.externs.as_ref()?.lookup(kind, path))
     }
 
     /// The item with an exact fully-qualified path. The table declares the
@@ -163,74 +184,65 @@ impl DefTable {
 
     /// Look up an exact fully-qualified path in the type namespace.
     pub fn lookup_record(&self, path: &[TokenKey]) -> Option<DefId> {
-        self.types.get(path).copied()
+        self.lookup(DefKind::Record, path)
     }
 
     /// Look up an exact fully-qualified path in the value namespace.
     pub fn lookup_function(&self, path: &[TokenKey]) -> Option<DefId> {
-        self.values.get(path).copied()
+        self.lookup(DefKind::Function, path)
     }
 
     /// Look up an exact fully-qualified path in the trait namespace.
     pub fn lookup_trait(&self, path: &[TokenKey]) -> Option<DefId> {
-        self.traits.get(path).copied()
+        self.lookup(DefKind::Trait, path)
     }
 
     /// Resolve a *bare* type reference: the current module first, then the
     /// crate root.
     pub fn resolve_record(&self, name: TokenKey) -> Option<DefId> {
-        self.resolve_bare(&self.types, name)
+        self.resolve_bare(DefKind::Record, name)
     }
 
     /// Resolve a *bare* value reference: the current module first, then the
     /// crate root.
     pub fn resolve_function(&self, name: TokenKey) -> Option<DefId> {
-        self.resolve_bare(&self.values, name)
+        self.resolve_bare(DefKind::Function, name)
     }
 
     /// Resolve a *bare* trait reference: the current module first, then the
     /// crate root (where the builtin traits live, giving them prelude
     /// visibility that a same-named module-local trait shadows).
     pub fn resolve_trait(&self, name: TokenKey) -> Option<DefId> {
-        self.resolve_bare(&self.traits, name)
+        self.resolve_bare(DefKind::Trait, name)
     }
 
-    fn resolve_bare(
-        &self,
-        scope: &FxHashMap<Box<[TokenKey]>, DefId>,
-        name: TokenKey,
-    ) -> Option<DefId> {
-        candidates(&self.module, &[PathSeg::Name(name)])
-            .find_map(|path| scope.get(path.as_slice()).copied())
+    fn resolve_bare(&self, kind: DefKind, name: TokenKey) -> Option<DefId> {
+        candidates(&self.module, &[PathSeg::Name(name)]).find_map(|path| self.lookup(kind, &path))
     }
 
     /// Resolve a *qualified* type reference (see [`Self::resolve_qualified`]).
     pub fn resolve_record_path(&self, segs: &[PathSeg], name: TokenKey) -> Option<DefId> {
-        self.resolve_qualified(&self.types, segs, name)
+        self.resolve_qualified(DefKind::Record, segs, name)
     }
 
     /// Resolve a *qualified* value reference (see [`Self::resolve_qualified`]).
     pub fn resolve_function_path(&self, segs: &[PathSeg], name: TokenKey) -> Option<DefId> {
-        self.resolve_qualified(&self.values, segs, name)
+        self.resolve_qualified(DefKind::Function, segs, name)
     }
 
     /// Resolve a *qualified* trait reference (see [`Self::resolve_qualified`]).
     pub fn resolve_trait_path(&self, segs: &[PathSeg], name: TokenKey) -> Option<DefId> {
-        self.resolve_qualified(&self.traits, segs, name)
+        self.resolve_qualified(DefKind::Trait, segs, name)
     }
 
     /// Resolve `segs::name` against the current module; see [`candidates`].
-    fn resolve_qualified(
-        &self,
-        scope: &FxHashMap<Box<[TokenKey]>, DefId>,
-        segs: &[PathSeg],
-        name: TokenKey,
-    ) -> Option<DefId> {
+    fn resolve_qualified(&self, kind: DefKind, segs: &[PathSeg], name: TokenKey) -> Option<DefId> {
         let path = [segs, &[PathSeg::Name(name)]].concat();
-        candidates(&self.module, &path).find_map(|path| scope.get(path.as_slice()).copied())
+        candidates(&self.module, &path).find_map(|path| self.lookup(kind, &path))
     }
 
-    /// The module path of each item, with the paths of its parent modules.
+    /// The module path of each item of this package, with the paths of its parent
+    /// modules.
     pub fn modules(&self) -> impl Iterator<Item = &[TokenKey]> + '_ {
         let paths = self.defs.iter().map(|info| info.path.0.as_slice());
         paths.flat_map(|path| (1..path.len()).map(|len| &path[..len]))
@@ -240,29 +252,34 @@ impl DefTable {
     /// namespace. Order is unspecified; used to build "did you mean"
     /// suggestions on a failed lookup.
     pub fn record_names(&self) -> impl Iterator<Item = TokenKey> + '_ {
-        self.types
-            .keys()
-            .map(|p| *p.last().expect("paths are never empty"))
+        self.names(DefKind::Record, &self.types)
     }
 
     /// Every function name (the item's own, unqualified name) in the value
     /// namespace. Order is unspecified; used to build "did you mean"
     /// suggestions on a failed lookup.
     pub fn function_names(&self) -> impl Iterator<Item = TokenKey> + '_ {
-        self.values
-            .keys()
-            .map(|p| *p.last().expect("paths are never empty"))
+        self.names(DefKind::Function, &self.values)
     }
 
     /// Every trait name (the item's own, unqualified name) in the trait
     /// namespace, for "did you mean" suggestions.
     pub fn trait_names(&self) -> impl Iterator<Item = TokenKey> + '_ {
-        self.traits
-            .keys()
-            .map(|p| *p.last().expect("paths are never empty"))
+        self.names(DefKind::Trait, &self.traits)
     }
 
-    /// The number of declared defs — a checkpoint for [`DefTable::truncate`].
+    fn names<'s>(
+        &'s self,
+        kind: DefKind,
+        scope: &'s FxHashMap<Box<[TokenKey]>, DefId>,
+    ) -> impl Iterator<Item = TokenKey> + 's {
+        let own = scope.keys().filter_map(|path| path.last().copied());
+        let externs = self.externs.iter();
+        own.chain(externs.flat_map(move |externs| externs.names(kind)))
+    }
+
+    /// The number of defs that this package declared — a checkpoint for
+    /// [`DefTable::truncate`].
     pub fn len(&self) -> usize {
         self.defs.len()
     }
@@ -290,11 +307,14 @@ impl DefTable {
     }
 
     pub fn info(&self, def: DefId) -> &DefInfo {
-        &self.defs[def.0 as usize]
+        match &self.externs {
+            Some(externs) if def.is_extern() => externs.info(def),
+            _ => &self.defs[def.0 as usize],
+        }
     }
 
     pub fn path(&self, def: DefId) -> &QualifiedPath {
-        &self.defs[def.0 as usize].path
+        &self.info(def).path
     }
 }
 

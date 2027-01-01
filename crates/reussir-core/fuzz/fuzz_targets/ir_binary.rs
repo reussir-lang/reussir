@@ -9,11 +9,17 @@
 
 #![no_main]
 
+use std::sync::Arc;
+
 use libfuzzer_sys::{fuzz_mutator, fuzz_target, fuzzer_mutate};
 use reussir_core::full::mir;
+use reussir_core::in_arena;
 use reussir_core::ir_binary::{self, Error, Form};
+use reussir_core::ir_table::Entries;
+use reussir_core::semi::ctxt::Elaborator;
+use reussir_core::semi::externs::ExternPackage;
 use reussir_core::semi::hir;
-use reussir_core::semi::hir::interface::{self, Interface};
+use reussir_core::semi::hir::interface::{self, Interface, Loaded};
 
 fuzz_target!(|file: &[u8]| {
     let Ok((header, body)) = ir_binary::decode(file) else {
@@ -23,6 +29,7 @@ fuzz_target!(|file: &[u8]| {
         Form::Interface | Form::Hir => {
             check_lookups(body);
             check(body, read_hir, interface::write);
+            check_load(&header.package.unwrap_or_default(), body);
         }
         Form::Mir => check(body, mir::raw::Program::read, |p| Ok(p.write())),
     }
@@ -52,6 +59,7 @@ fn check_lookups(body: &[u8]) {
         return;
     };
     let _ = interface.members().count();
+    let _ = interface.lang_items().count();
     let Ok(program) = interface.program() else {
         return;
     };
@@ -67,6 +75,30 @@ fn check_lookups(body: &[u8]) {
     }
     for item in &program.impls {
         let _ = interface.impls(&text(item.trait_path), "");
+    }
+}
+
+/// A wrong item gives an error when the compiler makes it.
+fn check_load(name: &str, body: &[u8]) {
+    let load = |loaded: Result<Loaded<'_>, String>| {
+        let Ok(loaded) = loaded else {
+            return;
+        };
+        in_arena(|tcx| {
+            let interner = Arc::new(reussir_syntax::new_threaded_interner());
+            let mut elab = Elaborator::new(tcx, &interner);
+            elab.declare_extern_packages(&[ExternPackage {
+                name,
+                interface: &loaded,
+                files: &[],
+            }]);
+            let _ = hir::trait_texts(&elab.traits, &elab.defs, elab.resolver);
+        });
+    };
+    load(Loaded::from_binary(None, body));
+    // This makes all items, as the load of a text interface.
+    if let Ok(program) = read_hir(body) {
+        load(Loaded::from_program(program));
     }
 }
 

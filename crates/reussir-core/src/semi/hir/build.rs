@@ -15,28 +15,33 @@
 //! so a definition and its forward call sites agree), which is what keeps the
 //! representation stable as multi-file resolution arrives.
 
+use std::collections::hash_map::Entry;
+
 use reussir_syntax::kind::{InternKey, Resolver, TokenKey};
 use reussir_syntax::source::FileId;
-use reussir_syntax::{SessionInterner, SharedInterner};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::intrinsic::{ArrayFn, TensorFn};
 use crate::ir_lex::lex;
-use crate::ir_table::{NameId, PathId, PerEntry, Segments, TableBuilder, Tables, TokenId, TyId};
+use crate::ir_table::{
+    Entries, NameId, PathId, PerEntry, Segments, TableBuilder, Tables, TokenId, TyId,
+};
 use crate::semi::const_eval::ConstValue;
 use crate::semi::ctxt::{
     DefaultCap, FfiImport, FfiPrelude, Record, RecordFields, TrampolineRoot, TransformScript,
     Variant,
 };
+use crate::semi::externs::table::Records;
 use crate::semi::hir::grammar as hir_ir;
 use crate::semi::hir::raw;
 use crate::semi::hir::{
     ArithOp, Bound, BoundPath, ClosureExpr, CmpOp, DecisionTree, Expr, ExprId, ExprKind, Function,
-    ImplText, IntRange, PatVarRef, SwitchCases, TraitConstText, TraitMethodText, TraitText,
-    TraitTypeText, VarId,
+    ImplText, IntRange, PatVarRef, SwitchCases, TraitConstText, TraitMethodText, TraitNames,
+    TraitText, TraitTypeText, VarId,
 };
 use crate::semi::resolve::{DefKind, DefTable};
+use crate::semi::traits::{ImplId, TraitDb, TraitId};
 use crate::semi::ty::{DefId, Flexivity, FpTy, GenericId, IntTy, Ty, TyCtxt, TyKind};
 use crate::surface::{self, RecordKind};
 use crate::utils::string::StringToken;
@@ -66,11 +71,11 @@ pub struct Parsed<'tcx> {
     /// function needs.
     pub requirements: FxHashMap<DefId, crate::feature::FeatureSet>,
     pub strings: Vec<(StringToken, String)>,
-    pub records: FxHashMap<DefId, Record<'tcx>>,
+    pub records: Records<'tcx, 'tcx>,
     pub trampolines: Vec<TrampolineRoot<'tcx>>,
     pub ffi_imports: FxHashMap<DefId, FfiImport>,
     pub ffi_preludes: Vec<FfiPrelude>,
-    pub defs: DefTable,
+    pub defs: DefTable<'static>,
     pub names: Names,
     /// Serialized bounds per generic binder (`$0 (T): Num`), keyed by the
     /// dump's `$n` ids — machine emissions number generics globally (one
@@ -93,13 +98,6 @@ pub struct Names {
 }
 
 impl Names {
-    /// Every interned string, densely indexed by key — the extern declare
-    /// pass re-interns the whole table into the consumer's interner (see
-    /// [`crate::semi::externs`]).
-    pub fn entries(&self) -> &[String] {
-        &self.strings
-    }
-
     fn intern(&mut self, s: &str) -> TokenKey {
         if let Some(&k) = self.map.get(s) {
             return k;
@@ -139,175 +137,41 @@ impl<'tcx> Parsed<'tcx> {
     /// carry over unchanged, exactly like everywhere else in a re-entry.
     ///
     /// [`TraitDb`]: crate::semi::traits::TraitDb
-    pub fn rebuild_traits(&mut self, tcx: &TyCtxt<'tcx>) -> crate::semi::traits::TraitDb<'tcx> {
+    pub fn rebuild_traits(&mut self, tcx: &TyCtxt<'tcx>) -> TraitDb<'tcx, 'tcx> {
         use crate::semi::traits::builtins::Builtins;
-        use crate::semi::traits::def::MethodSig;
-        use crate::semi::traits::{
-            AssocConstDef, AssocTyDef, ImplDef, ImplId, Obligation, TraitDef, TraitId, TraitRef,
-        };
 
-        let mut db = crate::semi::traits::TraitDb::new();
+        let mut db = TraitDb::new();
         // The builtins live at the crate root, whatever module the dump's
         // last item left current.
         self.defs.set_module(Vec::new());
         let _ = Builtins::register(&mut db, &mut self.defs, &mut self.names, tcx);
-        let lookup_trait = |names: &mut Names, defs: &DefTable, path: &str| {
-            let segs: Vec<TokenKey> = path.split("::").map(|s| names.intern(s)).collect();
-            defs.lookup_trait(&segs)
-        };
+        // A trait can name a trait that comes later in the text.
+        let mut ids: FxHashMap<DefId, TraitId> = db.traits().map(|t| (t.def, t.id)).collect();
+        let mut traits = Vec::new();
         for t in &self.traits {
-            if db.trait_by_def(t.def).is_some() {
-                continue;
+            let id = TraitId(ids.len() as u32);
+            if let Entry::Vacant(entry) = ids.entry(t.def) {
+                traits.push((*entry.insert(id), t));
             }
-            let id = TraitId(db.traits_len() as u32);
-            let (&(self_param, _), params) = t
-                .generics
-                .split_first()
-                .expect("trait binders carry `Self` first");
-            let params: Vec<(TokenKey, GenericId)> = params
-                .iter()
-                .map(|(g, name)| (self.names.intern(name.as_deref().unwrap_or("_")), *g))
-                .collect();
-            db.add_trait(TraitDef {
-                id,
-                def: t.def,
-                visibility: if t.is_pub {
-                    surface::Visibility::Public
-                } else {
-                    surface::Visibility::Private
-                },
-                sealed: t.sealed,
-                self_param,
-                params,
-                supertraits: Vec::new(),
-                methods: Vec::new(),
-                assoc_tys: Vec::new(),
-                assoc_consts: Vec::new(),
-                span: t.span,
-                file: t.file,
-            });
         }
-        for t in &self.traits {
-            let Some(id) = db.trait_by_def(t.def) else {
-                continue;
-            };
-            let supertraits: Vec<TraitRef<'tcx>> = t
-                .supers
-                .iter()
-                .filter_map(|(path, args)| {
-                    let def = lookup_trait(&mut self.names, &self.defs, path)?;
-                    Some(TraitRef {
-                        trait_id: db.trait_by_def(def)?,
-                        args: args.clone(),
-                    })
-                })
-                .collect();
-            let assoc_tys: Vec<AssocTyDef<'tcx>> = t
-                .types
-                .iter()
-                .map(|a| AssocTyDef {
-                    name: self.names.intern(&a.name),
-                    default: a.default,
-                    span: a.span,
-                })
-                .collect();
-            let assoc_consts: Vec<AssocConstDef<'tcx>> = t
-                .consts
-                .iter()
-                .map(|c| AssocConstDef {
-                    name: self.names.intern(&c.name),
-                    ty: c.ty,
-                    default: c.default.clone(),
-                    span: c.span,
-                })
-                .collect();
-            let methods: Vec<MethodSig<'tcx>> = t
-                .methods
-                .iter()
-                .map(|m| MethodSig {
-                    name: self.names.intern(&m.name),
-                    generics: m
-                        .generics
-                        .iter()
-                        .map(|(g, name)| (self.names.intern(name.as_deref().unwrap_or("_")), *g))
-                        .collect(),
-                    receiver: m.receiver,
-                    params: m.params.clone(),
-                    ret: m.ret,
-                    is_regional: m.regional,
-                    is_kernel: m.kernel,
-                    span: m.span,
-                })
-                .collect();
-            let def = db.trait_def_mut(id);
-            def.supertraits = supertraits;
-            def.methods = methods;
-            def.assoc_tys = assoc_tys;
-            def.assoc_consts = assoc_consts;
+        let mut names = ParsedNames {
+            names: &mut self.names,
+            defs: &self.defs,
+            ids,
+            bounds: &self.generic_bounds,
+        };
+        for (id, t) in traits {
+            db.add_trait(t.to_def(id, &mut names));
         }
         for i in &self.impls {
-            let Some(tid) = db.trait_by_def(i.trait_def) else {
+            let Some(&trait_id) = names.ids.get(&i.trait_def) else {
                 continue;
             };
-            let self_ty = i.args[0];
-            let Some(assoc_consts) =
-                i.assoc_consts_in_order(&db.trait_def(tid).assoc_consts, |n| self.names.intern(n))
-            else {
-                continue;
-            };
-            let Some(assoc_tys) =
-                i.assoc_tys_in_order(&db.trait_def(tid).assoc_tys, |n| self.names.intern(n))
-            else {
-                continue;
-            };
-            let methods: Vec<DefId> = i
-                .methods
-                .iter()
-                .filter_map(|p| {
-                    let segs: Vec<TokenKey> = p.split("::").map(|s| self.names.intern(s)).collect();
-                    self.defs.lookup_function(&segs)
-                })
-                .collect();
-            let where_clauses: Vec<Obligation<'tcx>> = i
-                .generics
-                .iter()
-                .flat_map(|&(g, _)| {
-                    self.generic_bounds
-                        .get(&g)
-                        .map(|bs| {
-                            bs.iter()
-                                .filter_map(|b| {
-                                    let def = lookup_trait(
-                                        &mut self.names,
-                                        &self.defs,
-                                        &b.trait_path().to_string(),
-                                    )?;
-                                    Some(Obligation::Trait(TraitRef {
-                                        trait_id: db.trait_by_def(def)?,
-                                        args: vec![tcx.mk_generic(g)],
-                                    }))
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default()
-                })
-                .collect();
             let id = ImplId(db.impls_len() as u32);
-            db.add_impl(ImplDef {
-                id,
-                generics: i.generics.iter().map(|&(g, _)| g).collect(),
-                trait_ref: TraitRef {
-                    trait_id: tid,
-                    args: i.args.clone(),
-                },
-                self_ty,
-                where_clauses,
-                methods,
-                assoc_consts,
-                assoc_tys,
-                span: i.span,
-                file: i.file,
-            });
+            let trait_def = Some(db.trait_def(trait_id));
+            if let Ok(def) = i.to_def(tcx, id, trait_id, trait_def, &mut names) {
+                db.add_impl(def);
+            }
         }
         db
     }
@@ -331,7 +195,7 @@ impl<'tcx> Parsed<'tcx> {
     /// [`rebuild_traits`]: Self::rebuild_traits
     pub fn rebuild_generic_env(
         &mut self,
-        db: &crate::semi::traits::TraitDb<'tcx>,
+        db: &TraitDb<'_, 'tcx>,
     ) -> Vec<crate::semi::ctxt::GenericInfo> {
         use crate::semi::ctxt::GenericInfo;
 
@@ -406,103 +270,19 @@ pub fn parse_raw(text: &str) -> Result<raw::Program, String> {
 
 /// Rebuild the HIR from the raw tree (interning types into `tcx`).
 pub fn build_program<'tcx>(tcx: &TyCtxt<'tcx>, raw: &raw::Program) -> Result<Parsed<'tcx>, String> {
-    build(tcx, raw, Some(&raw.bodies))
-}
-
-/// Rebuild all but the bodies of the functions. Use [`build_body`] for these.
-pub(super) fn build_declarations<'tcx>(
-    tcx: &TyCtxt<'tcx>,
-    raw: &raw::Program,
-) -> Result<Parsed<'tcx>, String> {
-    build(tcx, raw, None)
-}
-
-/// Make the body of one function from the tables of its interface. The names and
-/// the items in the result are those of `session`. `generics` are the type
-/// parameters of the function.
-pub(in crate::semi) fn build_body<'tcx>(
-    tcx: &TyCtxt<'tcx>,
-    session: SessionSpace<'_>,
-    tables: &Tables<raw::Ty>,
-    made: &mut Made<'tcx>,
-    generics: impl IntoIterator<Item = GenericId>,
-    body: &raw::Expr,
-) -> Result<Expr<'tcx>, String> {
-    let mut builder = Builder::new(tcx, tables, made, session);
-    let body = builder.in_scope(generics, |b| b.expr(body));
-    match builder.error {
-        Some(error) => Err(error),
-        None => Ok(body),
-    }
-}
-
-/// Without `bodies`, a function of the result has no body.
-fn build<'tcx>(
-    tcx: &TyCtxt<'tcx>,
-    raw: &raw::Program,
-    bodies: Option<&[raw::FuncBody]>,
-) -> Result<Parsed<'tcx>, String> {
-    for r in &raw.records {
-        if r.launch.is_some() && r.placement.is_none() {
-            return Err("launch configuration requires a placement marker".into());
-        }
-        if r.placement.is_some()
-            && (!matches!(r.default_cap, raw::DefaultCap::Value)
-                || !r.generics.is_empty()
-                || !matches!(&r.body, raw::RecordBody::Compound(_, fields) if fields.is_empty()))
-        {
-            return Err("a placement marker must be a non-generic, zero-field value struct".into());
-        }
-    }
-    // The file table must be dense and in-order: spans index it positionally.
-    let mut files = Vec::with_capacity(raw.files.len());
-    for (i, f) in raw.files.iter().enumerate() {
-        if f.id as usize != i {
-            return Err(format!(
-                "source-file table is not dense: entry {} declares id {}",
-                i, f.id
-            ));
-        }
-        files.push(f.name.clone());
-    }
-    for f in &raw.funcs {
-        if let Some(id) = file_ref_check(&files, f.file) {
-            return Err(id);
-        }
-    }
-    for r in &raw.records {
-        if let Some(id) = file_ref_check(&files, r.file) {
-            return Err(id);
-        }
-    }
-    for t in &raw.transforms {
-        if let Some(id) = file_ref_check(&files, t.file) {
-            return Err(id);
-        }
-    }
-    for t in &raw.trampolines {
-        if let Some(id) = file_ref_check(&files, t.file) {
-            return Err(id);
-        }
-    }
+    raw.check_files()?;
     let strings = raw.tables.string_literals();
     let mut made = Made::new(&raw.tables);
-    let mut b = Builder {
-        bodies,
-        has_locations: !files.is_empty(),
-        ..Builder::new(tcx, &raw.tables, &mut made, FileSpace::default())
-    };
+    let space = FileSpace::default();
+    let mut b = Builder::new(tcx, &raw.tables, raw.files.len(), &mut made, space);
     // Records first so their `DefId`s exist before function bodies reference them.
-    let records: FxHashMap<DefId, Record<'tcx>> = raw
+    let records: Records = raw
         .records
         .iter()
-        .map(|r| b.item(&r.generics, |b, ids| b.record(r, ids)))
+        .map(|r| b.record(r))
+        .map(|r| (r.def, r))
         .collect();
-    let traits: Vec<TraitText<'tcx>> = raw
-        .traits
-        .iter()
-        .map(|t| b.item(&t.generics, |b, ids| b.trait_text(t, ids)))
-        .collect();
+    let traits: Vec<TraitText<'tcx>> = raw.traits.iter().map(|t| b.trait_text(t)).collect();
     // Lang markers: resolve names against this compiler's item set — an
     // unknown name means the dump came from a newer compiler.
     let mut lang: FxHashMap<DefId, crate::semi::lang::LangItem> = FxHashMap::default();
@@ -530,15 +310,17 @@ fn build<'tcx>(
             mark(b.function_def(f.path), marker)?;
         }
     }
-    let impls: Vec<ImplText<'tcx>> = raw
-        .impls
-        .iter()
-        .map(|i| b.item(&i.generics, |b, ids| b.impl_text(i, ids)))
-        .collect();
+    let impls: Vec<ImplText<'tcx>> = raw.impls.iter().map(|i| b.impl_text(i)).collect();
     let funcs: Vec<Function<'tcx>> = raw
         .funcs
         .iter()
-        .map(|f| b.item(&f.generics, |b, ids| b.func(f, ids)))
+        .map(|f| {
+            let body = body_of(raw, f);
+            if let (Some(raw::BodyId(id)), None) = (f.body, body) {
+                b.fail(format!("body {id} is not in the file"));
+            }
+            b.func(f, body)
+        })
         .collect();
     let transform_anchors = raw
         .funcs
@@ -548,12 +330,7 @@ fn build<'tcx>(
         .collect();
     let mut requirements = FxHashMap::default();
     for (raw, func) in raw.funcs.iter().zip(&funcs) {
-        let mut needed = crate::feature::FeatureSet::EMPTY;
-        for name in &raw.requires {
-            let feature = crate::feature::Feature::from_name(name)
-                .ok_or_else(|| format!("unknown feature `{name}` in `#[requires]`"))?;
-            needed.insert(feature);
-        }
+        let needed = raw.requirements()?;
         if !needed.is_empty() {
             requirements.insert(func.def, needed);
         }
@@ -562,27 +339,19 @@ fn build<'tcx>(
         .funcs
         .iter()
         .zip(&funcs)
-        .filter_map(|(raw, func)| match b.body(raw)? {
+        .filter_map(|(f, func)| match body_of(raw, f)? {
             raw::FuncBody::Ffi(body) => Some((
                 func.def,
                 FfiImport {
                     body: body.clone(),
-                    span: span_of(raw.span),
-                    file: b.file_of(raw.file),
+                    span: func.span,
+                    file: func.file,
                 },
             )),
             raw::FuncBody::Expr(_) => None,
         })
         .collect();
-    let ffi_preludes: Vec<FfiPrelude> = raw
-        .ffi_preludes
-        .iter()
-        .map(|p| FfiPrelude {
-            body: p.body.clone(),
-            span: span_of(p.span),
-            file: b.file_of(p.file),
-        })
-        .collect();
+    let ffi_preludes = raw.ffi_preludes.iter().map(|p| b.ffi_prelude(p)).collect();
     let transform_scripts = raw
         .transforms
         .iter()
@@ -613,50 +382,106 @@ fn build<'tcx>(
         ffi_preludes,
         defs: b.space.defs,
         names: b.space.names,
-        generic_bounds: b.generic_bounds,
-        files,
+        generic_bounds: b.space.generic_bounds,
+        files: raw.files.iter().map(|file| file.name.clone()).collect(),
     })
 }
 
-/// Where a builder gets the keys of the names and the defs of the items.
-trait Space {
+fn body_of<'r>(program: &'r raw::Program, func: &raw::Func) -> Option<&'r raw::FuncBody> {
+    program.bodies.get(func.body?.0 as usize)
+}
+
+/// The names in a parsed program.
+struct ParsedNames<'p> {
+    names: &'p mut Names,
+    defs: &'p DefTable<'static>,
+    ids: FxHashMap<DefId, TraitId>,
+    bounds: &'p FxHashMap<GenericId, Vec<Bound>>,
+}
+
+impl TraitNames for ParsedNames<'_> {
+    fn key(&mut self, name: &str) -> TokenKey {
+        self.names.intern(name)
+    }
+
+    fn trait_id(&mut self, path: &str) -> Option<TraitId> {
+        let path: Vec<_> = path.split("::").map(|s| self.names.intern(s)).collect();
+        self.ids.get(&self.defs.lookup_trait(&path)?).copied()
+    }
+
+    fn function(&mut self, path: &str) -> Option<DefId> {
+        let path: Vec<_> = path.split("::").map(|s| self.names.intern(s)).collect();
+        self.defs.lookup_function(&path)
+    }
+
+    fn bounds(&mut self, generic: GenericId) -> Vec<TraitId> {
+        let bounds = self.bounds.get(&generic).into_iter().flatten();
+        let paths = bounds.map(|bound| bound.trait_path().to_string());
+        paths.filter_map(|path| self.trait_id(&path)).collect()
+    }
+}
+
+/// Where a builder gets the keys of the names, the defs of the items and the ids
+/// of the type parameters.
+pub(in crate::semi) trait Space {
+    type Tables: Entries<Ty = raw::Ty>;
+    /// A bound of a type parameter.
+    type Bound;
+
     fn key(&mut self, name: &str) -> TokenKey;
 
-    /// The item with this path, or `None` if there is none.
-    fn item(&mut self, kind: DefKind, path: &[TokenKey]) -> Option<DefId>;
+    /// The item with this path. An error tells that there is none.
+    fn item(&mut self, kind: DefKind, path: &[TokenKey]) -> Result<DefId, String>;
+
+    /// The bound that names the trait with this path.
+    fn bound(&mut self, path: &[TokenKey]) -> Result<Self::Bound, String>;
+
+    fn generic(&mut self, name: Option<TokenKey>, bounds: Vec<Self::Bound>) -> GenericId;
+
+    /// The file at this position in the table of the program. A program without a
+    /// table has one file.
+    fn file(&self, position: u32) -> FileId;
 }
 
 /// The names and the items of one file. The first use of an item declares it.
 #[derive(Default)]
 struct FileSpace {
     names: Names,
-    defs: DefTable,
+    defs: DefTable<'static>,
+    next_generic_id: u32,
+    /// See [`Parsed::generic_bounds`].
+    generic_bounds: FxHashMap<GenericId, Vec<Bound>>,
 }
 
 impl Space for FileSpace {
+    type Tables = Tables<raw::Ty>;
+    type Bound = Bound;
+
     fn key(&mut self, name: &str) -> TokenKey {
         self.names.intern(name)
     }
 
-    fn item(&mut self, kind: DefKind, path: &[TokenKey]) -> Option<DefId> {
-        Some(self.defs.lookup_or_declare(kind, path))
-    }
-}
-
-/// The names and the items of a session, in which all items are declared.
-#[derive(Clone, Copy)]
-pub(in crate::semi) struct SessionSpace<'a> {
-    pub interner: &'a SessionInterner,
-    pub defs: &'a DefTable,
-}
-
-impl Space for SessionSpace<'_> {
-    fn key(&mut self, name: &str) -> TokenKey {
-        self.interner.intern(name)
+    fn item(&mut self, kind: DefKind, path: &[TokenKey]) -> Result<DefId, String> {
+        Ok(self.defs.lookup_or_declare(kind, path))
     }
 
-    fn item(&mut self, kind: DefKind, path: &[TokenKey]) -> Option<DefId> {
-        self.defs.lookup(kind, path)
+    fn bound(&mut self, path: &[TokenKey]) -> Result<Bound, String> {
+        let segments = path.iter().map(|&key| self.names.resolve(key).to_owned());
+        let segments = segments.collect();
+        Ok(Bound::Trait(BoundPath { segments }))
+    }
+
+    fn generic(&mut self, _: Option<TokenKey>, bounds: Vec<Bound>) -> GenericId {
+        let id = GenericId(self.next_generic_id);
+        self.next_generic_id += 1;
+        if !bounds.is_empty() {
+            self.generic_bounds.insert(id, bounds);
+        }
+        id
+    }
+
+    fn file(&self, position: u32) -> FileId {
+        FileId::from_index(position)
     }
 }
 
@@ -671,23 +496,30 @@ pub(in crate::semi) struct Made<'tcx> {
 }
 
 impl Made<'_> {
-    pub fn new(tables: &Tables<raw::Ty>) -> Self {
+    pub fn new(tables: &impl Entries) -> Self {
+        let lens = tables.lens();
         Self {
-            tys: vec![None; tables.tys.len()],
-            keys: PerEntry::new(tables.names.len()),
-            functions: PerEntry::new(tables.paths.len()),
-            records: PerEntry::new(tables.paths.len()),
-            traits: PerEntry::new(tables.paths.len()),
+            tys: vec![None; lens.tys],
+            keys: PerEntry::new(lens.names),
+            functions: PerEntry::new(lens.paths),
+            records: PerEntry::new(lens.paths),
+            traits: PerEntry::new(lens.paths),
         }
     }
 }
 
-struct Builder<'a, 'tcx, S> {
-    /// The first error; the result is not usable then.
-    error: Option<String>,
+/// The def in a result after an error. No item has it.
+const NO_ITEM: DefId = DefId(u32::MAX);
+
+/// Makes items from the raw tree of a program.
+pub(in crate::semi) struct Builder<'a, 'tcx, S: Space> {
+    /// The first error. After an error, the entries in `made` are not usable, and
+    /// a result has the unit type in the positions that the builder cannot make.
+    pub error: Option<String>,
     tcx: &'a TyCtxt<'tcx>,
-    tables: &'a Tables<raw::Ty>,
-    bodies: Option<&'a [raw::FuncBody]>,
+    tables: &'a S::Tables,
+    /// The number of the source files of the program.
+    file_count: usize,
     made: &'a mut Made<'tcx>,
     /// The types in `made` that are valid only in the present scope.
     open_tys: Vec<TyId>,
@@ -695,21 +527,16 @@ struct Builder<'a, 'tcx, S> {
     ty_limit: usize,
     /// The type parameters of the present item.
     scope: Vec<GenericId>,
-    /// Monotonic counter for fresh [`GenericId`]s.
-    next_generic_id: u32,
     space: S,
-    /// Bounds collected off every parsed binder (see [`Parsed::generic_bounds`]).
-    generic_bounds: FxHashMap<GenericId, Vec<Bound>>,
     /// Monotonic counter for fresh [`ExprId`]s during the rebuild.
     next_expr_id: u32,
-    /// Whether the dump has a source-file table.
-    has_locations: bool,
 }
 
 impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
-    fn new(
+    pub fn new(
         tcx: &'a TyCtxt<'tcx>,
-        tables: &'a Tables<raw::Ty>,
+        tables: &'a S::Tables,
+        file_count: usize,
         made: &'a mut Made<'tcx>,
         space: S,
     ) -> Self {
@@ -717,16 +544,13 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
             error: None,
             tcx,
             tables,
-            bodies: None,
+            file_count,
             made,
             open_tys: Vec::new(),
-            ty_limit: tables.tys.len(),
+            ty_limit: tables.lens().tys,
             scope: Vec::new(),
-            next_generic_id: 0,
             space,
-            generic_bounds: FxHashMap::default(),
             next_expr_id: 0,
-            has_locations: false,
         }
     }
 
@@ -752,6 +576,19 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
         self.in_scope(ids.iter().copied(), |b| make(b, &ids))
     }
 
+    fn generic(&mut self, g: &raw::Generic) -> GenericId {
+        let name = g.name.map(|name| self.key(name));
+        let mut bounds = Vec::with_capacity(g.bounds.len());
+        for &path in &g.bounds {
+            let path = self.segments(path);
+            match self.space.bound(&path) {
+                Ok(bound) => bounds.push(bound),
+                Err(error) => self.fail(error),
+            }
+        }
+        self.space.generic(name, bounds)
+    }
+
     fn in_scope<T>(
         &mut self,
         generics: impl IntoIterator<Item = GenericId>,
@@ -765,15 +602,6 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
             self.made.tys[id.index()] = None;
         }
         item
-    }
-
-    fn body(&mut self, f: &raw::Func) -> Option<&'a raw::FuncBody> {
-        let raw::BodyId(id) = f.body?;
-        let body = self.bodies?.get(id as usize);
-        if body.is_none() {
-            self.fail(format!("body {id} is not in the file"));
-        }
-        body
     }
 
     fn path_text(&mut self, id: PathId) -> String {
@@ -813,13 +641,30 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
         })
     }
 
+    pub fn ffi_prelude(&mut self, prelude: &raw::FfiPrelude) -> FfiPrelude {
+        FfiPrelude {
+            body: prelude.body.clone(),
+            span: span_of(prelude.span),
+            file: self.file_of(prelude.file),
+        }
+    }
+
     /// The file of an item. An item without one belongs to the primary file in
     /// a dump without locations, and to a different package in all others.
-    fn file_of(&self, file: Option<u32>) -> FileId {
+    fn file_of(&mut self, file: Option<u32>) -> FileId {
         match file {
-            Some(index) => FileId::from_index(index),
-            None if self.has_locations => FileId::UNKNOWN,
-            None => FileId::ROOT,
+            Some(position) => {
+                if position as usize >= self.file_count {
+                    self.fail(format!(
+                        "item references file {position}, but the source-file table has {} \
+                         entr(y/ies)",
+                        self.file_count
+                    ));
+                }
+                self.space.file(position)
+            }
+            None if self.file_count > 0 => FileId::UNKNOWN,
+            None => self.space.file(0),
         }
     }
 
@@ -830,71 +675,62 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
     }
 
     /// The def of an item. A definition and its uses give the same def, in any
-    /// order.
-    fn item_def(&mut self, kind: DefKind, path: PathId) -> DefId {
+    /// order. `None` if there is no such item.
+    fn item_def(&mut self, kind: DefKind, path: PathId) -> Option<DefId> {
+        let made = match kind {
+            DefKind::Function => &self.made.functions,
+            DefKind::Record => &self.made.records,
+            DefKind::Trait => &self.made.traits,
+        };
+        if let Some(def) = made.get(path) {
+            return Some(def);
+        }
         let segments = self.segments(path);
-        self.space.item(kind, &segments).unwrap_or_else(|| {
-            let path = self.path_text(path);
-            self.fail(format!("cannot find `{path}`"));
-            DefId(u32::MAX)
-        })
+        match self.space.item(kind, &segments) {
+            Ok(def) => {
+                let made = match kind {
+                    DefKind::Function => &mut self.made.functions,
+                    DefKind::Record => &mut self.made.records,
+                    DefKind::Trait => &mut self.made.traits,
+                };
+                made.set(path, def);
+                Some(def)
+            }
+            Err(error) => {
+                self.fail(error);
+                None
+            }
+        }
     }
 
+    /// As [`Self::item_def`]. After an error, the def is not usable.
     fn function_def(&mut self, path: PathId) -> DefId {
-        if let Some(def) = self.made.functions.get(path) {
-            return def;
-        }
         let def = self.item_def(DefKind::Function, path);
-        self.made.functions.set(path, def);
-        def
+        def.unwrap_or(NO_ITEM)
     }
 
     /// The `trait#path#idx(…)` call form and trait items share the id.
     fn trait_item_def(&mut self, path: PathId) -> DefId {
-        if let Some(def) = self.made.traits.get(path) {
-            return def;
-        }
-        let def = self.item_def(DefKind::Trait, path);
-        self.made.traits.set(path, def);
-        def
+        self.item_def(DefKind::Trait, path).unwrap_or(NO_ITEM)
     }
 
     fn record_def(&mut self, path: PathId) -> DefId {
-        if let Some(def) = self.made.records.get(path) {
-            return def;
-        }
-        let def = self.item_def(DefKind::Record, path);
-        self.made.records.set(path, def);
-        def
-    }
-
-    fn generic(&mut self, g: &raw::Generic) -> GenericId {
-        let id = GenericId(self.next_generic_id);
-        self.next_generic_id += 1;
-        if g.bounds.is_empty() {
-            return id;
-        }
-        let bounds = g.bounds.iter().map(|&path| {
-            let path = self.path_text(path);
-            let segments = path.split("::").map(str::to_owned).collect();
-            Bound::Trait(BoundPath { segments })
-        });
-        let bounds = bounds.collect();
-        self.generic_bounds.insert(id, bounds);
-        id
+        self.item_def(DefKind::Record, path).unwrap_or(NO_ITEM)
     }
 
     /// Rebuild a generic binder list (`ty_params`) and its regional subset from
     /// the parsed `$n` / `regional $n` markers.
+    /// `ids` are the type parameters `gs`.
     fn generics(
         &mut self,
         gs: &[raw::Generic],
         ids: &[GenericId],
     ) -> (Vec<(TokenKey, GenericId)>, Vec<GenericId>) {
-        let gs = || gs.iter().zip(ids.iter().copied());
-        let ty_params = gs()
+        let ty_params = gs
+            .iter()
+            .zip(ids)
             .enumerate()
-            .map(|(position, (g, id))| {
+            .map(|(position, (g, &id))| {
                 let key = match g.name {
                     Some(name) => self.key(name),
                     None => self.space.key(&format!("${position}")),
@@ -902,14 +738,28 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
                 (key, id)
             })
             .collect();
-        let regional = gs().filter(|(g, _)| g.regional).map(|(_, id)| id).collect();
-        (ty_params, regional)
+        let regional = gs.iter().zip(ids).filter(|(g, _)| g.regional);
+        (ty_params, regional.map(|(_, &id)| id).collect())
     }
 
     /// Rebuild the `Record` metadata mono reads, including the ground field
     /// layout. A struct rebuilds as [`RecordFields::Named`] when its fields carry
     /// names (debug info reads them) and [`RecordFields::Unnamed`] for a tuple.
-    fn record(&mut self, r: &raw::Record, ids: &[GenericId]) -> (DefId, Record<'tcx>) {
+    pub fn record(&mut self, r: &raw::Record) -> Record<'tcx> {
+        self.item(&r.generics, |b, ids| b.record_in_scope(r, ids))
+    }
+
+    fn record_in_scope(&mut self, r: &raw::Record, ids: &[GenericId]) -> Record<'tcx> {
+        if r.launch.is_some() && r.placement.is_none() {
+            self.fail("launch configuration requires a placement marker".into());
+        }
+        if r.placement.is_some()
+            && (!matches!(r.default_cap, raw::DefaultCap::Value)
+                || !r.generics.is_empty()
+                || !matches!(&r.body, raw::RecordBody::Compound(_, fields) if fields.is_empty()))
+        {
+            self.fail("a placement marker must be a non-generic, zero-field value struct".into());
+        }
         let def = self.record_def(r.path);
         let name = self.path_text(r.path);
         let name = self.space.key(&name);
@@ -965,7 +815,7 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
             raw::RecordBody::Opaque(path) => Some(path.clone()),
             _ => None,
         };
-        let record = Record {
+        Record {
             def,
             name,
             visibility: if r.is_pub {
@@ -984,8 +834,7 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
             regional_generics,
             span: span_of(r.span),
             file: self.file_of(r.file),
-        };
-        (def, record)
+        }
     }
 
     fn trampoline(&mut self, t: &raw::Tramp) -> TrampolineRoot<'tcx> {
@@ -999,7 +848,17 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
         }
     }
 
-    fn func(&mut self, f: &raw::Func, ids: &[GenericId]) -> Function<'tcx> {
+    /// Make a function. Without `body`, it is a prototype.
+    pub fn func(&mut self, f: &raw::Func, body: Option<&raw::FuncBody>) -> Function<'tcx> {
+        self.item(&f.generics, |b, ids| b.func_in_scope(f, body, ids))
+    }
+
+    fn func_in_scope(
+        &mut self,
+        f: &raw::Func,
+        body: Option<&raw::FuncBody>,
+        ids: &[GenericId],
+    ) -> Function<'tcx> {
         let def = self.function_def(f.path);
         let name = self.path_text(f.path);
         let name = self.space.key(&name);
@@ -1010,7 +869,7 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
             .map(|p| (self.key(p.name), VarId(p.var), self.ty(p.ty)))
             .collect();
         let return_ty = self.ty(f.ret);
-        let body = match self.body(f) {
+        let body = match body {
             Some(raw::FuncBody::Expr(b)) => Some(self.expr(b)),
             Some(raw::FuncBody::Ffi(_)) | None => None,
         };
@@ -1036,28 +895,46 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
         }
     }
 
-    /// Rebuild a text-view binder list, banking bounds like [`Self::generics`].
+    /// Make the body of a function. `generics` are its type parameters.
+    pub fn body(
+        &mut self,
+        generics: impl IntoIterator<Item = GenericId>,
+        body: &raw::Expr,
+    ) -> Expr<'tcx> {
+        self.in_scope(generics, |b| b.expr(body))
+    }
+
+    /// Rebuild a text-view binder list.
     fn text_generics(
         &mut self,
         gs: &[raw::Generic],
         ids: &[GenericId],
     ) -> Vec<(GenericId, Option<String>)> {
-        let names = gs
-            .iter()
-            .map(|g| g.name.map(|name| self.text(name).to_owned()));
-        ids.iter().copied().zip(names).collect()
+        gs.iter()
+            .zip(ids)
+            .map(|(g, &id)| (id, g.name.map(|name| self.text(name).to_owned())))
+            .collect()
     }
 
-    fn trait_text(&mut self, t: &raw::TraitItem, ids: &[GenericId]) -> TraitText<'tcx> {
+    pub fn trait_text(&mut self, t: &raw::TraitItem) -> TraitText<'tcx> {
+        self.item(&t.generics, |b, ids| b.trait_in_scope(t, ids))
+    }
+
+    fn trait_in_scope(&mut self, t: &raw::TraitItem, ids: &[GenericId]) -> TraitText<'tcx> {
         // Declare the def so `#path` references (and the round-trip print)
         // resolve to the same id the call form uses.
         let def = self.trait_item_def(t.path);
+        let mut generics = self.text_generics(&t.generics, ids);
+        if generics.is_empty() {
+            self.fail("a trait has no `Self` parameter".to_owned());
+            generics.push((self.space.generic(None, Vec::new()), None));
+        }
         TraitText {
             def,
             is_pub: t.is_pub,
             sealed: t.sealed,
             path: self.path_text(t.path),
-            generics: self.text_generics(&t.generics, ids),
+            generics,
             supers: t
                 .supers
                 .iter()
@@ -1115,7 +992,11 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
         }
     }
 
-    fn impl_text(&mut self, i: &raw::ImplItem, ids: &[GenericId]) -> ImplText<'tcx> {
+    pub fn impl_text(&mut self, i: &raw::ImplItem) -> ImplText<'tcx> {
+        self.item(&i.generics, |b, ids| b.impl_in_scope(i, ids))
+    }
+
+    fn impl_in_scope(&mut self, i: &raw::ImplItem, ids: &[GenericId]) -> ImplText<'tcx> {
         ImplText {
             trait_def: self.trait_item_def(i.trait_path),
             generics: self.text_generics(&i.generics, ids),
@@ -1148,10 +1029,16 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
                 path,
                 variant,
                 fields,
-            } => ConstValue::Record {
-                def: self.record_def(*path),
-                variant: *variant,
-                fields: fields.iter().map(|f| self.const_value(f)).collect(),
+            } => match self.item_def(DefKind::Record, *path) {
+                Some(def) => ConstValue::Record {
+                    def,
+                    variant: *variant,
+                    fields: fields.iter().map(|f| self.const_value(f)).collect(),
+                },
+                None => ConstValue::Seq {
+                    elem: self.tcx.mk_unit(),
+                    elems: Vec::new(),
+                },
             },
         }
     }
@@ -1167,9 +1054,15 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
             ));
             return self.tcx.mk_unit();
         }
+        let entry = match self.tables.ty(id) {
+            Ok(entry) => entry,
+            Err(error) => {
+                self.fail(error);
+                return self.tcx.mk_unit();
+            }
+        };
         let limit = std::mem::replace(&mut self.ty_limit, id.index());
-        let entry = &self.tables.tys[id.index()];
-        let ty = self.new_ty(entry);
+        let ty = self.new_ty(&entry);
         self.ty_limit = limit;
         self.made.tys[id.index()] = Some(ty);
         if ty.any(&mut |ty| matches!(ty.kind(), TyKind::Generic(_))) {
@@ -1204,7 +1097,9 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
                 }
             },
             raw::Ty::Assoc { path, args, name } => {
-                let trait_def = self.trait_item_def(*path);
+                let Some(trait_def) = self.item_def(DefKind::Trait, *path) else {
+                    return self.tcx.mk_unit();
+                };
                 let args = self.tys(args);
                 self.tcx.mk_assoc(trait_def, self.key(*name), &args)
             }
@@ -1226,7 +1121,9 @@ impl<'a, 'tcx, S: Space> Builder<'a, 'tcx, S> {
                 self.tcx.mk_arc(inner)
             }
             raw::Ty::Record { cap, path, args } => {
-                let def = self.record_def(*path);
+                let Some(def) = self.item_def(DefKind::Record, *path) else {
+                    return self.tcx.mk_unit();
+                };
                 let args = self.tys(args);
                 self.tcx.mk_record(def, &args, flexivity(*cap))
             }
@@ -1701,16 +1598,6 @@ fn span_of(sp: Option<raw::Span>) -> Option<crate::surface::Span> {
 }
 
 /// Reject an `in <id>` reference past the end of the dump's file table.
-fn file_ref_check(files: &[String], file: Option<u32>) -> Option<String> {
-    match file {
-        Some(id) if id as usize >= files.len() => Some(format!(
-            "item references file {id}, but the source-file table has {} entr(y/ies)",
-            files.len()
-        )),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{build_program, parse_program, parse_raw};
@@ -1899,7 +1786,7 @@ mod tests {
     #[test]
     fn rejects_references_out_of_the_tables() {
         let changes: [(fn(&mut raw::Program), &str); 7] = [
-            (|raw| raw.tables.names.clear(), "name 0 is not in the table"),
+            (|raw| raw.tables.names.clear(), "name 1 is not in the table"),
             (|raw| raw.tables.paths.clear(), "path 0 is not in the table"),
             (
                 |raw| raw.tables.strings.clear(),
@@ -1924,7 +1811,7 @@ mod tests {
             for (change, expected) in changes {
                 let mut raw = raw.clone();
                 change(&mut raw);
-                let error = build_program(tcx, &raw).err().expect("incomplete tables");
+                let error = build_program(tcx, &raw).err().expect(expected);
                 assert!(error.contains(expected), "{error}");
             }
         });
