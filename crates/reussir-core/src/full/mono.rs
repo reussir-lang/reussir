@@ -1223,10 +1223,6 @@ impl<'tcx> SyncEnv<'tcx> for MonoSyncEnv<'_, 'tcx> {
 }
 
 impl<'tcx> wf::WfEnv<'tcx> for MonoSyncEnv<'_, 'tcx> {
-    fn defer(&self, _: Ty<'tcx>) -> bool {
-        false
-    }
-
     fn report(&self, error: wf::Error<'tcx>) -> Option<String> {
         use wf::Error;
         Some(match error {
@@ -4933,18 +4929,47 @@ mod tests {
     }
 
     #[test]
-    fn open_arc_defers_and_reports_once_per_instance() {
+    fn nested_const_seq_reports_once_per_instance() {
         let reports = mono_reports(
             r#"
-            struct Q { x: i64 }
-            struct Pair<T> { plain: Q, other: T }
-            fn keep<T>(x: Arc<Pair<T>>) -> Arc<Pair<T>> { x }
-            extern "C" trampoline "bad_pair" = keep<i32>;
-        "#,
+            fn f<T>(x: ConstSeq<ConstSeq<T>>) -> i64 { 0 }
+            pub fn bad() -> i64 { f<str>(core::intrinsic::panic::panic()) }
+            "#,
         );
         assert_eq!(reports.len(), 1, "{reports:#?}");
-        assert!(reports[0].contains("grounds an `Arc` whose contents are not `Sync`"));
-        assert!(reports[0].contains("member `plain`"));
+        assert!(reports[0].contains("grounds a `ConstSeq`"));
+    }
+
+    #[test]
+    fn blocked_sync_reports_only_the_open_child() {
+        use crate::semi::ty::{CellKind, GenericId};
+        with_tcx(|tcx| {
+            let records = Records::default();
+            let resolver = reussir_syntax::new_threaded_interner();
+            let env = MonoSyncEnv {
+                ground: &Grounding::new(tcx, None),
+                record_defs: &records,
+                resolver: &resolver,
+            };
+            let check = |ty| {
+                wf::check(
+                    &env,
+                    ty,
+                    wf::Site::Instance {
+                        inside_kernel: false,
+                    },
+                    &records,
+                    &resolver,
+                )
+            };
+            assert!(check(tcx.mk_arc(tcx.mk(TyKind::Bottom))).is_empty());
+            let t = tcx.mk_generic(GenericId(0));
+            for ty in [tcx.mk_arc(t), tcx.mk_cell(t, CellKind::Mutex)] {
+                let errors = check(ty);
+                assert_eq!(errors.len(), 1, "{errors:?}");
+                assert_eq!(errors[0].0, Some(t));
+            }
+        });
     }
 
     #[test]

@@ -13,7 +13,6 @@ use super::ty_eval::{
 use crate::surface::Span;
 
 pub(crate) trait WfEnv<'tcx>: SyncEnv<'tcx> {
-    fn defer(&self, ty: Ty<'tcx>) -> bool;
     fn report(&self, error: Error<'tcx>) -> Option<String>;
 }
 
@@ -34,10 +33,6 @@ pub(crate) enum Error<'tcx> {
 }
 
 impl<'tcx> WfEnv<'tcx> for ElabSyncEnv<'_, '_, 'tcx> {
-    fn defer(&self, ty: Ty<'tcx>) -> bool {
-        ty.any(&mut Ty::is_open)
-    }
-
     fn report(&self, error: Error<'tcx>) -> Option<String> {
         Some(match error {
             // Type evaluation checks these rules at the annotation.
@@ -121,18 +116,17 @@ pub(crate) fn check<'tcx>(
         }
         let cap = |def| env.default_cap(def);
         match *ty.kind() {
-            TyKind::Arc(inner) if !env.defer(inner) => {
+            TyKind::Arc(inner) => {
                 if let Some(kind) = arc_inner_rejection(cap, inner) {
                     report(Error::ArcKind(kind));
                 } else {
                     match wf_arc(env, inner) {
-                        SyncVerdict::Sync => {}
-                        SyncVerdict::Blocked => report(Error::Unresolved),
+                        SyncVerdict::Sync | SyncVerdict::Blocked => {}
                         SyncVerdict::NotSync(w) => report(Error::ArcSync(inner, w)),
                     }
                 }
             }
-            TyKind::Cell { elem, kind } if !env.defer(elem) => {
+            TyKind::Cell { elem, kind } => {
                 if contains_kernel_value(elem) {
                     report(Error::Kernel("a cell"));
                     if !ground {
@@ -151,8 +145,7 @@ pub(crate) fn check<'tcx>(
                             report(Error::CellKind(kind, elem, why));
                         } else {
                             match sync_verdict(env, elem) {
-                                SyncVerdict::Sync => {}
-                                SyncVerdict::Blocked => report(Error::Unresolved),
+                                SyncVerdict::Sync | SyncVerdict::Blocked => {}
                                 SyncVerdict::NotSync(w) => report(Error::CellSync(kind, elem, w)),
                             }
                         }
@@ -164,16 +157,17 @@ pub(crate) fn check<'tcx>(
                     report(Error::Future);
                 }
                 for &p in payloads {
-                    if !env.defer(p) && ty_eval::future_payload_rejection(p).is_some() {
+                    if ty_eval::future_payload_rejection(p).is_some() {
                         report(Error::Future);
                     }
                 }
             }
-            TyKind::ConstSeq(elem) if !env.defer(elem) => {
+            TyKind::ConstSeq(elem) => {
                 let sym = |key| resolver.try_resolve(key).unwrap_or("?").to_owned();
-                if (ground || !matches!(elem.kind(), TyKind::ConstSeq(_)))
+                if !matches!(elem.kind(), TyKind::ConstSeq(_))
                     && let Err(part) = const_ty_rejection(records, &sym, elem)
-                    && (ground || !(part.ty.is_open() || matches!(part.ty.kind(), TyKind::Bottom)))
+                    && !part.ty.is_open()
+                    && !matches!(part.ty.kind(), TyKind::Bottom)
                 {
                     report(Error::ConstSeq(elem, part));
                 }
@@ -229,7 +223,7 @@ pub(crate) fn check<'tcx>(
                     report(Error::ArrayElement(why));
                 }
             }
-            _ if ty.is_open() && !env.defer(ty) => report(Error::Unresolved),
+            _ if ground && ty.is_open() => report(Error::Unresolved),
             _ => {}
         }
     };
