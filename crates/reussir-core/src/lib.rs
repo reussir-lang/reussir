@@ -16,6 +16,8 @@ pub mod full;
 pub mod intrinsic;
 /// The shared logos lexer for the textual IR (both the MIR and HIR grammars).
 pub mod ir_lex;
+/// The tables of names, types and string tokens in a parsed IR dump.
+pub mod ir_table;
 pub mod launch;
 /// Arbitrary-precision numeric literals, carried exact through HIR/MIR and
 /// rounded to the target format exactly once.

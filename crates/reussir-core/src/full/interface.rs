@@ -27,7 +27,7 @@ use rustc_hash::FxHashSet;
 use std::collections::VecDeque;
 
 use crate::semi::ctxt::RecordFields;
-use crate::semi::hir::{ExprKind, Function};
+use crate::semi::hir::{DecisionTree, ExprKind, Function, SwitchCases};
 use crate::semi::ty::{DefId, Ty, TyKind};
 use crate::surface::Visibility;
 use crate::utils::string::StringToken;
@@ -166,6 +166,7 @@ pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
                     ExprKind::GlobalStr(s) => {
                         closure.strings.insert(*s);
                     }
+                    ExprKind::Match(_, tree) => pattern_strings(tree, &mut closure.strings),
                     ExprKind::FuncCall { target, .. } | ExprKind::Launch { target, .. } => {
                         let Some(callee) = by_def.get(target) else {
                             return;
@@ -280,6 +281,27 @@ fn note_records<'tcx>(ty: Ty<'tcx>, records: &mut FxHashSet<DefId>, queue: &mut 
     });
 }
 
+/// Collect the strings that the patterns of a `match` compare with.
+fn pattern_strings(tree: &DecisionTree<'_>, strings: &mut FxHashSet<StringToken>) {
+    match tree {
+        DecisionTree::Uncovered | DecisionTree::Unreachable | DecisionTree::Leaf { .. } => {}
+        DecisionTree::Guard {
+            success, failure, ..
+        } => {
+            pattern_strings(success, strings);
+            pattern_strings(failure, strings);
+        }
+        DecisionTree::Switch { cases, .. } => {
+            if let SwitchCases::String { cases, .. } = cases {
+                strings.extend(cases.iter().map(|(token, _)| *token));
+            }
+            for tree in cases.trees() {
+                pattern_strings(tree, strings);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,7 +410,7 @@ mod tests {
             fn helper(n: Nested) -> i64 { n.i.value }
             fn deep(x: i64) -> i64 { x + 1 }
             fn mid<T : Num>(x: T) -> i64 {
-                let s = \"tag\";
+                let s = match \"tag\" { \"a\" => true, _ => false };
                 deep(2) + helper(Nested { i: Internal { value: 3 } })
             }
             fn baz(x: i64) -> i64 { x + 5 }
@@ -426,7 +448,7 @@ mod tests {
                 ["bar", "deep", "ground", "helper", "step"]
             );
             assert_eq!(names(&closure.records), ["Internal", "Nested"]);
-            assert_eq!(closure.strings.len(), 1, "{:?}", closure.strings);
+            assert_eq!(closure.strings.len(), 2, "{:?}", closure.strings);
 
             // The printed interface: header first, closure only, prototypes
             // bodyless, functions in path order — and it re-enters through

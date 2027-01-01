@@ -338,34 +338,7 @@ fn tree_exprs<'e, 'tcx>(tree: &'e DecisionTree<'tcx>, f: &mut impl FnMut(&'e Exp
             tree_exprs(success, f);
             tree_exprs(failure, f);
         }
-        Switch { cases, .. } => match cases {
-            SwitchCases::Int {
-                cases,
-                ranges,
-                default,
-            } => {
-                cases.iter().for_each(|(_, t)| tree_exprs(t, f));
-                ranges.iter().for_each(|(_, t)| tree_exprs(t, f));
-                tree_exprs(default, f);
-            }
-            SwitchCases::Bool { if_true, if_false } => {
-                tree_exprs(if_true, f);
-                tree_exprs(if_false, f);
-            }
-            SwitchCases::Char { cases, default } => {
-                cases.iter().for_each(|(_, t)| tree_exprs(t, f));
-                tree_exprs(default, f);
-            }
-            SwitchCases::Ctor(trees) => trees.iter().for_each(|t| tree_exprs(t, f)),
-            SwitchCases::String { cases, default } => {
-                cases.iter().for_each(|(_, t)| tree_exprs(t, f));
-                tree_exprs(default, f);
-            }
-            SwitchCases::Nullable { non_null, null } => {
-                tree_exprs(non_null, f);
-                tree_exprs(null, f);
-            }
-        },
+        Switch { cases, .. } => cases.trees().iter().for_each(|t| tree_exprs(t, f)),
     }
 }
 
