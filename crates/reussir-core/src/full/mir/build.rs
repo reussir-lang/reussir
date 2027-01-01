@@ -17,11 +17,12 @@ use rustc_hash::FxHashMap;
 
 use crate::full::mir::{self, grammar as ir, raw};
 use crate::ir_lex::lex;
+use crate::ir_table::{NameId, PerName, TableBuilder, Tables, TokenId, TyId};
 use crate::semi::const_eval::ConstValue;
 use crate::semi::ctxt::{DefaultCap, TransformScript};
 use crate::semi::hir::{ArithOp, CmpOp, IntRange, VarId};
 use crate::semi::resolve::DefTable;
-use crate::semi::ty::{Flexivity, FpTy, IntTy, Ty, TyCtxt, TyKind};
+use crate::semi::ty::{DefId, Flexivity, FpTy, IntTy, Ty, TyCtxt, TyKind};
 use crate::utils::string::StringToken;
 
 /// A parsed program plus the fresh tables needed to re-print it.
@@ -66,9 +67,21 @@ impl Resolver<TokenKey> for Names {
 
 /// Parse `text` into a fresh MIR program (interning into `tcx`).
 pub fn parse_program<'tcx>(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Parsed<'tcx>, String> {
-    let raw = ir::ProgramParser::new()
-        .parse(lex(text))
+    build_program(tcx, &parse_raw(text)?)
+}
+
+/// Parse `text` into its raw tree.
+pub fn parse_raw(text: &str) -> Result<raw::Program, String> {
+    let mut tables = TableBuilder::default();
+    let (drop_order, items) = ir::ProgramParser::new()
+        .parse(&mut tables, lex(text))
         .map_err(|e| format!("{e:?}"))?;
+    let tables = tables.finish()?;
+    Ok(raw::Program::from_items(drop_order, items, tables))
+}
+
+/// Build a fresh MIR program from its raw tree (interning into `tcx`).
+pub fn build_program<'tcx>(tcx: &TyCtxt<'tcx>, raw: &raw::Program) -> Result<Parsed<'tcx>, String> {
     for r in &raw.records {
         if r.launch.is_some() && r.placement.is_none() {
             return Err("launch configuration requires a placement marker".into());
@@ -106,16 +119,25 @@ pub fn parse_program<'tcx>(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Parsed<'tcx
             return Err(id);
         }
     }
-    let string_literals = raw::string_entries(&raw.strings)?;
+    let string_literals = raw.tables.string_literals();
     let mut b = Builder {
         tcx,
+        tables: &raw.tables,
         error: None,
+        tys: Vec::with_capacity(raw.tables.tys.len()),
+        syms: PerName::new(&raw.tables),
+        keys: PerName::new(&raw.tables),
+        records: PerName::new(&raw.tables),
         symbols: Rodeo::default(),
         names: Names::default(),
         defs: DefTable::new(),
         ids: mir::ExprIdGen::default(),
         has_locations: !files.is_empty(),
     };
+    for ty in &raw.tables.tys {
+        let ty = b.table_ty(ty);
+        b.tys.push(ty);
+    }
     let program = b.program(raw, string_literals);
     if let Some(error) = b.error.take() {
         return Err(error);
@@ -131,6 +153,12 @@ pub fn parse_program<'tcx>(tcx: &TyCtxt<'tcx>, text: &str) -> Result<Parsed<'tcx
 struct Builder<'a, 'tcx> {
     error: Option<String>,
     tcx: &'a TyCtxt<'tcx>,
+    tables: &'a Tables<raw::Ty>,
+    /// The types of the table, in its order.
+    tys: Vec<Ty<'tcx>>,
+    syms: PerName<mir::Symbol>,
+    keys: PerName<TokenKey>,
+    records: PerName<DefId>,
     symbols: Rodeo,
     names: Names,
     defs: DefTable,
@@ -142,7 +170,7 @@ struct Builder<'a, 'tcx> {
     has_locations: bool,
 }
 
-impl<'tcx> Builder<'_, 'tcx> {
+impl<'a, 'tcx> Builder<'a, 'tcx> {
     /// The file of an item. An item without one belongs to the primary file in
     /// a dump without locations, and to a different package in all others.
     fn file_of(&self, file: Option<u32>) -> FileId {
@@ -153,18 +181,51 @@ impl<'tcx> Builder<'_, 'tcx> {
         }
     }
 
-    fn sym(&mut self, s: &str) -> mir::Symbol {
-        mir::Symbol(self.symbols.get_or_intern(s))
+    /// Report invalid input. The first error is the result of the build.
+    fn fail(&mut self, error: String) {
+        self.error.get_or_insert(error);
     }
 
-    /// The `DefId` for a record path, declaring it on first sight.
-    /// Multi-segment paths (`pkg::m::Cell`) split back into module + item
+    fn text(&mut self, id: NameId) -> &'a str {
+        self.tables.name(id).unwrap_or_else(|error| {
+            self.fail(error);
+            ""
+        })
+    }
+
+    fn token(&mut self, id: TokenId) -> StringToken {
+        self.tables.token(id).unwrap_or_else(|error| {
+            self.fail(error);
+            StringToken::from_text("")
+        })
+    }
+
+    fn sym(&mut self, id: NameId) -> mir::Symbol {
+        if let Some(symbol) = self.syms.get(id) {
+            return symbol;
+        }
+        let text = self.text(id);
+        let symbol = mir::Symbol(self.symbols.get_or_intern(text));
+        self.syms.set(id, symbol);
+        symbol
+    }
+
+    fn key(&mut self, id: NameId) -> TokenKey {
+        if let Some(key) = self.keys.get(id) {
+            return key;
+        }
+        let text = self.text(id);
+        let key = self.names.intern(text);
+        self.keys.set(id, key);
+        key
+    }
+
     /// A constant value; a record value names its record by path.
     fn const_value(&mut self, value: &raw::ConstValue) -> ConstValue<'tcx> {
         match value {
             raw::ConstValue::Scalar(scalar) => ConstValue::Scalar(scalar.clone()),
             raw::ConstValue::Seq { elem, elems } => ConstValue::Seq {
-                elem: self.ty(elem),
+                elem: self.ty(*elem),
                 elems: elems.iter().map(|e| self.const_value(e)).collect(),
             },
             raw::ConstValue::Record {
@@ -172,22 +233,32 @@ impl<'tcx> Builder<'_, 'tcx> {
                 variant,
                 fields,
             } => ConstValue::Record {
-                def: self.record_def(path),
+                def: self.record_def(*path),
                 variant: *variant,
                 fields: fields.iter().map(|f| self.const_value(f)).collect(),
             },
         }
     }
 
+    /// The `DefId` for a record path, declaring it on first sight.
+    /// Multi-segment paths (`pkg::m::Cell`) split back into module + item
     /// name, so re-prints display the same qualified path.
-    fn record_def(&mut self, path: &str) -> crate::semi::ty::DefId {
-        let segs: Vec<_> = path.split("::").map(|s| self.names.intern(s)).collect();
-        if let Some(id) = self.defs.lookup_record(&segs) {
-            return id;
+    fn record_def(&mut self, path: NameId) -> DefId {
+        if let Some(def) = self.records.get(path) {
+            return def;
         }
-        let (name, module) = segs.split_last().expect("paths are never empty");
-        self.defs.set_module(module.to_vec());
-        self.defs.declare_record(*name).expect("fresh record decl")
+        let segs: Vec<_> = self
+            .text(path)
+            .split("::")
+            .map(|s| self.names.intern(s))
+            .collect();
+        let def = self.defs.lookup_record(&segs).unwrap_or_else(|| {
+            let (name, module) = segs.split_last().expect("paths are never empty");
+            self.defs.set_module(module.to_vec());
+            self.defs.declare_record(*name).expect("fresh record decl")
+        });
+        self.records.set(path, def);
+        def
     }
 
     /// Rebuild a record instance (symbol, nominal type, default capability, and
@@ -198,9 +269,9 @@ impl<'tcx> Builder<'_, 'tcx> {
                 let ms: Vec<mir::Member<'tcx>> = members
                     .iter()
                     .map(|m| mir::Member {
-                        ty: self.ty(&m.ty),
+                        ty: self.ty(m.ty),
                         is_field: m.is_field,
-                        name: m.name.as_deref().map(|s| self.sym(s)),
+                        name: m.name.map(|n| self.sym(n)),
                     })
                     .collect();
                 mir::RecordLayout::Compound(*form, self.tcx.alloc_slice(&ms))
@@ -209,12 +280,12 @@ impl<'tcx> Builder<'_, 'tcx> {
                 let vs: Vec<mir::VariantDef<'tcx>> = variants
                     .iter()
                     .map(|v| {
-                        let fields: Vec<Ty<'tcx>> = v.fields.iter().map(|t| self.ty(t)).collect();
+                        let fields: Vec<Ty<'tcx>> = v.fields.iter().map(|&t| self.ty(t)).collect();
                         mir::VariantDef {
-                            name: self.sym(&v.name),
-                            symbol: self.sym(&v.symbol),
+                            name: self.sym(v.name),
+                            symbol: self.sym(v.symbol),
                             form: v.form.map_names(|names| {
-                                let names = names.iter().map(|n| self.sym(n)).collect::<Vec<_>>();
+                                let names = names.iter().map(|&n| self.sym(n)).collect::<Vec<_>>();
                                 self.tcx.alloc_slice(&names)
                             }),
                             fields: self.tcx.intern_tys(&fields),
@@ -227,13 +298,13 @@ impl<'tcx> Builder<'_, 'tcx> {
                 rust_name,
                 drop_hook,
             } => mir::RecordLayout::Opaque {
-                rust_name: self.sym(rust_name),
-                drop_hook: self.sym(drop_hook),
+                rust_name: mir::Symbol(self.symbols.get_or_intern(rust_name)),
+                drop_hook: self.sym(*drop_hook),
             },
         };
         mir::RecordInstance {
-            symbol: self.sym(&r.symbol),
-            ty: self.ty(&r.ty),
+            symbol: self.sym(r.symbol),
+            ty: self.ty(r.ty),
             default_cap: def_cap(r.default_cap),
             repr_fixed: r.repr_fixed,
             launch: r.launch,
@@ -247,7 +318,7 @@ impl<'tcx> Builder<'_, 'tcx> {
 
     fn program(
         &mut self,
-        raw: raw::Program,
+        raw: &raw::Program,
         string_literals: Vec<(StringToken, String)>,
     ) -> mir::Program<'tcx> {
         let records: Vec<mir::RecordInstance<'tcx>> =
@@ -256,9 +327,9 @@ impl<'tcx> Builder<'_, 'tcx> {
             .trampolines
             .iter()
             .map(|t| mir::Trampoline {
-                export: self.sym(&t.export),
-                abi: t.abi.clone(),
-                target: self.sym(&t.target),
+                export: self.sym(t.export),
+                abi: self.text(t.abi).to_owned(),
+                target: self.sym(t.target),
                 import: t.import,
                 span: t
                     .span
@@ -270,9 +341,9 @@ impl<'tcx> Builder<'_, 'tcx> {
             .ffi_imports
             .iter()
             .map(|f| mir::FfiImport {
-                release_bindings: f.release_bindings.iter().map(|s| self.sym(s)).collect(),
-                symbol: self.sym(&f.symbol),
-                boundary: self.sym(&f.boundary),
+                release_bindings: f.release_bindings.iter().map(|&s| self.sym(s)).collect(),
+                symbol: self.sym(f.symbol),
+                boundary: self.sym(f.boundary),
                 texture: f.texture.clone(),
             })
             .collect();
@@ -280,8 +351,8 @@ impl<'tcx> Builder<'_, 'tcx> {
             .ffi_textures
             .iter()
             .map(|t| mir::FfiTexture {
-                release_bindings: t.release_bindings.iter().map(|s| self.sym(s)).collect(),
-                anchor: self.sym(&t.anchor),
+                release_bindings: t.release_bindings.iter().map(|&s| self.sym(s)).collect(),
+                anchor: self.sym(t.anchor),
                 texture: t.texture.clone(),
             })
             .collect();
@@ -289,27 +360,27 @@ impl<'tcx> Builder<'_, 'tcx> {
             .ffi_rc_glue
             .iter()
             .map(|g| mir::FfiRcGlue {
-                ty: self.ty(&g.ty),
-                acquire: self.sym(&g.acquire),
-                release: self.sym(&g.release),
+                ty: self.ty(g.ty),
+                acquire: self.sym(g.acquire),
+                release: self.sym(g.release),
             })
             .collect();
         let ffi_trait_glue: Vec<mir::FfiTraitGlue<'tcx>> = raw
             .ffi_trait_glue
             .iter()
             .map(|g| mir::FfiTraitGlue {
-                ty: self.ty(&g.ty),
-                ret: self.ty(&g.ret),
-                entry: self.sym(&g.entry),
-                target: self.sym(&g.target),
+                ty: self.ty(g.ty),
+                ret: self.ty(g.ret),
+                entry: self.sym(g.entry),
+                target: self.sym(g.target),
             })
             .collect();
         let functions: Vec<mir::Function<'tcx>> = raw.funcs.iter().map(|f| self.func(f)).collect();
         let transform_scripts = raw
             .transforms
-            .into_iter()
+            .iter()
             .map(|script| TransformScript {
-                body: script.body,
+                body: script.body.clone(),
                 span: script
                     .span
                     .map(|(start, end)| crate::surface::Span { start, end }),
@@ -335,20 +406,17 @@ impl<'tcx> Builder<'_, 'tcx> {
     }
 
     fn func(&mut self, f: &raw::Func) -> mir::Function<'tcx> {
-        let symbol = self.sym(&f.symbol);
+        let symbol = self.sym(f.symbol);
         let params = f
             .params
             .iter()
-            .map(|p| {
-                let name = self.names.intern(&p.name);
-                mir::Param {
-                    name,
-                    var: VarId(p.var),
-                    ty: self.ty(&p.ty),
-                }
+            .map(|p| mir::Param {
+                name: self.key(p.name),
+                var: VarId(p.var),
+                ty: self.ty(p.ty),
             })
             .collect();
-        let return_ty = self.ty(&f.ret);
+        let return_ty = self.ty(f.ret);
         let body = f.body.as_ref().map(|b| self.expr_ref(b));
         mir::Function {
             symbol,
@@ -373,7 +441,21 @@ impl<'tcx> Builder<'_, 'tcx> {
         }
     }
 
-    fn ty(&mut self, t: &raw::Ty) -> Ty<'tcx> {
+    fn ty(&mut self, id: TyId) -> Ty<'tcx> {
+        match self.tys.get(id.index()) {
+            Some(&ty) => ty,
+            None => {
+                self.fail(format!(
+                    "type {} is not in the table before its use",
+                    id.index()
+                ));
+                self.tcx.mk_unit()
+            }
+        }
+    }
+
+    /// Build one entry of the type table.
+    fn table_ty(&mut self, t: &raw::Ty) -> Ty<'tcx> {
         match t {
             raw::Ty::Signed(w) => self.tcx.mk_int(IntTy::Signed(*w)),
             raw::Ty::Unsigned(w) => self.tcx.mk_int(IntTy::Unsigned(*w)),
@@ -384,39 +466,39 @@ impl<'tcx> Builder<'_, 'tcx> {
             raw::Ty::Char => self.tcx.mk_char(),
             raw::Ty::Unit => self.tcx.mk_unit(),
             raw::Ty::Tuple(fields) => {
-                let fields: Vec<_> = fields.iter().map(|f| self.ty(f)).collect();
+                let fields: Vec<_> = fields.iter().map(|&f| self.ty(f)).collect();
                 self.tcx.mk_tuple(&fields)
             }
             raw::Ty::Bottom => self.tcx.mk(TyKind::Bottom),
             raw::Ty::Nullable(inner) => {
-                let inner = self.ty(inner);
+                let inner = self.ty(*inner);
                 self.tcx.mk_nullable(inner)
             }
             raw::Ty::ConstSeq(elem) => {
-                let elem = self.ty(elem);
+                let elem = self.ty(*elem);
                 self.tcx.mk_const_seq(elem)
             }
             raw::Ty::BigInt(b) => self.tcx.mk(TyKind::BigInt(*b)),
             raw::Ty::Cell { inner, kind } => {
-                let inner = self.ty(inner);
+                let inner = self.ty(*inner);
                 self.tcx.mk_cell(inner, *kind)
             }
             raw::Ty::Arc(inner) => {
-                let inner = self.ty(inner);
+                let inner = self.ty(*inner);
                 self.tcx.mk_arc(inner)
             }
             raw::Ty::Record { cap: c, path, args } => {
-                let def = self.record_def(path);
-                let args: Vec<Ty<'tcx>> = args.iter().map(|a| self.ty(a)).collect();
+                let def = self.record_def(*path);
+                let args: Vec<Ty<'tcx>> = args.iter().map(|&a| self.ty(a)).collect();
                 self.tcx.mk_record(def, &args, cap(*c))
             }
             raw::Ty::Closure { params, ret } => {
-                let params: Vec<Ty<'tcx>> = params.iter().map(|p| self.ty(p)).collect();
-                let ret = self.ty(ret);
+                let params: Vec<Ty<'tcx>> = params.iter().map(|&p| self.ty(p)).collect();
+                let ret = self.ty(*ret);
                 self.tcx.mk_closure(&params, ret)
             }
             raw::Ty::Array { elem, dims } => {
-                let elem = self.ty(elem);
+                let elem = self.ty(*elem);
                 self.tcx.mk_array(elem, dims)
             }
             raw::Ty::DefaultPlacement => self.tcx.mk(TyKind::DefaultPlacement),
@@ -426,11 +508,11 @@ impl<'tcx> Builder<'_, 'tcx> {
                 dims,
                 scalable,
             } => {
-                let elem = self.ty(elem);
+                let elem = self.ty(*elem);
                 self.tcx.mk_simd(elem, dims, *scalable)
             }
             raw::Ty::Ptr { space, kind } => {
-                let space = self.ty(space);
+                let space = self.ty(*space);
                 self.tcx.mk_ptr(space, *kind)
             }
             raw::Ty::DevArray {
@@ -438,17 +520,17 @@ impl<'tcx> Builder<'_, 'tcx> {
                 dims,
                 placement,
             } => {
-                let elem = self.ty(elem);
-                let placement = placement.as_ref().map(|p| self.ty(p));
+                let elem = self.ty(*elem);
+                let placement = placement.map(|p| self.ty(p));
                 self.tcx.mk_devarray(elem, dims, placement)
             }
             raw::Ty::Token => self.tcx.mk(TyKind::Token),
             raw::Ty::Future(payloads) => {
-                let payloads: Vec<_> = payloads.iter().map(|p| self.ty(p)).collect();
+                let payloads: Vec<_> = payloads.iter().map(|&p| self.ty(p)).collect();
                 self.tcx.mk_future(&payloads)
             }
             raw::Ty::Tensor { elem, dims } => {
-                let elem = self.ty(elem);
+                let elem = self.ty(*elem);
                 self.tcx.mk_tensor(elem, dims)
             }
         }
@@ -556,8 +638,8 @@ impl<'tcx> Builder<'_, 'tcx> {
             }
             raw::Cases::Str { cases, default } => {
                 let mut cs = Vec::with_capacity(cases.len());
-                for (w, t) in cases {
-                    cs.push((StringToken::from_words(*w), self.tree(t)));
+                for (token, t) in cases {
+                    cs.push((self.token(*token), self.tree(t)));
                 }
                 let default = self.tree_ref(default);
                 S::String {
@@ -577,13 +659,13 @@ impl<'tcx> Builder<'_, 'tcx> {
     /// value-sound modulo type re-interning.
     fn expr(&mut self, e: &raw::Expr) -> mir::Expr<'tcx> {
         use mir::ExprKind as M;
-        let ty = self.ty(&e.ty);
+        let ty = self.ty(e.ty);
         let kind: M<'tcx> = match &*e.kind {
             raw::Kind::ConstInt(n) => M::ConstInt(self.tcx.alloc(n.clone())),
             raw::Kind::ConstFloat(f) => M::ConstFloat(self.tcx.alloc(f.clone())),
             raw::Kind::ConstBool(b) => M::ConstBool(*b),
             raw::Kind::ConstChar(c) => M::ConstChar(*c),
-            raw::Kind::GlobalStr(words) => M::GlobalStr(StringToken::from_words(*words)),
+            raw::Kind::GlobalStr(token) => M::GlobalStr(self.token(*token)),
             raw::Kind::ConstSeq(elems) => {
                 let elems: Vec<_> = elems.iter().map(|e| self.const_value(e)).collect();
                 M::ConstSeq(self.tcx.alloc(elems).as_slice())
@@ -595,16 +677,16 @@ impl<'tcx> Builder<'_, 'tcx> {
             raw::Kind::Arith(l, op, r) => M::Arith(self.expr_ref(l), arith(*op), self.expr_ref(r)),
             raw::Kind::Cmp(l, op, r) => M::Cmp(self.expr_ref(l), cmp(*op), self.expr_ref(r)),
             raw::Kind::Cast(x, t) => {
-                let t = self.ty(t);
+                let t = self.ty(*t);
                 M::Cast(self.expr_ref(x), t)
             }
-            raw::Kind::TypeOffset(t) => M::TypeOffset(self.ty(t)),
+            raw::Kind::TypeOffset(t) => M::TypeOffset(self.ty(*t)),
             raw::Kind::If(c, t, f) => M::If(self.expr_ref(c), self.expr_ref(t), self.expr_ref(f)),
             raw::Kind::RegionRun(x) => M::RegionRun(self.expr_ref(x)),
             raw::Kind::Async { captures, body } => {
                 let captures: Vec<_> = captures
                     .iter()
-                    .map(|(v, t)| (VarId(*v), self.ty(t)))
+                    .map(|&(v, t)| (VarId(v), self.ty(t)))
                     .collect();
                 M::Async(mir::ClosureExpr {
                     captures: self.tcx.alloc_slice(&captures),
@@ -620,7 +702,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                 M::Assign(self.expr_ref(dst), *field, self.expr_ref(src))
             }
             raw::Kind::Let { var, name, value } => {
-                let name = self.names.intern(name);
+                let name = self.key(*name);
                 M::Let {
                     var: VarId(*var),
                     name,
@@ -642,8 +724,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                     || !(matches!(condition.ty.kind(), TyKind::Bool)
                         || matches!(condition.ty.kind(), TyKind::Tensor { elem, dims } if dims.is_empty() && matches!(elem.kind(), TyKind::Bool)))
                 {
-                    self.error =
-                        Some("while state/body types must agree and condition must be bool or rank-zero Tensor<bool>".into());
+                    self.fail("while state/body types must agree and condition must be bool or rank-zero Tensor<bool>".into());
                 }
                 M::While {
                     state: VarId(*state),
@@ -656,14 +737,14 @@ impl<'tcx> Builder<'_, 'tcx> {
                 let fields = self.expr_slice(items);
                 if !matches!(ty.kind(), TyKind::Tuple(types) if types.len() == fields.len() && types.iter().zip(fields.iter()).all(|(&t, f)| t == f.ty))
                 {
-                    self.error = Some(
+                    self.fail(
                         "tuple expression fields do not match its annotated tuple type".into(),
                     );
                 }
                 M::Tuple(fields)
             }
             raw::Kind::Launch { symbol, args } => {
-                let callee = self.sym(symbol);
+                let callee = self.sym(*symbol);
                 M::Launch {
                     callee,
                     args: self.expr_slice(args),
@@ -674,7 +755,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                 symbol,
                 args,
             } => {
-                let callee = self.sym(symbol);
+                let callee = self.sym(*symbol);
                 M::Call {
                     callee,
                     args: self.expr_slice(args),
@@ -682,7 +763,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                 }
             }
             raw::Kind::Ctor { symbol, args } => {
-                let record = self.sym(symbol);
+                let record = self.sym(*symbol);
                 M::Ctor {
                     record,
                     args: self.expr_slice(args),
@@ -693,7 +774,7 @@ impl<'tcx> Builder<'_, 'tcx> {
                 variant,
                 args,
             } => {
-                let record = self.sym(symbol);
+                let record = self.sym(*symbol);
                 M::Variant {
                     record,
                     variant: *variant,
@@ -706,11 +787,12 @@ impl<'tcx> Builder<'_, 'tcx> {
                 imm,
                 args,
             } => {
+                let (family, name) = (self.text(*family), self.text(*name));
                 let op =
                     crate::intrinsic::IntrinsicOp::parse(family, name, *imm).unwrap_or_else(|| {
-                        self.error.get_or_insert_with(|| {
-                            format!("unknown intrinsic {family}::{name} or invalid immediate")
-                        });
+                        self.fail(format!(
+                            "unknown intrinsic {family}::{name} or invalid immediate"
+                        ));
                         crate::intrinsic::IntrinsicOp::Panic
                     });
                 let args = self.expr_slice(args);
@@ -720,21 +802,33 @@ impl<'tcx> Builder<'_, 'tcx> {
                         ty,
                         &args.iter().map(|e| e.ty).collect::<Vec<_>>(),
                     ) {
-                        self.error.get_or_insert(error);
+                        self.fail(error);
                     }
                 }
                 M::Intrinsic { op, args }
             }
-            raw::Kind::ArrayOp { op, args } => M::ArrayOp {
-                op: crate::intrinsic::ArrayFn::parse(op)
-                    .expect("known array op in machine-emitted IR"),
-                args: self.expr_slice(args),
-            },
-            raw::Kind::TensorOp { op, args } => M::TensorOp {
-                op: crate::intrinsic::TensorFn::parse(op)
-                    .expect("known tensor op in machine-emitted IR"),
-                args: self.expr_slice(args),
-            },
+            raw::Kind::ArrayOp { op, args } => {
+                let name = self.text(*op);
+                let args = self.expr_slice(args);
+                match crate::intrinsic::ArrayFn::parse(name) {
+                    Some(op) => M::ArrayOp { op, args },
+                    None => {
+                        self.fail(format!("unknown array operation {name}"));
+                        M::Poison
+                    }
+                }
+            }
+            raw::Kind::TensorOp { op, args } => {
+                let name = self.text(*op);
+                let args = self.expr_slice(args);
+                match crate::intrinsic::TensorFn::parse(name) {
+                    Some(op) => M::TensorOp { op, args },
+                    None => {
+                        self.fail(format!("unknown tensor operation {name}"));
+                        M::Poison
+                    }
+                }
+            }
             raw::Kind::NullableCall(inner) => {
                 M::NullableCall(inner.as_ref().map(|x| self.expr_ref(x)))
             }
@@ -752,12 +846,12 @@ impl<'tcx> Builder<'_, 'tcx> {
             } => {
                 let caps: Vec<(VarId, Ty<'tcx>)> = captures
                     .iter()
-                    .map(|(v, t)| (VarId(*v), self.ty(t)))
+                    .map(|&(v, t)| (VarId(v), self.ty(t)))
                     .collect();
                 let captures = self.tcx.alloc_slice(&caps);
                 let ps: Vec<(VarId, Ty<'tcx>)> = params
                     .iter()
-                    .map(|(v, t)| (VarId(*v), self.ty(t)))
+                    .map(|&(v, t)| (VarId(v), self.ty(t)))
                     .collect();
                 let mir_params = self.tcx.alloc_slice(&ps);
                 let body = self.expr_ref(body);
@@ -774,12 +868,12 @@ impl<'tcx> Builder<'_, 'tcx> {
         };
         if let M::Async(c) = &kind {
             if let Err(error) = crate::async_check::mir(&c.captures, &c.body, ty) {
-                self.error.get_or_insert(error);
+                self.fail(error);
             }
         }
         if let M::TensorOp { op, args } = &kind {
             if let Err(error) = crate::async_check::mir_tensor_op(*op, ty, args) {
-                self.error.get_or_insert(error);
+                self.fail(error);
             }
         }
         mir::Expr {
@@ -851,11 +945,13 @@ fn file_ref_check(files: &[String], file: Option<u32>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_program;
+    use super::{build_program, parse_program, parse_raw};
     use crate::full::mir::print::Printer;
     use crate::full::mir::raw;
     use crate::full::mono::monomorphize;
+    use crate::ir_table::Tables;
     use crate::semi::elaborate;
+    use crate::utils::string::StringToken;
     use crate::{surface, with_tcx};
 
     #[test]
@@ -1637,13 +1733,44 @@ mod tests {
 
     #[test]
     fn rejects_string_table_token_mismatch() {
-        let entry = raw::StringEntry {
-            token: [0; 4],
-            payload: "hi".into(),
-        };
-        let err = raw::string_entries(&[entry]).unwrap_err();
+        let err = parse_raw(r#"str#0#0#0#0 = "hi";"#).unwrap_err();
         assert!(err.contains("does not match payload"), "{err}");
     }
+
+    #[test]
+    fn rejects_unknown_operations() {
+        for op in ["array#none", "tensor#none"] {
+            with_tcx(|tcx| {
+                let text = format!("fn @f() -> i32 {{ {op}() : i32 }}");
+                let error = parse_program(tcx, &text).err().expect("unknown operation");
+                assert!(error.contains("operation none"), "{error}");
+            });
+        }
+    }
+
+    #[test]
+    fn rejects_positions_without_a_table_entry() {
+        let [a, b, c, d] = StringToken::from_text("text").words();
+        let token = format!("str#{a}#{b}#{c}#{d}");
+        let func = format!("fn @f(v0 (s): Nullable<str>) -> str {{ {token} : str }}");
+        let text = format!("{token} = \"text\"; {func}");
+        let changes: [(fn(&mut Tables<raw::Ty>), &str); 4] = [
+            (|tables| tables.names.clear(), "name 0"),
+            (|tables| tables.strings.clear(), "string literal 0"),
+            (|tables| tables.tys.truncate(1), "type 1"),
+            // `Nullable<str>` comes before `str`.
+            (|tables| tables.tys.reverse(), "type 0"),
+        ];
+        for (change, expected) in changes {
+            with_tcx(|tcx| {
+                let mut raw = parse_raw(&text).expect("parse");
+                change(&mut raw.tables);
+                let error = build_program(tcx, &raw).err().expect("incomplete tables");
+                assert!(error.contains(expected), "{error}");
+            });
+        }
+    }
+
     #[test]
     fn while_state_roundtrips() {
         roundtrip("pub fn while() -> u64 { 1 }");

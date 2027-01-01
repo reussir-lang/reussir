@@ -1,9 +1,10 @@
 //! The owned, context-free AST the textual-IR grammar produces.
 //!
-//! The lalrpop grammar builds this (plain `String`/`Vec`/`Box`, no interners or
-//! arena), and a separate re-intern pass ([`crate::full::mir::build`]) rebuilds the
-//! arena-allocated MIR from it. Decoupling keeps the grammar actions trivial and
-//! the interning logic in ordinary, testable Rust.
+//! The lalrpop grammar builds this, and a separate re-intern pass
+//! ([`crate::full::mir::build`]) rebuilds the arena-allocated MIR from it.
+//! Decoupling keeps the grammar actions trivial and the interning logic in
+//! ordinary, testable Rust. Names, types and string tokens are in the
+//! [`Tables`] of the program, and the nodes refer to them by position.
 //!
 //! Every node is `{ kind, ty }`: the grammar reads an explicit `: ty` for every
 //! value node, so the re-intern pass takes each type straight from the text and
@@ -11,6 +12,8 @@
 //! a `Seq` (its last item's type) — are filled by the grammar actions and are
 //! correct by construction. This makes the round trip value-sound, not merely
 //! text-faithful.
+
+use crate::ir_table::{NameId, Tables, TokenId, TyId};
 
 /// A byte-offset span, file-local (the file is carried at the item level).
 pub type Span = (u32, u32);
@@ -24,48 +27,13 @@ pub struct FileEntry {
     pub name: String,
 }
 
-/// One string literal table entry: the stable token and the decoded UTF-8 payload.
-#[derive(Clone, Debug)]
-pub struct StringEntry {
-    pub token: StrTag,
-    pub payload: String,
-}
-
-/// Validate and canonicalize a parsed string-literal table: every entry's
-/// token must re-hash from its payload (they diverge only through corrupt or
-/// hand-edited IR), duplicates collapse, and the result sorts by token so the
-/// table is identical across print/parse round trips. Shared by the HIR and
-/// MIR re-intern passes.
-pub fn string_entries(
-    raw: &[StringEntry],
-) -> Result<Vec<(crate::utils::string::StringToken, String)>, String> {
-    use crate::utils::string::StringToken;
-    let mut entries: Vec<(StringToken, String)> = Vec::with_capacity(raw.len());
-    for entry in raw {
-        let token = StringToken::from_words(entry.token);
-        let expected = StringToken::from_text(&entry.payload);
-        if token != expected {
-            return Err(format!(
-                "string literal token {:?} does not match payload {:?}",
-                token.words(),
-                entry.payload
-            ));
-        }
-        if !entries.iter().any(|(seen, _)| *seen == token) {
-            entries.push((token, entry.payload.clone()));
-        }
-    }
-    entries.sort_by_key(|(token, _)| token.words());
-    Ok(entries)
-}
-
-/// A whole program: the source-file table, record instances (with their
-/// ground layout), functions, exported trampolines.
+/// A whole program: the tables, the source-file table, record instances (with
+/// their ground layout), functions, exported trampolines.
 #[derive(Clone, Debug)]
 pub struct Program {
+    pub tables: Tables<Ty>,
     pub drop_order: Option<crate::drop_order::DropOrder>,
     pub files: Vec<FileEntry>,
-    pub strings: Vec<StringEntry>,
     pub records: Vec<RecordDecl>,
     pub funcs: Vec<Func>,
     pub trampolines: Vec<Tramp>,
@@ -80,7 +48,8 @@ pub struct Program {
 #[derive(Clone, Debug)]
 pub enum Item {
     File(FileEntry),
-    String(StringEntry),
+    /// A string literal, which is in the tables.
+    String,
     Record(RecordDecl),
     Func(Func),
     Tramp(Tramp),
@@ -97,9 +66,9 @@ pub enum Item {
 /// carries enough to lower records without re-consulting the elaborator.
 #[derive(Clone, Debug)]
 pub struct RecordDecl {
-    pub symbol: String,
+    pub symbol: NameId,
     pub default_cap: DefCap,
-    pub ty: Ty,
+    pub ty: TyId,
     pub body: RecordBody,
     /// `#[repr(fixed)]`: uniform max-arm box sizing for a variant. Only ever
     /// set for enums (`struct` is always `false`).
@@ -118,7 +87,7 @@ pub enum RecordBody {
     /// An opaque `#[ffi]` instance: its Rust identity string and drop hook.
     Opaque {
         rust_name: String,
-        drop_hook: String,
+        drop_hook: NameId,
     },
 }
 
@@ -127,19 +96,19 @@ pub enum RecordBody {
 /// field).
 #[derive(Clone, Debug)]
 pub struct Member {
-    pub name: Option<String>,
+    pub name: Option<NameId>,
     pub is_field: bool,
-    pub ty: Ty,
+    pub ty: TyId,
 }
 
 /// One enum variant: its mangled payload symbol, source name, and ordered field
 /// types.
 #[derive(Clone, Debug)]
 pub struct Variant {
-    pub symbol: String,
-    pub name: String,
-    pub form: crate::surface::CtorForm<Vec<String>>,
-    pub fields: Vec<Ty>,
+    pub symbol: NameId,
+    pub name: NameId,
+    pub form: crate::surface::CtorForm<Vec<NameId>>,
+    pub fields: Vec<TyId>,
 }
 
 /// The capability a record declares by default (mirrors
@@ -153,11 +122,15 @@ pub enum DefCap {
 
 impl Program {
     /// Partition a flat item list into a [`Program`].
-    pub fn from_items(items: Vec<Item>) -> Program {
+    pub fn from_items(
+        drop_order: Option<crate::drop_order::DropOrder>,
+        items: Vec<Item>,
+        tables: Tables<Ty>,
+    ) -> Program {
         let mut p = Program {
-            drop_order: None,
+            tables,
+            drop_order,
             files: Vec::new(),
-            strings: Vec::new(),
             records: Vec::new(),
             funcs: Vec::new(),
             trampolines: Vec::new(),
@@ -170,7 +143,7 @@ impl Program {
         for item in items {
             match item {
                 Item::File(f) => p.files.push(f),
-                Item::String(s) => p.strings.push(s),
+                Item::String => {}
                 Item::Record(r) => p.records.push(r),
                 Item::Func(f) => p.funcs.push(f),
                 Item::Tramp(t) => p.trampolines.push(t),
@@ -187,6 +160,11 @@ impl Program {
 
 #[derive(Clone, Debug)]
 pub struct Func {
+    /// The span of the declaration (`[start..end]` after `in <id>`).
+    pub span: Option<Span>,
+    /// The file-table id the function's spans index (`in <id>`); absent in a
+    /// hand-written dump (defaults to the table's first entry / ROOT).
+    pub file: Option<u32>,
     pub transform_anchor: bool,
     pub inline: Option<crate::semi::hir::InlineMode>,
     pub cold: bool,
@@ -194,79 +172,75 @@ pub struct Func {
     pub mono_exported: bool,
     pub regional: bool,
     pub kernel: bool,
-    pub symbol: String,
+    pub symbol: NameId,
     pub params: Vec<Param>,
-    pub ret: Ty,
-    /// The file-table id the function's spans index (`in <id>`); absent in a
-    /// hand-written dump (defaults to the table's first entry / ROOT).
-    pub file: Option<u32>,
-    /// The span of the declaration (`[start..end]` after `in <id>`).
-    pub span: Option<Span>,
+    pub ret: TyId,
     pub body: Option<Expr>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Param {
     pub var: u32,
-    pub name: String,
-    pub ty: Ty,
+    pub name: NameId,
+    pub ty: TyId,
 }
 
 #[derive(Clone, Debug)]
 pub struct Tramp {
-    pub abi: String,
-    pub export: String,
-    pub target: String,
-    pub import: bool,
-    pub file: Option<u32>,
     pub span: Option<Span>,
+    pub file: Option<u32>,
+    pub abi: NameId,
+    pub export: NameId,
+    pub target: NameId,
+    pub import: bool,
 }
 
 /// An `#[ffi(import)]` instance: `ffi import @sym = @boundary "texture";`.
 #[derive(Clone, Debug)]
 pub struct FfiImport {
-    pub release_bindings: Vec<String>,
-    pub symbol: String,
-    pub boundary: String,
+    pub release_bindings: Vec<NameId>,
+    pub symbol: NameId,
+    pub boundary: NameId,
     pub texture: String,
 }
 
 /// A standalone foreign texture: `ffi texture @anchor "texture";`.
 #[derive(Clone, Debug)]
 pub struct FfiTexture {
-    pub release_bindings: Vec<String>,
-    pub anchor: String,
+    pub release_bindings: Vec<NameId>,
+    pub anchor: NameId,
     pub texture: String,
 }
 
 /// Reussir-side rc glue: `ffi glue @acquire @release : ty;`.
 #[derive(Clone, Debug)]
 pub struct FfiRcGlue {
-    pub acquire: String,
-    pub release: String,
-    pub ty: Ty,
+    pub acquire: NameId,
+    pub release: NameId,
+    pub ty: TyId,
 }
 
 /// Borrowed comparison glue:
 /// `ffi trait glue @entry = @target : ty => ret;`.
 #[derive(Clone, Debug)]
 pub struct FfiTraitGlue {
-    pub entry: String,
-    pub target: String,
-    pub ty: Ty,
-    pub ret: Ty,
+    pub entry: NameId,
+    pub target: NameId,
+    pub ty: TyId,
+    pub ret: TyId,
 }
 
 #[derive(Clone, Debug)]
 pub struct Transform {
-    pub body: String,
-    pub file: Option<u32>,
     pub span: Option<Span>,
+    pub file: Option<u32>,
+    pub body: String,
 }
 
-#[derive(Clone, Debug)]
+/// A type. It refers to the types in it by their positions in the table.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
-    Tuple(Vec<Ty>),
+    Tuple(Vec<TyId>),
     Signed(u16),
     Unsigned(u16),
     Ieee(u16),
@@ -276,50 +250,50 @@ pub enum Ty {
     Char,
     Unit,
     Bottom,
-    Nullable(Box<Ty>),
-    ConstSeq(Box<Ty>),
+    Nullable(TyId),
+    ConstSeq(TyId),
     BigInt(crate::semi::ty::BigIntTy),
     Cell {
-        inner: Box<Ty>,
+        inner: TyId,
         kind: crate::semi::ty::CellKind,
     },
-    Arc(Box<Ty>),
+    Arc(TyId),
     /// `[cap] path<args>` — a regional/value record type.
     Record {
         cap: Cap,
-        path: String,
-        args: Vec<Ty>,
+        path: NameId,
+        args: Vec<TyId>,
     },
     Closure {
-        params: Vec<Ty>,
-        ret: Box<Ty>,
+        params: Vec<TyId>,
+        ret: TyId,
     },
     /// `[elem; extents…]` — a statically shaped array.
     Array {
-        elem: Box<Ty>,
+        elem: TyId,
         dims: Vec<u64>,
     },
     DefaultPlacement,
     GenericAddrSpace,
     Simd {
-        elem: Box<Ty>,
+        elem: TyId,
         dims: Vec<u64>,
         scalable: bool,
     },
     Ptr {
-        space: Box<Ty>,
+        space: TyId,
         kind: crate::semi::ty::PtrKind,
     },
     DevArray {
-        elem: Box<Ty>,
+        elem: TyId,
         dims: Vec<u64>,
-        placement: Option<Box<Ty>>,
+        placement: Option<TyId>,
     },
     Token,
-    Future(Vec<Ty>),
+    Future(Vec<TyId>),
     /// `Tensor<elem>` (rank zero) or `Tensor<[elem; extents…]>`.
     Tensor {
-        elem: Box<Ty>,
+        elem: TyId,
         dims: Vec<u64>,
     },
 }
@@ -332,9 +306,6 @@ pub enum Cap {
     Rigid,
     Regional,
 }
-
-/// The four raw words of an interned `StringToken`.
-pub type StrTag = [u64; 4];
 
 pub use crate::literal::{FloatLit, Integer};
 
@@ -382,19 +353,19 @@ pub fn float_path_segs(text: &str) -> Vec<u32> {
 /// grammar actions, not printed, and are correct by construction.
 #[derive(Clone, Debug)]
 pub struct Expr {
-    pub kind: Box<Kind>,
-    pub ty: Ty,
     /// The node's source span (`@start..end`), byte offsets into the owning
     /// item's file.
     pub span: Option<Span>,
+    pub ty: TyId,
+    pub kind: Box<Kind>,
 }
 
 impl Expr {
-    pub fn new(kind: Kind, ty: Ty) -> Expr {
+    pub fn new(kind: Kind, ty: TyId) -> Expr {
         Expr {
-            kind: Box::new(kind),
-            ty,
             span: None,
+            ty,
+            kind: Box::new(kind),
         }
     }
 
@@ -411,16 +382,17 @@ impl Expr {
 pub enum ConstValue {
     Scalar(crate::semi::const_eval::ConstScalar),
     Seq {
-        elem: Ty,
+        elem: TyId,
         elems: Vec<ConstValue>,
     },
     Record {
-        path: String,
+        path: NameId,
         variant: Option<usize>,
         fields: Vec<ConstValue>,
     },
 }
 
+/// The variants that HIR also has come first, in the order of HIR.
 #[derive(Clone, Debug)]
 pub enum Kind {
     Tuple(Vec<Expr>),
@@ -429,8 +401,8 @@ pub enum Kind {
     ConstBool(bool),
     /// A Unicode scalar value, stored as its 32-bit code point.
     ConstChar(u32),
-    /// An interned string literal, as its four raw `StringToken` words.
-    GlobalStr([u64; 4]),
+    /// An interned string literal.
+    GlobalStr(TokenId),
     ConstSeq(Vec<ConstValue>),
     Var(u32),
     Poison,
@@ -438,8 +410,8 @@ pub enum Kind {
     Not(Expr),
     Arith(Expr, ArithOp, Expr),
     Cmp(Expr, CmpOp, Expr),
-    Cast(Expr, Ty),
-    TypeOffset(Ty),
+    Cast(Expr, TyId),
+    TypeOffset(TyId),
     If(Expr, Expr, Expr),
     While {
         state: u32,
@@ -449,40 +421,17 @@ pub enum Kind {
     },
     RegionRun(Expr),
     Async {
-        captures: Vec<(u32, Ty)>,
+        captures: Vec<(u32, TyId)>,
         body: Expr,
     },
     Proj(Expr, Vec<u32>),
     Assign(Expr, u32, Expr),
-    Let {
-        var: u32,
-        name: String,
-        value: Expr,
-    },
     Seq(Vec<Expr>),
-    Launch {
-        symbol: String,
-        args: Vec<Expr>,
-    },
-    Call {
-        regional: bool,
-        symbol: String,
-        args: Vec<Expr>,
-    },
-    Ctor {
-        symbol: String,
-        args: Vec<Expr>,
-    },
-    Variant {
-        symbol: String,
-        variant: usize,
-        args: Vec<Expr>,
-    },
     NullableCall(Option<Expr>),
     /// `intrinsic#<family>#<name>#<imm>(args…)` — a `core::intrinsic` call.
     Intrinsic {
-        family: String,
-        name: String,
+        family: NameId,
+        name: NameId,
         imm: u32,
         args: Vec<Expr>,
     },
@@ -491,22 +440,45 @@ pub enum Kind {
         args: Vec<Expr>,
     },
     Closure {
-        captures: Vec<(u32, Ty)>,
-        params: Vec<(u32, Ty)>,
+        captures: Vec<(u32, TyId)>,
+        params: Vec<(u32, TyId)>,
         body: Expr,
     },
     /// `array#<op>(args…)` — a built-in array op; a `tabulate`/`fold`
     /// kernel closure is an ordinary argument.
     ArrayOp {
-        op: String,
+        op: NameId,
         args: Vec<Expr>,
     },
     /// `tensor#<op>(args…)` — a built-in tensor op.
     TensorOp {
-        op: String,
+        op: NameId,
         args: Vec<Expr>,
     },
     Match(Expr, Box<Tree>),
+    Let {
+        var: u32,
+        name: NameId,
+        value: Expr,
+    },
+    Launch {
+        symbol: NameId,
+        args: Vec<Expr>,
+    },
+    Call {
+        regional: bool,
+        symbol: NameId,
+        args: Vec<Expr>,
+    },
+    Ctor {
+        symbol: NameId,
+        args: Vec<Expr>,
+    },
+    Variant {
+        symbol: NameId,
+        variant: usize,
+        args: Vec<Expr>,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -578,7 +550,7 @@ pub enum Cases {
     },
     Ctor(Vec<Tree>),
     Str {
-        cases: Vec<([u64; 4], Tree)>,
+        cases: Vec<(TokenId, Tree)>,
         default: Box<Tree>,
     },
     Nullable {
@@ -602,7 +574,7 @@ pub enum Label {
     Int(Integer),
     Range(Range),
     Ctor(usize),
-    Str([u64; 4]),
+    Str(TokenId),
     Bool(bool),
     Char(u32),
     NonNull,
