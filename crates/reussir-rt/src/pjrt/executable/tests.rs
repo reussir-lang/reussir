@@ -727,3 +727,74 @@ fn compilation_identity_includes_specialization_and_donation_inputs() {
             .is_err()
     );
 }
+
+#[test]
+fn streaming_artifact_key_matches_serde_reference() {
+    use super::super::donation::{BufferFacts, donation_inputs as don};
+    use reussir_stablehlo::Argument as A;
+    #[derive(Serialize)]
+    enum RefArg<'a> {
+        Shape(&'a [i64]),
+        Constant(i64),
+    }
+    #[derive(Serialize)]
+    struct RefRecipe<'a> {
+        backend: &'a [u8; 32],
+        bytecode: &'a [u8; 32],
+        options: &'a [u8],
+        arguments: Vec<RefArg<'a>>,
+        donation: &'a DonationInputs,
+        output_count: usize,
+    }
+    let f = |h: &[usize], l, a| BufferFacts {
+        handles: h.to_vec(),
+        logical_bytes: l,
+        allocated_bytes: a,
+    };
+    let api = api();
+    let (c, _) = cache(&api, &cache_config(4), [0xab; 32]);
+    let digest = blake3::hash(b"parity-kernel");
+    let check = |opts: &[u8], args: &[A], d: &DonationInputs, outs: usize| {
+        let arguments = args
+            .iter()
+            .map(|a| match a {
+                A::Shape(s) => RefArg::Shape(s),
+                A::Constant(v) => RefArg::Constant(*v),
+            })
+            .collect();
+        let r = RefRecipe {
+            backend: &c.namespace,
+            bytecode: digest.as_bytes(),
+            options: opts,
+            arguments,
+            donation: d,
+            output_count: outs,
+        };
+        let exp = Key::from_serde("reussir-pjrt-executable-v1", &r).unwrap();
+        assert_eq!(c.artifact_key(digest, opts, args, d, outs).unwrap(), exp);
+    };
+    check(b"", &[], &don(&[], &[], &[], &[], &[], 0).unwrap(), 0);
+    let m = [
+        f(&[1, 2], 8192, 9000),
+        f(&[1, 2], 8192, 9000),
+        f(&[3, 2], 4096, 4096),
+    ];
+    let a = [
+        A::Constant(i64::MIN),
+        A::Shape(vec![]),
+        A::Shape(vec![4, 8, 16]),
+        A::Constant(i64::MAX),
+    ];
+    let dedup = don(&m, &[1, 0, 1], &[0, 0, 2], &[], &[], 4096).unwrap();
+    check(&[0x5a; 73], &a, &dedup, 2);
+    let d = [f(&[10, 11], 8192, 8192), f(&[12, 13], 4096, 8192)];
+    let aliased = don(&d, &[1, 1], &[0, 1], &[0, 1], &[[0, 1], [1, 0]], 0).unwrap();
+    check(b"opts", &a[1..3], &aliased, 2);
+    // Exceed KeyStorage inline capacity so the heap-spill path matches too.
+    let fs: Vec<_> = (1..=24)
+        .map(|i| f(&[i, i + 32], i as u64 * 4096, 8192))
+        .collect();
+    let map: Vec<u32> = (0..24).collect();
+    let many = don(&fs, &[1; 24], &map, &[0, 23], &[[0, 0], [23, 1]], 4096).unwrap();
+    check(&[0x3c; 300], &vec![A::Shape(vec![8, 16, 32]); 24], &many, 3);
+}

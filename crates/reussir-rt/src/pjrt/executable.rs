@@ -10,8 +10,9 @@ use super::{
     donation::DonationInputs,
     sys::*,
 };
-use compcache::{Key, NoExtraData, Produced, QuickCache, Store, StoreBuilder};
-use serde::Serialize;
+use compcache::{Key, KeyEncodeError, NoExtraData, Produced, QuickCache, Store, StoreBuilder};
+use serde::{Serialize, Serializer, ser::Impossible};
+use smallvec::SmallVec;
 use std::{
     path::Path,
     ptr::NonNull,
@@ -450,28 +451,31 @@ impl CompilationCache {
             Shape(&'a [i64]),
             Constant(i64),
         }
+        struct Args<'a>(&'a [reussir_stablehlo::Argument]);
+        impl Serialize for Args<'_> {
+            fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+                s.collect_seq(self.0.iter().map(|arg| match arg {
+                    reussir_stablehlo::Argument::Shape(d) => Argument::Shape(d),
+                    reussir_stablehlo::Argument::Constant(v) => Argument::Constant(*v),
+                }))
+            }
+        }
         #[derive(Serialize)]
         struct Recipe<'a> {
             backend: &'a [u8; 32],
             bytecode: &'a [u8; 32],
             options: &'a [u8],
-            arguments: Vec<Argument<'a>>,
+            arguments: Args<'a>,
             donation: &'a DonationInputs,
             output_count: usize,
         }
-        Key::from_serde(
+        stream_serde_key(
             "reussir-pjrt-executable-v1",
             &Recipe {
                 backend: &self.namespace,
                 bytecode: digest.as_bytes(),
                 options,
-                arguments: arguments
-                    .iter()
-                    .map(|arg| match arg {
-                        reussir_stablehlo::Argument::Shape(dims) => Argument::Shape(dims),
-                        reussir_stablehlo::Argument::Constant(value) => Argument::Constant(*value),
-                    })
-                    .collect(),
+                arguments: Args(arguments),
                 donation,
                 output_count,
             },
@@ -493,3 +497,103 @@ impl Drop for CompilationCache {
 
 #[cfg(test)]
 mod tests;
+
+type Res<T = ()> = std::result::Result<T, KeyEncodeError>;
+type Never = Impossible<(), KeyEncodeError>;
+type KeyStorage = SmallVec<[u8; 2048]>;
+type Fields = SmallVec<[(Str, usize, usize); 8]>;
+type Str = &'static str;
+
+// Hash a recipe in compcache/serde-key/v1 format using stack buffers.
+fn stream_serde_key(ns: &str, recipe: &impl Serialize) -> compcache::Result<Key> {
+    let mut buf = KeyStorage::new();
+    recipe.serialize(&mut KeyBuf(&mut buf))?;
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"compcache/serde-key/v1\0")
+        .update(&(ns.len() as u64).to_le_bytes())
+        .update(ns.as_bytes())
+        .update(&buf);
+    Ok(Key::from_bytes(*hash.finalize().as_bytes()))
+}
+struct KeyBuf<'a>(&'a mut KeyStorage);
+impl KeyBuf<'_> {
+    fn frame(&mut self, b: &[u8]) {
+        self.0.extend_from_slice(&(b.len() as u64).to_le_bytes());
+        self.0.extend_from_slice(b);
+    }
+}
+macro_rules! key_ser {
+    (@seq_impl $($t:ident),+) => { $(impl serde::ser::$t for &mut KeyBuf<'_> {
+        type Ok = (); type Error = KeyEncodeError;
+        fn serialize_element<T: Serialize + ?Sized>(&mut self, v: &T) -> Res { v.serialize(&mut **self) }
+        fn end(self) -> Res { self.0.push(0xff); Ok(()) }
+    })+ };
+    (@le $($m:ident($t:ty) => $b:literal),*) => { $(fn $m(self, v: $t) -> Res {
+        self.0.push($b); self.0.extend_from_slice(&v.to_le_bytes()); Ok(())
+    })* };
+    (@seq $($m:ident($t:ty) => $b:literal),*) => {
+        $(fn $m(self, _: $t) -> Res<Self> { self.0.push($b); Ok(self) })*
+    };
+    (@misc) => {
+        type Ok = (); type Error = KeyEncodeError;
+        type SerializeSeq = Self; type SerializeTuple = Self;
+        type SerializeTupleStruct = Never; type SerializeTupleVariant = Never;
+        type SerializeMap = Never; type SerializeStruct = StructEncoder<'a>;
+        type SerializeStructVariant = Never;
+        fn serialize_bool(self, v: bool) -> Res { self.0.extend_from_slice(&[0x01, u8::from(v)]); Ok(()) }
+        fn serialize_newtype_variant<T: Serialize + ?Sized>(self, _: Str, _: u32, v: Str, x: &T) -> Res {
+            self.0.push(0x17); self.frame(v.as_bytes()); x.serialize(self)
+        }
+        fn serialize_struct(self, _: Str, _: usize) -> Res<Self::SerializeStruct> {
+            Ok(StructEncoder(self.0, KeyStorage::new(), SmallVec::new()))
+        }
+        fn is_human_readable(&self) -> bool { false }
+    };
+    (@err $($m:ident $(<$g:ident>)? ($($t:ty),*) $(-> $r:ty)?);* $(;)?) => {
+        $(fn $m $(<$g: Serialize + ?Sized>)? (self $(, _: $t)*) -> Res<key_ser!(@r $($r)?)> {
+            Err(serde::ser::Error::custom("unsupported PJRT cache key value"))
+        })*
+    };
+    (@r) => { () }; (@r $r:ty) => { $r };
+}
+key_ser!(@seq_impl SerializeSeq, SerializeTuple);
+struct StructEncoder<'a>(&'a mut KeyStorage, KeyStorage, Fields);
+impl serde::ser::SerializeStruct for StructEncoder<'_> {
+    type Ok = ();
+    type Error = KeyEncodeError;
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, k: Str, v: &T) -> Res {
+        let start = self.1.len();
+        v.serialize(&mut KeyBuf(&mut self.1))?;
+        self.2.push((k, start, self.1.len()));
+        Ok(())
+    }
+    fn end(mut self) -> Res {
+        // Sort fields by their compcache/serde-key/v1 string encoding.
+        let f = &mut self.2;
+        f.sort_unstable_by_key(|&(k, _, _)| ((k.len() as u64).to_le_bytes(), k));
+        if f.windows(2).any(|p| p[0].0 == p[1].0) {
+            return Err(KeyEncodeError::DuplicateMapKey);
+        }
+        let mut out = KeyBuf(self.0);
+        out.0.push(0x25);
+        out.0.extend_from_slice(&(f.len() as u64).to_le_bytes());
+        for &(name, start, end) in f.iter() {
+            out.0.push(0x0f);
+            out.frame(name.as_bytes());
+            out.0.extend_from_slice(&self.1[start..end]);
+        }
+        Ok(())
+    }
+}
+impl<'a> Serializer for &'a mut KeyBuf<'_> {
+    key_ser!(@misc);
+    key_ser!(@le serialize_i8(i8) => 0x02, serialize_i16(i16) => 0x03, serialize_i32(i32) => 0x04,
+        serialize_i64(i64) => 0x05, serialize_i128(i128) => 0x06, serialize_u8(u8) => 0x07,
+        serialize_u16(u16) => 0x08, serialize_u32(u32) => 0x09, serialize_u64(u64) => 0x0a, serialize_u128(u128) => 0x0b);
+    key_ser!(@seq serialize_seq(Option<usize>) => 0x20, serialize_tuple(usize) => 0x21);
+    key_ser!(@err serialize_f32(f32); serialize_f64(f64); serialize_char(char); serialize_str(&str);
+        serialize_bytes(&[u8]); serialize_none(); serialize_some<T>(&T); serialize_unit();
+        serialize_unit_struct(Str); serialize_unit_variant(Str, u32, Str); serialize_newtype_struct<T>(Str, &T);
+        serialize_tuple_struct(Str, usize) -> Never; serialize_tuple_variant(Str, u32, Str, usize) -> Never;
+        serialize_map(Option<usize>) -> Never; serialize_struct_variant(Str, u32, Str, usize) -> Never);
+}
