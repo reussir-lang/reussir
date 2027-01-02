@@ -311,14 +311,28 @@ pub(crate) fn backend_module<'c>(
     }
     let optimize_ffi = !matches!(opt, OptLevel::None);
     tracing::debug!("gathering polymorphic FFI");
+    let paths = polyffi_paths(cli)?;
+    // MLIR drops warnings without a handler. Workers already collect them.
+    let warnings = (cli.codegen_units == 1).then(|| {
+        context.attach_diagnostic_handler(|diagnostic| {
+            if matches!(diagnostic.severity(), DiagnosticSeverity::Warning) {
+                eprint!("{diagnostic}");
+                return true;
+            }
+            false
+        })
+    });
     let prepared = LlvmLowering::prepare(
         module,
         machine.data_layout(),
         machine.triple(),
         optimize_ffi,
-        &polyffi_paths(cli)?,
-    )
-    .map_err(|e| format!("{name}: {e}"))?;
+        &paths,
+    );
+    if let Some(handler) = warnings {
+        context.detach_diagnostic_handler(handler);
+    }
+    let prepared = prepared.map_err(|e| format!("{name}: {e}"))?;
     tracing::debug!("running the MLIR lowering pipeline");
     pipeline::run_lowering_pipeline(context, module, &options)
         .map_err(|e| format!("lowering pipeline failed: {e:?}"))?;
