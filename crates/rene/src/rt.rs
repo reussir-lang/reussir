@@ -287,13 +287,12 @@ struct RuntimeRecipe<'a> {
 /// Acquire the globally shared runtime for this toolchain and target. The
 /// returned artifacts own its reader lease through every compiler and final linker.
 pub async fn prepare(
-    cache: &std::sync::Arc<crate::cache::Cache>,
+    execution: &crate::compile::Execution<'_>,
     dir: &BuildDir,
     requested_target: Option<&str>,
     linker: Option<&Path>,
     sanitizers: &[String],
     fuzzer: bool,
-    progress: &indicatif::MultiProgress,
 ) -> Result<RtArtifacts, Error> {
     let toolchain = Toolchain::resolve(requested_target).await?;
     let hash = bundle_hash();
@@ -326,11 +325,12 @@ pub async fn prepare(
                 .collect(),
         },
     )?;
-    let cache = std::sync::Arc::clone(cache);
+    let cache = std::sync::Arc::clone(execution.cache);
+    let jobserver = execution.pool.client();
     let linker = linker.map(Path::to_owned);
     let sanitizers = sanitizers.to_vec();
-    let progress = progress.clone();
-    let artifacts = compio::runtime::spawn_blocking(move || -> Result<RtArtifacts, Error> {
+    let progress = execution.progress.clone();
+    let bake = move || -> Result<RtArtifacts, Error> {
         let lease = cache
             .store
             .get_or_insert_runtime(key, &|directory: &Path| {
@@ -341,15 +341,14 @@ pub async fn prepare(
                     indicatif::ProgressBar::new_spinner().with_message("baking shared reussir-rt"),
                 );
                 bar.enable_steady_tick(Duration::from_millis(120));
-                let runtime =
-                    compio::runtime::Runtime::new().map_err(compcache::Error::producer)?;
-                let built = runtime.block_on(cargo_build(
+                let built = cargo_build(
+                    &jobserver,
                     &toolchain,
                     &src_dir,
                     linker.as_deref(),
                     &sanitizers,
                     fuzzer,
-                ));
+                );
                 bar.finish_and_clear();
                 progress.remove(&bar);
                 let (rlib, staticlib, deps_dirs) = built.map_err(compcache::Error::producer)?;
@@ -401,11 +400,17 @@ pub async fn prepare(
             .collect();
         record.lease = Some(std::sync::Arc::new(lease));
         Ok(record)
-    })
-    .await
-    .map_err(|_| Error::WorkerPanicked {
-        stage: "runtime cache",
-    })??;
+    };
+    let artifacts = execution
+        .pool
+        .run(move || async move {
+            compio::runtime::spawn_blocking(bake)
+                .await
+                .map_err(|_| Error::WorkerPanicked {
+                    stage: "runtime cache",
+                })?
+        })
+        .await?;
     let record = serde_json::to_string(&artifacts)?;
     dir.set_status(&[
         (&tables::rt_source_hash_key(&artifacts.target), &hash),
@@ -419,16 +424,17 @@ pub async fn prepare(
 
 /// Run `cargo build --release` in `src_dir`, reading the JSON message
 /// stream for the artifact locations (no directory guessing). The stream is
-/// parsed once cargo exits — live progress reaches the user through the
-/// inherited stderr regardless. Returns the runtime's (rlib, staticlib).
-async fn cargo_build(
+/// parsed once Cargo exits. Capture both streams while the progress bar runs.
+fn cargo_build(
+    jobserver: &jobserver::Client,
     toolchain: &Toolchain,
     src_dir: &Path,
     linker: Option<&Path>,
     sanitizers: &[String],
     fuzzer: bool,
 ) -> Result<(PathBuf, PathBuf, Vec<PathBuf>), Error> {
-    let mut cmd = compio::process::Command::new(&toolchain.cargo);
+    let mut cmd = std::process::Command::new(&toolchain.cargo);
+    jobserver.configure(&mut cmd);
     cmd.args([
         "build",
         "--release",
@@ -504,12 +510,7 @@ async fn cargo_build(
     // artifact locations, and cargo's human progress on stderr stays out of
     // the progress bars — replayed below only if the bake fails.
     let out = cmd
-        .stdout(Stdio::piped())
-        .expect("pipe stdout")
-        .stderr(Stdio::piped())
-        .expect("pipe stderr")
         .output()
-        .await
         .map_err(|source| Error::spawn(&toolchain.cargo, source))?;
 
     let mut rlib = None;

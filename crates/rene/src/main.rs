@@ -173,7 +173,7 @@ struct BuildArgs {
     #[arg(long)]
     linker: Option<PathBuf>,
 
-    /// How many compile processes may run at once (default: the machine's
+    /// How many build jobs may run at once (default: the machine's
     /// available parallelism).
     #[arg(short = 'j', long = "jobs")]
     jobs: Option<std::num::NonZeroUsize>,
@@ -226,7 +226,7 @@ struct CoverageArgs {
     #[arg(long)]
     linker: Option<PathBuf>,
 
-    /// How many compile processes may run at once, as for `rene build`.
+    /// How many build jobs may run at once, as for `rene build`.
     #[arg(short = 'j', long = "jobs")]
     jobs: Option<std::num::NonZeroUsize>,
 
@@ -490,18 +490,23 @@ async fn build_products(args: &BuildArgs, color: bool) -> Result<Vec<compile::Pr
         .as_deref()
         .or(profile.default_target_triple.as_deref());
     let cache = rene::cache::Cache::open()?;
+    let pool = pool::Pool::new(args.jobs).map_err(Error::Jobserver)?;
+    let execution = compile::Execution {
+        cache: &cache,
+        pool: &pool,
+        progress: &progress,
+    };
     // Each target group links the runtime bake matching its instrumentation,
     // so a selection of targets compiles against the same runtime as the
     // full build.
     let prepare_runtime = async |profile: &manifest::Profile| {
         rt::prepare(
-            &cache,
+            &execution,
             &dir,
             requested_target,
             bake_linker.as_deref(),
             &profile.sanitizers,
             profile.fuzzer == Some(true),
-            &progress,
         )
         .await
     };
@@ -520,9 +525,6 @@ async fn build_products(args: &BuildArgs, color: bool) -> Result<Vec<compile::Pr
         return Ok(Vec::new());
     }
 
-    // One pool for the whole build: `-j` admission over the main event
-    // loop, which monitors every child process.
-    let pool = pool::Pool::new(args.jobs).map_err(Error::Jobserver)?;
     let compiler = deps::compiler_id();
 
     let mut products = Vec::new();
@@ -557,11 +559,7 @@ async fn build_products(args: &BuildArgs, color: bool) -> Result<Vec<compile::Pr
                 token_reuse_remarks: args.token_reuse_remarks,
                 color,
             },
-            &compile::Execution {
-                cache: &cache,
-                pool: &pool,
-                progress: &progress,
-            },
+            &execution,
         )
         .await?;
         if graph.nodes.len() > 1 {
@@ -599,11 +597,7 @@ async fn build_products(args: &BuildArgs, color: bool) -> Result<Vec<compile::Pr
                 color,
             },
             &graph,
-            &compile::Execution {
-                cache: &cache,
-                pool: &pool,
-                progress: &progress,
-            },
+            &execution,
         )
         .await?;
         products.extend(built_products);

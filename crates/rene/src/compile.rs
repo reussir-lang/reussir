@@ -250,16 +250,15 @@ pub async fn build(
     // Every child owns a private stderr pipe. Wait for all jobs, then replay
     // each complete diagnostic block in declaration order: target compiles
     // remain concurrent, but their ANSI escape sequences can never interleave.
-    let completed =
-        futures_util::future::join_all(invocations.into_iter().map(|(invocation, bar)| {
-            execution.pool.run(move || async move {
-                let result = invocation.run().await;
-                bar.finish_and_clear();
-                execution.progress.remove(&bar);
-                result
-            })
-        }))
-        .await;
+    let completed = futures_util::future::join_all(invocations.into_iter().map(
+        |(invocation, bar)| async move {
+            let result = execution.pool.run(move || invocation.run()).await;
+            bar.finish_and_clear();
+            execution.progress.remove(&bar);
+            result
+        },
+    ))
+    .await;
     let mut failure = None;
     for result in completed {
         if let Err(error) =

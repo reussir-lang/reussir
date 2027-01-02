@@ -190,38 +190,71 @@ fn compile_units(
             let _ = report.send((index, text, result));
         }
     };
-    if workers == 1 {
-        work(None);
-    } else {
-        let client = jobserver
-            .map_or_else(|| Client::new(workers - 1), Ok)
-            .map_err(|e| format!("cannot create a jobserver: {e}"))?;
-        std::thread::scope(|scope| {
-            let (sender, tokens) = std::sync::mpsc::channel();
-            let helper = client.into_helper_thread(move |token| {
-                let _ = sender.send(token);
-            })?;
-            (1..workers).for_each(|_| helper.request_token());
-            let work = &work;
-            scope.spawn(move || {
-                for token in tokens.into_iter().flatten() {
-                    let _ = std::thread::Builder::new()
-                        .stack_size(8 * 1024 * 1024)
-                        .spawn_scoped(scope, move || work(Some(token)));
-                }
-            });
-            work(None);
-            Ok(())
-        })
-        .map_err(|e: std::io::Error| format!("cannot start codegen workers: {e}"))?;
-    }
+    tracing::debug!(
+        workers,
+        inherited = jobserver.is_some(),
+        "codegen jobserver"
+    );
+    let scheduled = run_workers(workers, jobserver, work);
     let mut results: Vec<_> = results.drain().collect();
     results.sort_by_key(|&(index, ..)| index);
     for (_, text, result) in results {
         eprint!("{text}");
         result?;
     }
-    Ok(())
+    scheduled.map_err(|e| format!("cannot start codegen workers: {e}"))
+}
+
+fn run_workers(
+    workers: usize,
+    jobserver: Option<Client>,
+    work: impl Fn(Option<Acquired>) + Sync,
+) -> std::io::Result<()> {
+    if workers <= 1 {
+        work(None);
+        return Ok(());
+    }
+    let client = jobserver.map_or_else(|| Client::new(workers - 1), Ok)?;
+    std::thread::scope(|scope| {
+        let (sender, tokens) = std::sync::mpsc::channel();
+        let helper = client.into_helper_thread(move |token| {
+            let _ = sender.send(token);
+        })?;
+        let work = &work;
+        let launcher = std::thread::Builder::new().spawn_scoped(scope, move || {
+            for token in tokens {
+                let token = token?;
+                tracing::debug!("acquired codegen worker token");
+                std::thread::Builder::new()
+                    .stack_size(8 * 1024 * 1024)
+                    .spawn_scoped(scope, move || work(Some(token)))?;
+            }
+            Ok(())
+        })?;
+        (1..workers).for_each(|_| helper.request_token());
+        work(None);
+        // Cancel pending requests before we wait for the launcher. Other
+        // compiler processes can still hold all the tokens.
+        drop(helper);
+        launcher
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+#[test]
+fn extra_worker_borrows_the_parent_token() {
+    let parent = Client::new(1).unwrap();
+    let (send, recv) = flume::bounded(1);
+    run_workers(2, Some(parent.clone()), |token| {
+        if token.is_some() {
+            send.send(parent.available().unwrap()).unwrap();
+        } else {
+            assert_eq!(recv.recv_timeout(std::time::Duration::from_secs(10)), Ok(0));
+        }
+    })
+    .unwrap();
+    assert_eq!(parent.available().unwrap(), 1);
 }
 
 #[allow(clippy::too_many_arguments)]

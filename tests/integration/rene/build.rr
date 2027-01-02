@@ -10,6 +10,7 @@
 // — both places where rustc's discovery, under a vcvars shell whose PATH
 // carries Git-for-Windows' coreutils `link`, would resolve the wrong tool.
 
+// RUN: rm -rf %t.bdir
 // RUN: %rene build --manifest-path %S/build/rene.ncl --build-dir %t.bdir %rrc_linker > %t.listing
 // RUN: %FileCheck %s --check-prefix=LISTING < %t.listing
 
@@ -46,10 +47,11 @@
 // REMARK-PLAN: "--token-reuse-remarks",
 // REMARK-PLAN: "{{.*}}demo{{.*}}.token-reuse.json",
 
-// A profile builds into its own directory with its own knobs (`release`
-// here also refines the built-in with the manifest's `codegen_units = 2`,
-// exercising the multi-unit link under rene).
-// RUN: %rene build --manifest-path %S/build/rene.ncl --build-dir %t.bdir --profile release %rrc_linker | %FileCheck %s --check-prefix=RELEASE
+// The release profile has two units. With one job, rrc holds the only
+// token and must finish both units without starting an extra worker.
+// RUN: %rene -v build -j 1 --manifest-path %S/build/rene.ncl --build-dir %t.bdir --profile release %rrc_linker 2> %t.jobs | %FileCheck %s --check-prefix=RELEASE
+// RUN: %FileCheck %s --check-prefix=JOBS --implicit-check-not="acquired codegen worker token" < %t.jobs
+// JOBS: codegen jobserver{{.*}}inherited=true
 // RUN: %t.bdir/release/demo%exe_ext
 
 // RELEASE: {{[/\\]}}release{{[/\\]}}demo
