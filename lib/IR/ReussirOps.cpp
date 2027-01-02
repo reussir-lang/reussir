@@ -4981,7 +4981,7 @@ gatherCompiledModules(mlir::ModuleOp moduleOp, llvm::LLVMContext &context,
     if (retriple)
       parsedModule->setTargetTriple(triple);
     // Link into final module
-    if (!finalModule) {
+    if (!linker) {
       // First module becomes the base
       finalModule = std::move(parsedModule);
       linker.emplace(*finalModule);
@@ -4990,7 +4990,7 @@ gatherCompiledModules(mlir::ModuleOp moduleOp, llvm::LLVMContext &context,
       // handler exits the process before the driver can report the unit.
       auto callback = context.getDiagnosticHandlerCallBack();
       auto *opaque = context.getDiagnosticContext();
-      auto restore = llvm::make_scope_exit(
+      llvm::scope_exit restore(
           [&] { context.setDiagnosticHandlerCallBack(callback, opaque); });
       context.setDiagnosticHandlerCallBack(
           [](const llvm::DiagnosticInfo *info, void *opaque) {
