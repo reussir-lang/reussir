@@ -52,58 +52,10 @@ impl<'tcx> FreshSubstitution<'_, '_, '_, 'tcx> {
         if let Some(&mapped) = self.mapped.get(&template) {
             return mapped;
         }
-        let tcx = self.tcx;
         let mapped = match *template.kind() {
             TyKind::Generic(generic) => self.generics.get(&generic).copied().unwrap_or(template),
             TyKind::Hole(_) => self.infer.new_hole_ty(),
-            TyKind::Assoc {
-                trait_def,
-                name,
-                args,
-            } => {
-                let args: Vec<_> = args.iter().map(|&ty| self.ty(ty)).collect();
-                tcx.mk_assoc(trait_def, name, &args)
-            }
-            TyKind::Record { def, args, flex } => {
-                let args: Vec<_> = args.iter().map(|&ty| self.ty(ty)).collect();
-                tcx.mk_record(def, &args, flex)
-            }
-            TyKind::Closure { params, ret } => {
-                let params: Vec<_> = params.iter().map(|&ty| self.ty(ty)).collect();
-                tcx.mk_closure(&params, self.ty(ret))
-            }
-            TyKind::Nullable(inner) => tcx.mk_nullable(self.ty(inner)),
-            TyKind::Arc(inner) => tcx.mk_arc(self.ty(inner)),
-            TyKind::ConstSeq(elem) => tcx.mk_const_seq(self.ty(elem)),
-            TyKind::Cell { elem, kind } => tcx.mk_cell(self.ty(elem), kind),
-            TyKind::Ptr { space, kind } => tcx.mk_ptr(self.ty(space), kind),
-            TyKind::Array { elem, dims } => tcx.mk_array(self.ty(elem), dims),
-            TyKind::Tensor { elem, dims } => tcx.mk_tensor(self.ty(elem), dims),
-            TyKind::DevArray {
-                elem,
-                dims,
-                placement,
-            } => tcx.mk_devarray(self.ty(elem), dims, Some(self.ty(placement))),
-            TyKind::Tuple(fields) => {
-                let fields: Vec<_> = fields.iter().map(|&ty| self.ty(ty)).collect();
-                tcx.mk_tuple(&fields)
-            }
-            TyKind::Future(fields) => {
-                let fields: Vec<_> = fields.iter().map(|&ty| self.ty(ty)).collect();
-                tcx.mk_future(&fields)
-            }
-            TyKind::Token
-            | TyKind::DefaultPlacement
-            | TyKind::GenericAddrSpace
-            | TyKind::Simd { .. }
-            | TyKind::Int(_)
-            | TyKind::BigInt(_)
-            | TyKind::Fp(_)
-            | TyKind::Bool
-            | TyKind::Str
-            | TyKind::Char
-            | TyKind::Unit
-            | TyKind::Bottom => template,
+            _ => template.map_children(self.tcx, |child| self.ty(child)),
         };
         self.mapped.insert(template, mapped);
         mapped
@@ -133,6 +85,8 @@ mod tests {
                 tcx.mk_tensor(template_hole, &[2]),
                 tcx.mk_record(DefId(9), &[template_hole, g], Flexivity::Irrelevant),
                 tcx.mk_generic(missing),
+                tcx.mk_simd(template_hole, &[4], true),
+                tcx.mk_simd(g, &[4], false),
             ]);
             let summary = Summary {
                 def: DefId(1),
@@ -192,6 +146,8 @@ mod tests {
             );
             assert_ne!(fields[7], fresh);
             assert_ne!(fields[7], caller);
+            assert_eq!(fields[8], tcx.mk_simd(fresh, &[4], true));
+            assert_eq!(fields[9], tcx.mk_simd(caller, &[4], false));
             infer.unify(fresh, tcx.mk_bool()).unwrap();
             assert_eq!(infer.resolve(caller), caller);
         });

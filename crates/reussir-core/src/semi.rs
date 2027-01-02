@@ -815,6 +815,20 @@ mod tests {
     }
 
     #[test]
+    fn rejects_a_private_constant_sequence_element_once_per_signature() {
+        let reports = reports_of(
+            "struct [value] Hidden { x: i64 }\n\
+             pub fn keep(xs: ConstSeq<Hidden>) -> ConstSeq<Hidden> { xs }",
+        );
+        assert_eq!(reports.len(), 1, "{reports:#?}");
+        assert!(
+            reports[0]
+                .message
+                .contains("private record `Hidden` in the public interface of `pub fn keep`")
+        );
+    }
+
+    #[test]
     fn rejects_invalid_transform_anchors() {
         let reports = reports_of(
             "#[transform_anchor(argument)] fn with_arg() {}\n\

@@ -69,34 +69,11 @@ pub trait SyncEnv<'tcx> {
 /// [`SyncEnv::member_record_defs`] implementations: the def-level reference
 /// graph the recursive-group computation walks.
 pub fn collect_record_defs<'tcx>(ty: Ty<'tcx>, out: &mut Vec<DefId>) {
-    match *ty.kind() {
-        TyKind::Record { def, args, .. } => {
+    ty.walk(&mut |t| {
+        if let TyKind::Record { def, .. } = *t.kind() {
             out.push(def);
-            for &arg in args {
-                collect_record_defs(arg, out);
-            }
         }
-        TyKind::Arc(inner) | TyKind::Nullable(inner) => collect_record_defs(inner, out),
-        TyKind::DevArray {
-            elem, placement, ..
-        } => {
-            collect_record_defs(elem, out);
-            collect_record_defs(placement, out);
-        }
-        TyKind::Future(ps) | TyKind::Tuple(ps) => {
-            ps.iter().for_each(|&p| collect_record_defs(p, out))
-        }
-        TyKind::Cell { elem, .. } | TyKind::Array { elem, .. } | TyKind::Tensor { elem, .. } => {
-            collect_record_defs(elem, out)
-        }
-        TyKind::Closure { params, ret } => {
-            for &p in params {
-                collect_record_defs(p, out);
-            }
-            collect_record_defs(ret, out);
-        }
-        _ => {}
-    }
+    });
 }
 
 /// The recursive group of `root`: every def `D` such that `root` reaches `D`
