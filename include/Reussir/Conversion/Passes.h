@@ -27,6 +27,7 @@ class Module;
 } // namespace llvm
 
 namespace reussir {
+class SharedPolyffiCache;
 #define GEN_PASS_DECL
 #include "Reussir/Conversion/Passes.h.inc"
 
@@ -40,13 +41,14 @@ namespace reussir {
 // the package search directories explicitly (see `findRustCompiler` /
 // `findRustCompilerDeps` for the fallback discovery). A non-empty
 // `targetTriple` is passed to the texture compiler as `rustc --target`.
+// Modules that compile at the same time can share one `cache`. Without it, the
+// call opens a store of its own.
 //
 //===----------------------------------------------------------------------===//
-mlir::LogicalResult
-compilePolymorphicFFI(mlir::ModuleOp moduleOp, bool optimized = false,
-                      llvm::StringRef rustPath = {},
-                      llvm::ArrayRef<llvm::StringRef> libDirs = {},
-                      llvm::StringRef targetTriple = {});
+mlir::LogicalResult compilePolymorphicFFI(
+    mlir::ModuleOp moduleOp, bool optimized = false,
+    llvm::StringRef rustPath = {}, llvm::ArrayRef<llvm::StringRef> libDirs = {},
+    llvm::StringRef targetTriple = {}, SharedPolyffiCache *cache = nullptr);
 
 //===----------------------------------------------------------------------===//
 // Variant debug-info fixup (post-translation)

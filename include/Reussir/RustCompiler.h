@@ -22,6 +22,7 @@
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/raw_ostream.h>
 #include <memory>
+#include <mutex>
 #include <string>
 
 struct ReussirPolyffiCache;
@@ -34,6 +35,19 @@ struct PolyffiCacheCloser {
 using PolyffiCache = std::unique_ptr<ReussirPolyffiCache, PolyffiCacheCloser>;
 /// Open the store. Send failures to the caller's diagnostic stream.
 PolyffiCache openPolyffiCache(llvm::raw_ostream &diagnostics = llvm::errs());
+/// One store for all modules of a compilation. The first request opens it.
+/// Several threads can use it at the same time.
+class SharedPolyffiCache {
+public:
+  /// If the store cannot be opened, each caller gets the message. The messages
+  /// of a module then do not depend on the order of the threads.
+  const PolyffiCache &get(llvm::raw_ostream &diagnostics);
+
+private:
+  std::once_flag opened;
+  PolyffiCache cache;
+  std::string failure;
+};
 /// Locate the `rustc` used to compile FFI textures. A non-empty `preferred`
 /// path (an explicit `--polyffi-rust-path` threaded down from the driver) is
 /// returned verbatim; otherwise the `REUSSIR_RUSTC` environment variable and

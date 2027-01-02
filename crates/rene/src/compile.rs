@@ -17,7 +17,7 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
+use std::process::ExitStatus;
 use std::time::Duration;
 
 use indicatif::{MultiProgress, ProgressBar};
@@ -243,7 +243,7 @@ pub async fn build(
         );
         bar.enable_steady_tick(Duration::from_millis(120));
         invocations.push((
-            Invocation::from_planned(command, &rt.rustc, opts.color),
+            Invocation::from_planned(command, &rt.rustc, opts.color, execution.pool.client()),
             bar,
         ));
     }
@@ -252,14 +252,12 @@ pub async fn build(
     // remain concurrent, but their ANSI escape sequences can never interleave.
     let completed =
         futures_util::future::join_all(invocations.into_iter().map(|(invocation, bar)| {
-            execution
-                .pool
-                .run_compiler(opts.profile.codegen_units, move |workers| async move {
-                    let result = invocation.with_workers(workers).run().await;
-                    bar.finish_and_clear();
-                    execution.progress.remove(&bar);
-                    result
-                })
+            execution.pool.run(move || async move {
+                let result = invocation.run().await;
+                bar.finish_and_clear();
+                execution.progress.remove(&bar);
+                result
+            })
         }))
         .await;
     let mut failure = None;
@@ -366,29 +364,30 @@ pub(crate) struct Invocation {
     /// The parent terminal's resolved color policy. The child writes to a
     /// pipe, so `auto` inside rrc would otherwise discard styling.
     color: bool,
+    /// The child takes the tokens of its further workers from it.
+    jobserver: jobserver::Client,
     /// Own input leases until the subprocess finishes, independently of its caller.
     _leases: Vec<std::sync::Arc<compcache::RuntimeLease>>,
 }
 
 impl Invocation {
-    /// The scheduler sets the worker limit after it selects the cache key.
-    pub(crate) fn with_workers(mut self, workers: usize) -> Self {
-        self.envs
-            .push(("REUSSIR_CODEGEN_WORKERS", workers.to_string().into()));
-        self
-    }
-
     /// The directory-cache producer is synchronous and runs off the event
     /// loop. Keep its invocation and diagnostic contract identical to `run`.
     pub(crate) fn run_blocking(self) -> Result<CompletedInvocation, Error> {
         let mut cmd = std::process::Command::new(&self.program);
         cmd.args(&self.args);
+        // A verbose `rene` runs a verbose `rrc`; its DEBUG phase events join
+        // the same private diagnostic block and are replayed intact.
         if tracing::enabled!(tracing::Level::DEBUG) {
             cmd.arg("-v");
         }
         for (key, value) in &self.envs {
             cmd.env(key, value);
         }
+        self.jobserver.configure(&mut cmd);
+        // rrc sees a pipe here, so carry the already-resolved parent policy
+        // explicitly. This preserves terminal color without leaking escapes
+        // into redirected logs.
         let output = cmd
             .args(["--color", if self.color { "always" } else { "never" }])
             .output()
@@ -406,6 +405,7 @@ impl Invocation {
         command: plan::PlannedCommand,
         rustc: &Path,
         color: bool,
+        jobserver: jobserver::Client,
     ) -> Invocation {
         Invocation {
             program: deps::resolve_rrc(),
@@ -415,6 +415,7 @@ impl Invocation {
             envs: vec![("REUSSIR_RUSTC", rustc.into())],
             out: command.out,
             color,
+            jobserver,
             _leases: command.leases,
         }
     }
@@ -423,32 +424,9 @@ impl Invocation {
     /// its diagnostics private until the scheduler can replay them as one
     /// indivisible block.
     pub(crate) async fn run(self) -> Result<CompletedInvocation, Error> {
-        let mut cmd = compio::process::Command::new(&self.program);
-        cmd.args(&self.args);
-        // A verbose `rene` runs a verbose `rrc`; its DEBUG phase events join
-        // the same private diagnostic block and are replayed intact.
-        if tracing::enabled!(tracing::Level::DEBUG) {
-            cmd.arg("-v");
-        }
-        for (key, value) in &self.envs {
-            cmd.env(key, value);
-        }
-        // rrc sees a pipe here, so carry the already-resolved parent policy
-        // explicitly. This preserves terminal color without leaking escapes
-        // into redirected logs.
-        cmd.arg("--color")
-            .arg(if self.color { "always" } else { "never" });
-        let output = cmd
-            .stderr(Stdio::piped())
-            .expect("pipe rrc stderr")
-            .output()
+        compio::runtime::spawn_blocking(move || self.run_blocking())
             .await
-            .map_err(|source| Error::spawn(&self.program, source))?;
-        Ok(CompletedInvocation {
-            status: output.status,
-            diagnostics: output.stderr,
-            out: self.out,
-        })
+            .map_err(|_| Error::WorkerPanicked { stage: "compiler" })?
     }
 }
 

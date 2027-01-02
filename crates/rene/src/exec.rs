@@ -232,10 +232,11 @@ async fn build_node(
         let progress = progress.clone();
         let color = opts.color;
         let cache = std::sync::Arc::clone(cache);
+        let jobserver = pool.client();
         let (artifacts, produced) = pool
-            .run_compiler(opts.profile.codegen_units, move |workers| async move {
+            .run(move || async move {
                 compio::runtime::spawn_blocking(move || {
-                    request.acquire(cache, color, &progress, workers)
+                    request.acquire(cache, color, &progress, jobserver)
                 })
                 .await
                 .map_err(|_| Error::WorkerPanicked {
@@ -253,15 +254,9 @@ async fn build_node(
         built = true;
         for command in commands {
             bar.set_message(format!("{name}: {}", command.emit));
-            let units = if command.emit == "rri" {
-                None
-            } else {
-                opts.profile.codegen_units
-            };
-            let invocation = compile::Invocation::from_planned(command, &rt.rustc, opts.color);
-            let completed = pool
-                .run_compiler(units, move |workers| invocation.with_workers(workers).run())
-                .await?;
+            let invocation =
+                compile::Invocation::from_planned(command, &rt.rustc, opts.color, pool.client());
+            let completed = pool.run(move || invocation.run()).await?;
             // Clear/redraw every active bar around the indivisible diagnostic
             // block. `suspend` also serializes these callbacks on the scheduler.
             progress.suspend(|| completed.report())?;

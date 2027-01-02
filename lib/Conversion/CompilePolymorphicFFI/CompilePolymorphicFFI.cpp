@@ -132,8 +132,8 @@ static void formatInto(mlir::ModuleOp moduleOp, llvm::raw_ostream &os,
             os << "        unsafe { raw_data.assume_init() }\n";
             os << "    }\n";
             os << "}\n";
-            // clang-format on
-            emitOwnershipAcquisitionFuncIfNotExists(moduleOp, ty, builder);
+          // clang-format on
+          emitOwnershipAcquisitionFuncIfNotExists(moduleOp, ty, builder);
         }
       })
       .Default([](mlir::Type) {
@@ -215,7 +215,7 @@ mlir::LogicalResult
 compilePolymorphicFFI(mlir::ModuleOp moduleOp, bool optimized,
                       llvm::StringRef rustPath,
                       llvm::ArrayRef<llvm::StringRef> libDirs,
-                      llvm::StringRef targetTriple) {
+                      llvm::StringRef targetTriple, SharedPolyffiCache *cache) {
   llvm::LLVMContext context;
   llvm::SmallVector<ReussirPolyFFIOp> uncompiledOps;
   moduleOp.walk([&](ReussirPolyFFIOp op) {
@@ -240,18 +240,18 @@ compilePolymorphicFFI(mlir::ModuleOp moduleOp, bool optimized,
     additionalArgs.push_back(targetTriple);
   }
 
-  // One store for the module's textures: an open checks and syncs the whole
-  // database.
+  // One store for all textures: an open checks and syncs the whole database.
   std::string messages;
   llvm::raw_string_ostream diagnostics(messages);
-  PolyffiCache cache;
+  SharedPolyffiCache ownCache;
+  const PolyffiCache *store = nullptr;
   if (!uncompiledOps.empty())
-    cache = openPolyffiCache(diagnostics);
+    store = &(cache ? *cache : ownCache).get(diagnostics);
   for (ReussirPolyFFIOp op : uncompiledOps) {
     std::string monomorphized = monomorphize(moduleOp, op);
     std::unique_ptr<llvm::MemoryBuffer> bitcode =
         compileRustSourceToBitcode(context, monomorphized, additionalArgs,
-                                   rustPath, libDirs, &cache, diagnostics);
+                                   rustPath, libDirs, store, diagnostics);
     if (!bitcode)
       return mlir::emitError(op.getLoc()) << "Rust compilation failed\n"
                                           << messages;

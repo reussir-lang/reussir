@@ -53,14 +53,16 @@ use stage::{Lto, SanitizerCli, Stage, VariantEncoding, is_compressed_name};
 /// exports, and skips the executable's entry-point pre-check.
 type ExportSurface = Option<Vec<String>>;
 
-enum Produced<'c> {
+enum Produced {
     Text(String),
-    Module(Module<'c>, ExportSurface),
-    /// One module per codegen unit (`--codegen-units` > 1), in unit order.
+    /// One module for each codegen unit, in unit order.
     Units(Vec<frontend::Unit>, ExportSurface),
 }
 
 pub fn main() -> ExitCode {
+    // SAFETY: This process has opened no file yet, so the file descriptors
+    // that the environment names belong to the jobserver.
+    let jobserver = unsafe { jobserver::Client::from_env() };
     // `palc` surfaces `--help` as a parse *error* rendered to stderr with a
     // non-zero exit. Restore the usual CLI convention: help goes to stdout and
     // exits 0 (a `--help | grep …` pipeline must not fail). Other parse errors
@@ -79,7 +81,7 @@ pub fn main() -> ExitCode {
         },
     };
     init_tracing(cli.verbose, cli.use_color());
-    match run(&cli) {
+    match run(&cli, jobserver) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(message) => {
@@ -99,7 +101,7 @@ enum PackageRoot {
     File(PathBuf),
 }
 
-fn run(cli: &Cli) -> Result<bool, String> {
+fn run(cli: &Cli, jobserver: Option<jobserver::Client>) -> Result<bool, String> {
     let package = match (&cli.package_root, &cli.package_name, &cli.input) {
         (Some(_), None, _) => return Err("--package-root requires --package-name".into()),
         (Some(_), Some(_), Some(_)) => {
@@ -318,9 +320,8 @@ fn run(cli: &Cli) -> Result<bool, String> {
                 Err(msg) => return Err(msg),
             };
         let name = pkg.cache.name(FileId::ROOT).to_owned();
-        let context = cli.context();
         let produced = match in_arena(|tcx| {
-            frontend_package(&context, tcx, target, &mut pkg, &pkg_name, &interner, cli)
+            frontend_package(tcx, target, &mut pkg, &pkg_name, &interner, cli)
         }) {
             Ok(produced) => produced,
             Err(msg) if msg.is_empty() => return Ok(false),
@@ -328,7 +329,7 @@ fn run(cli: &Cli) -> Result<bool, String> {
         };
         return backend(
             cli,
-            &context,
+            jobserver,
             produced,
             target,
             opt,
@@ -419,14 +420,17 @@ fn run(cli: &Cli) -> Result<bool, String> {
         return Ok(true);
     }
 
-    let context = cli.context();
     // Front leg: reach an MLIR module (or a text dump for `hir`/`mir`). A `.mlir`
     // input parses directly; source/`.hir`/`.mir` run the frontend in the arena.
     let produced = match input_stage {
-        Stage::Mlir => Module::parse(&context, source)
-            .map(|module| Produced::Module(module, None))
-            .ok_or_else(|| format!("{name}: failed to parse MLIR module"))?,
-        _ => match in_arena(|tcx| frontend(&context, tcx, input_stage, target, &input, cli)) {
+        Stage::Mlir => {
+            let unit = frontend::Unit::new(cli.context(), |context| {
+                Module::parse(context, source)
+                    .ok_or_else(|| format!("{name}: failed to parse MLIR module"))
+            })?;
+            Produced::Units(vec![unit], None)
+        }
+        _ => match in_arena(|tcx| frontend(tcx, input_stage, target, &input, cli)) {
             Ok(produced) => produced,
             Err(msg) if msg.is_empty() => return Ok(false),
             Err(msg) => return Err(msg),
@@ -434,7 +438,7 @@ fn run(cli: &Cli) -> Result<bool, String> {
     };
     backend(
         cli,
-        &context,
+        jobserver,
         produced,
         target,
         opt,

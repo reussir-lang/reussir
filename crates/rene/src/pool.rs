@@ -1,41 +1,53 @@
 //! The process pool: `-j` admission for the build's child processes, all
 //! monitored by the single main event loop.
 //!
-//! There are no worker threads. Child processes are external work — one
-//! completion-based runtime drives any number of them concurrently — so the
-//! pool reduces to the admission bound: a semaphore whose permit is held
-//! from spawn to completion, keeping at most `jobs` processes in flight at
-//! once. A compiler can reserve extra permits for codegen workers.
-//! Concurrency comes from the callers awaiting several [`Pool::run`]s
-//! at a time (`join_all`, the ready-queue pipeline); the permit only bounds
-//! how many are past admission.
+//! The `-j` limit is a jobserver with `jobs` tokens. A task holds one token
+//! from start to completion, so at most `jobs` tasks run at once. A compiler
+//! process inherits the jobserver. It takes one more token for each codegen
+//! worker that it adds, and gives the token back when that worker ends.
 //!
-//! Everything therefore stays on the thread that created the runtime:
-//! futures never cross threads, and no cross-thread wakeup is needed for a
-//! build to make progress.
+//! Concurrency comes from the callers that await several [`Pool::run`]s at a
+//! time (`join_all`, the ready-queue pipeline). The tokens only limit how many
+//! run. Futures stay on the thread that created the runtime. A helper thread
+//! waits for the tokens and wakes the tasks in admission order.
 
 use std::future::Future;
 use std::num::NonZeroUsize;
+use std::sync::mpsc;
 
-use async_lock::Semaphore;
+use futures_channel::oneshot;
+use jobserver::{Acquired, Client, HelperThread};
 
-/// A `-j` admission bound over the main event loop.
+type Token = std::io::Result<Acquired>;
+
+/// The `-j` tokens of the build. Child processes inherit the same jobserver.
 pub struct Pool {
-    permits: Semaphore,
+    client: Client,
+    helper: HelperThread,
+    /// The tasks that wait for a token, in admission order.
+    waiting: mpsc::Sender<oneshot::Sender<Token>>,
     jobs: NonZeroUsize,
 }
 
 impl Pool {
     /// Create the pool with an admission bound of `jobs` (default: the
     /// machine's available parallelism).
-    pub fn new(jobs: Option<NonZeroUsize>) -> Self {
+    pub fn new(jobs: Option<NonZeroUsize>) -> std::io::Result<Self> {
         let jobs = jobs
             .or_else(|| std::thread::available_parallelism().ok())
             .unwrap_or(NonZeroUsize::MIN);
-        Pool {
-            permits: Semaphore::new(jobs.get()),
+        let client = Client::new(jobs.get())?;
+        let (waiting, tasks) = mpsc::channel::<oneshot::Sender<Token>>();
+        let helper = client.clone().into_helper_thread(move |token| {
+            // A task that is gone gives its token back.
+            let _ = tasks.recv().map(|task| task.send(token));
+        })?;
+        Ok(Pool {
+            client,
+            helper,
+            waiting,
             jobs,
-        }
+        })
     }
 
     /// The admission bound (`-j`).
@@ -43,21 +55,12 @@ impl Pool {
         self.jobs
     }
 
-    /// Reserve one permit, then take only available permits for other units.
-    /// Waiting for more permits here can deadlock two compilers.
-    pub(crate) async fn run_compiler<F, Fut, R>(&self, units: Option<u32>, task: F) -> R
-    where
-        F: FnOnce(usize) -> Fut,
-        Fut: Future<Output = R>,
-    {
-        let _permit = self.permits.acquire().await;
-        let extra: Vec<_> = (1..units.unwrap_or(1))
-            .map_while(|_| self.permits.try_acquire())
-            .collect();
-        task(1 + extra.len()).await
+    /// The jobserver that a child process inherits.
+    pub(crate) fn client(&self) -> Client {
+        self.client.clone()
     }
 
-    /// Run one task under a `-j` permit: acquired before the task starts,
+    /// Run one task under a `-j` token: acquired before the task starts,
     /// held until its future completes. The future runs on the caller's own
     /// runtime.
     pub async fn run<F, Fut, R>(&self, task: F) -> R
@@ -65,7 +68,10 @@ impl Pool {
         F: FnOnce() -> Fut,
         Fut: Future<Output = R>,
     {
-        let _permit = self.permits.acquire().await;
+        let (task_token, token) = oneshot::channel();
+        let _ = self.waiting.send(task_token);
+        self.helper.request_token();
+        let _token = token.await;
         task().await
     }
 }
@@ -83,32 +89,11 @@ mod tests {
             .block_on(fut)
     }
 
-    #[test]
-    fn compilers_share_the_job_limit() {
-        block_on(async {
-            let pool = Pool::new(NonZeroUsize::new(3));
-            let pool = &pool;
-            pool.run_compiler(Some(2), |workers| async move {
-                assert_eq!(workers, 2);
-                pool.run_compiler(Some(8), |workers| async move {
-                    assert_eq!(workers, 1);
-                    assert!(pool.permits.try_acquire().is_none());
-                })
-                .await;
-            })
-            .await;
-            let workers = pool.run_compiler(Some(8), std::future::ready).await;
-            assert_eq!(workers, 3);
-            let workers = pool.run_compiler(None, std::future::ready).await;
-            assert_eq!(workers, 1);
-        });
-    }
-
     /// Every task completes and returns its value.
     #[test]
     fn tasks_come_back() {
         block_on(async {
-            let pool = Pool::new(Some(NonZeroUsize::new(3).unwrap()));
+            let pool = Pool::new(Some(NonZeroUsize::new(3).unwrap())).unwrap();
             let results = futures_util::future::join_all(
                 (0u64..16).map(|i| pool.run(move || async move { i * 2 })),
             )
@@ -122,7 +107,7 @@ mod tests {
     #[test]
     fn a_single_permit_serializes() {
         block_on(async {
-            let pool = Pool::new(Some(NonZeroUsize::MIN));
+            let pool = Pool::new(Some(NonZeroUsize::MIN)).unwrap();
             let log: Arc<Mutex<Vec<String>>> = Arc::default();
             futures_util::future::join_all((0..4).map(|i| {
                 let log = log.clone();
@@ -146,7 +131,7 @@ mod tests {
     #[test]
     fn the_permit_bound_holds() {
         block_on(async {
-            let pool = Pool::new(Some(NonZeroUsize::new(2).unwrap()));
+            let pool = Pool::new(Some(NonZeroUsize::new(2).unwrap())).unwrap();
             let in_flight = Arc::new(AtomicUsize::new(0));
             let high_water = Arc::new(AtomicUsize::new(0));
             futures_util::future::join_all((0..8).map(|_| {
@@ -169,7 +154,7 @@ mod tests {
     #[test]
     fn one_thread_interleaves_to_the_bound() {
         block_on(async {
-            let pool = Pool::new(Some(NonZeroUsize::new(8).unwrap()));
+            let pool = Pool::new(Some(NonZeroUsize::new(8).unwrap())).unwrap();
             let in_flight = Arc::new(AtomicUsize::new(0));
             let high_water = Arc::new(AtomicUsize::new(0));
             futures_util::future::join_all((0..8).map(|_| {
@@ -195,7 +180,7 @@ mod tests {
     #[test]
     fn processes_run_on_the_main_loop() {
         block_on(async {
-            let pool = Pool::new(Some(NonZeroUsize::new(4).unwrap()));
+            let pool = Pool::new(Some(NonZeroUsize::new(4).unwrap())).unwrap();
             let outputs = futures_util::future::join_all((0..4).map(|i| {
                 pool.run(move || async move {
                     let out = compio::process::Command::new("sh")

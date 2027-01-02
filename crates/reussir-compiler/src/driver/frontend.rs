@@ -54,15 +54,14 @@ fn render_reports(cli: &Cli, cache: &SourceCache, reports: &[Report]) -> bool {
 ///
 /// An empty `Err` string signals diagnostics were already printed (a compile
 /// failure, exit 1) rather than a driver error (exit 2).
-pub(crate) fn frontend_package<'c, 'tcx>(
-    context: &'c reussir_backend::melior::Context,
+pub(crate) fn frontend_package<'tcx>(
     tcx: &TyCtxt<'tcx>,
     target: Stage,
     pkg: &mut package::PackageSource,
     pkg_name: &str,
     interner: &std::sync::Arc<reussir_syntax::MultiThreadedTokenInterner>,
     cli: &Cli,
-) -> Result<Produced<'c>, String> {
+) -> Result<Produced, String> {
     use reussir_core::semi::{ExternPackage, PackageFile, elaborate_package_with_externs};
 
     // Dependency interfaces load and gate first — their tables must exist
@@ -234,7 +233,6 @@ pub(crate) fn frontend_package<'c, 'tcx>(
         return Err(String::new());
     }
     finish_mir(
-        context,
         tcx,
         target,
         name,
@@ -251,14 +249,13 @@ pub(crate) fn frontend_package<'c, 'tcx>(
 ///
 /// An empty `Err` string signals diagnostics were already printed (a compile
 /// failure, exit 1) rather than a driver error (exit 2).
-pub(crate) fn frontend<'c, 'tcx>(
-    context: &'c reussir_backend::melior::Context,
+pub(crate) fn frontend<'tcx>(
     tcx: &TyCtxt<'tcx>,
     stage: Stage,
     target: Stage,
     input: &Input,
     cli: &Cli,
-) -> Result<Produced<'c>, String> {
+) -> Result<Produced, String> {
     let sources = &input.sources;
     let name = sources.name(FileId::ROOT);
     let source = sources.source(FileId::ROOT);
@@ -309,7 +306,6 @@ pub(crate) fn frontend<'c, 'tcx>(
                 return Err(String::new());
             }
             finish_mir(
-                context,
                 tcx,
                 target,
                 name,
@@ -398,7 +394,6 @@ pub(crate) fn frontend<'c, 'tcx>(
                 }
             }
             finish_mir(
-                context,
                 tcx,
                 target,
                 name,
@@ -416,7 +411,6 @@ pub(crate) fn frontend<'c, 'tcx>(
             parsed.program.drop_order = Some(resolve_drop_order(cli, parsed.program.drop_order)?);
             let dump_sources = refetch_sources(&parsed.files);
             finish_mir(
-                context,
                 tcx,
                 target,
                 name,
@@ -556,8 +550,7 @@ fn check_rcgmp_runtime(cli: &Cli) -> Result<(), String> {
 /// Finish the front leg from a ground MIR program: a `mir` dump, or lowering to
 /// an MLIR module for `mlir` and beyond.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn finish_mir<'c, 'tcx>(
-    context: &'c reussir_backend::melior::Context,
+pub(crate) fn finish_mir<'tcx>(
     tcx: &TyCtxt<'tcx>,
     target: Stage,
     name: &str,
@@ -566,7 +559,7 @@ pub(crate) fn finish_mir<'c, 'tcx>(
     program: &mir::Program<'tcx>,
     defs: &DefTable,
     resolver: &dyn Resolver<TokenKey>,
-) -> Result<Produced<'c>, String> {
+) -> Result<Produced, String> {
     if target == Stage::Mir {
         let printer = match sources {
             Some(cache) if !cli.no_source_locations => {
@@ -594,27 +587,32 @@ pub(crate) fn finish_mir<'c, 'tcx>(
     // trampolines and pub functions stay the object's external ABI surface.
     let linkage = LinkagePolicy::aot_for_triple(cli.target_triple.as_deref());
     let sanitizers: Vec<Sanitizer> = cli.sanitizer.iter().map(|&s| s.into()).collect();
-    lower_modules(context, cli.codegen_units, exports, |context, index| {
-        lower_or_render(
-            lower_unit(
-                context,
-                tcx,
-                program,
-                sources,
-                names,
-                CodegenUnit {
-                    index,
-                    count: cli.codegen_units,
-                },
-                linkage,
-                &sanitizers,
-                cli.instrument_coverage,
-            ),
-            sources,
-            name,
-            cli.use_color(),
-        )
-    })
+    let units = (0..cli.codegen_units)
+        .map(|index| {
+            Unit::new(cli.context(), |context| {
+                lower_or_render(
+                    lower_unit(
+                        context,
+                        tcx,
+                        program,
+                        sources,
+                        names,
+                        CodegenUnit {
+                            index,
+                            count: cli.codegen_units,
+                        },
+                        linkage,
+                        &sanitizers,
+                        cli.instrument_coverage,
+                    ),
+                    sources,
+                    name,
+                    cli.use_color(),
+                )
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Produced::Units(units, Some(exports)))
 }
 
 self_cell::self_cell! {
@@ -633,6 +631,13 @@ pub(super) struct Unit(OwnedModule);
 unsafe impl Send for Unit {}
 
 impl Unit {
+    pub(super) fn new(
+        context: Context,
+        lower: impl for<'c> FnOnce(&'c Context) -> Result<Module<'c>, String>,
+    ) -> Result<Self, String> {
+        OwnedModule::try_new(context, lower).map(Self)
+    }
+
     pub(super) fn raw_context(&self) -> mlir_sys::MlirContext {
         self.0.borrow_owner().to_raw()
     }
@@ -643,26 +648,6 @@ impl Unit {
     ) -> R {
         self.0.with_dependent_mut(compile)
     }
-}
-
-fn lower_modules<'c>(
-    context: &'c Context,
-    count: u32,
-    exports: Vec<String>,
-    lower: impl for<'unit> Fn(&'unit Context, u32) -> Result<Module<'unit>, String>,
-) -> Result<Produced<'c>, String> {
-    if count == 1 {
-        return Ok(Produced::Module(lower(context, 0)?, Some(exports)));
-    }
-    let units = (0..count)
-        .map(|index| {
-            OwnedModule::try_new(reussir_backend::context_with_threading(false), |ctx| {
-                lower(ctx, index)
-            })
-            .map(Unit)
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(Produced::Units(units, Some(exports)))
 }
 
 #[cfg(test)]

@@ -272,6 +272,15 @@ PolyffiCache openPolyffiCache(llvm::raw_ostream &diagnostics) {
       reussir_polyffi_cache_open(cacheDiagnostic, &diagnostics));
 }
 
+const PolyffiCache &SharedPolyffiCache::get(llvm::raw_ostream &diagnostics) {
+  std::call_once(opened, [this] {
+    llvm::raw_string_ostream os(failure);
+    cache = openPolyffiCache(os);
+  });
+  diagnostics << failure;
+  return cache;
+}
+
 std::unique_ptr<llvm::MemoryBuffer> compileRustSourceToBitcode(
     llvm::LLVMContext &context, llvm::StringRef sourceCode,
     llvm::ArrayRef<llvm::StringRef> additionalArgs, llvm::StringRef rustcPath,

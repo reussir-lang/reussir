@@ -79,6 +79,8 @@ pub enum Error {
         #[source]
         source: std::path::StripPrefixError,
     },
+    #[error("cannot create the jobserver: {0}")]
+    Jobserver(#[source] std::io::Error),
     #[error("{stage} worker panicked")]
     WorkerPanicked { stage: &'static str },
     #[error("current dependency `{package}` has no recorded sources")]

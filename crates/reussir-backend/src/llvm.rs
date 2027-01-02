@@ -44,6 +44,26 @@ pub struct PolyffiPaths {
     pub target_triple: Option<String>,
 }
 
+/// The store of compiled foreign code. All modules of one compilation share it,
+/// also when they compile at the same time. The first one that needs it opens it.
+pub struct PolyffiCache(*mut sys::ReussirSharedPolyffiCache);
+
+// SAFETY: Only one thread opens the store, and the store permits requests from
+// several threads.
+unsafe impl Sync for PolyffiCache {}
+
+impl Default for PolyffiCache {
+    fn default() -> Self {
+        Self(unsafe { sys::reussirSharedPolyffiCacheCreate() })
+    }
+}
+
+impl Drop for PolyffiCache {
+    fn drop(&mut self) {
+        unsafe { sys::reussirSharedPolyffiCacheDestroy(self.0) };
+    }
+}
+
 // Views an optional string as the borrowed MlirStringRef the C API takes; the
 // referent must outlive every use of the result. `None` becomes an empty ref,
 // which the C side treats as "fall back to discovery".
@@ -185,6 +205,7 @@ impl LlvmLowering {
     ///
     /// `paths` pins the rustc executable and package directories the texture
     /// compile uses; default it to keep the environment/probe discovery.
+    /// `cache` keeps the compiled textures.
     /// Select the module's drop-order policy before compiling foreign templates.
     pub fn prepare(
         module: &Module,
@@ -192,6 +213,7 @@ impl LlvmLowering {
         llvm_triple: &str,
         optimized: bool,
         paths: &PolyffiPaths,
+        cache: &PolyffiCache,
     ) -> Result<Self, String> {
         let data_layout =
             CString::new(data_layout).map_err(|_| "data layout contains a NUL byte".to_string())?;
@@ -206,6 +228,7 @@ impl LlvmLowering {
                 libdirs.as_ptr(),
                 libdirs.len() as isize,
                 opt_string_ref(&paths.target_triple),
+                cache.0,
             ) {
                 return Err("failed to compile polymorphic FFI".into());
             }

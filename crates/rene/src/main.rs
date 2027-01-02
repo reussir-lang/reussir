@@ -522,7 +522,7 @@ async fn build_products(args: &BuildArgs, color: bool) -> Result<Vec<compile::Pr
 
     // One pool for the whole build: `-j` admission over the main event
     // loop, which monitors every child process.
-    let pool = pool::Pool::new(args.jobs);
+    let pool = pool::Pool::new(args.jobs).map_err(Error::Jobserver)?;
     let compiler = deps::compiler_id();
 
     let mut products = Vec::new();

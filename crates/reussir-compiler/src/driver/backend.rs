@@ -3,14 +3,13 @@
 //! to the requested artifact, including the packaged (staticlib) and linked
 //! (executable/dynlib) finishes.
 
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use rayon::prelude::*;
+use jobserver::{Acquired, Client};
 use reussir_backend::melior::Context;
-use reussir_backend::melior::diagnostic::{Diagnostic, DiagnosticSeverity};
+use reussir_backend::melior::diagnostic::DiagnosticSeverity;
 
-use reussir_backend::llvm::LlvmLowering;
+use reussir_backend::llvm::{LlvmLowering, PolyffiCache};
 use reussir_backend::melior::ir::Module;
 use reussir_backend::melior::ir::attribute::StringAttribute;
 use reussir_backend::melior::ir::operation::{
@@ -42,10 +41,10 @@ fn serialize(text: String, stage: Stage, format: IrFormat) -> Result<Vec<u8>, St
 /// The shared back leg from a produced text/module: write a text dump, or run
 /// the MLIR lowering pipeline and emit the requested artifact.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn backend<'c>(
+pub(crate) fn backend(
     cli: &Cli,
-    context: &'c Context,
-    produced: Produced<'c>,
+    jobserver: Option<Client>,
+    produced: Produced,
     target: Stage,
     opt: OptLevel,
     reloc: RelocMode,
@@ -58,23 +57,6 @@ pub(crate) fn backend<'c>(
         .then(|| ScratchMembers::new(output, cli.lto))
         .transpose()?;
     let exports = match produced {
-        Produced::Module(mut module, exports) => {
-            enable_remarks(cli, [context.to_raw()])?;
-            let out = library.as_mut().map(ScratchMembers::next_member);
-            backend_module(
-                cli,
-                context,
-                &mut module,
-                target,
-                opt,
-                reloc,
-                sancov,
-                spec,
-                name,
-                out.as_deref().unwrap_or(output),
-            )?;
-            exports
-        }
         Produced::Units(units, exports) => {
             enable_remarks(cli, units.iter().map(Unit::raw_context))?;
             // Reserve archive members in unit order before dispatch.
@@ -84,14 +66,16 @@ pub(crate) fn backend<'c>(
                 .map(|(index, unit)| {
                     let path = match &mut library {
                         Some(lib) => lib.next_member(),
+                        None if cli.codegen_units == 1 => output.to_owned(),
                         None => unit_output(output, index),
                     };
                     (unit, path)
                 })
                 .collect();
-            compile_units(cli, jobs, |ctx, module, out| {
+            let cache = PolyffiCache::default();
+            compile_units(cli, jobserver, jobs, |ctx, module, out| {
                 backend_module(
-                    cli, ctx, module, target, opt, reloc, sancov, spec, name, out,
+                    cli, ctx, module, target, opt, reloc, sancov, spec, name, &cache, out,
                 )
             })?;
             exports
@@ -148,64 +132,93 @@ fn enable_remarks(
     }
 }
 
-fn render_diagnostic(diagnostics: &mut String, diagnostic: Diagnostic<'_>) {
-    use std::fmt::Write;
-    let severity = match diagnostic.severity() {
-        DiagnosticSeverity::Error => "error",
-        DiagnosticSeverity::Warning => "warning",
-        DiagnosticSeverity::Remark => "remark",
-        DiagnosticSeverity::Note => "note",
-    };
-    let _ = writeln!(
-        diagnostics,
-        "{}: {severity}: {diagnostic}",
-        diagnostic.location()
-    );
-    for i in 0..diagnostic.note_count() {
-        if let Ok(note) = diagnostic.note(i) {
-            let _ = writeln!(diagnostics, "{}: note: {note}", note.location());
+/// Run `f` and collect the errors and warnings that it reports in `context`.
+/// Without a handler, MLIR drops the warnings.
+fn with_diagnostics<R>(context: &Context, f: impl FnOnce() -> R) -> (String, R) {
+    let (sender, lines) = flume::unbounded();
+    let handler = context.attach_diagnostic_handler(move |diagnostic| {
+        let severity = match diagnostic.severity() {
+            DiagnosticSeverity::Error => "error",
+            DiagnosticSeverity::Warning => "warning",
+            DiagnosticSeverity::Remark | DiagnosticSeverity::Note => return false,
+        };
+        // As MLIR's own handler, print no unknown location.
+        let location = match diagnostic.location().to_string() {
+            unknown if unknown == "loc(unknown)" => String::new(),
+            known => format!("{known}: "),
+        };
+        let _ = sender.send(format!("{location}{severity}: {diagnostic}\n"));
+        for note in (0..diagnostic.note_count()).filter_map(|i| diagnostic.note(i).ok()) {
+            let _ = sender.send(format!("{}: note: {note}\n", note.location()));
         }
-    }
+        true
+    });
+    let result = f();
+    context.detach_diagnostic_handler(handler);
+    (lines.drain().collect(), result)
 }
 
+/// Compile the units in index order. This thread is the first worker. Each
+/// further worker holds a token of the jobserver, until no unit is left.
 fn compile_units(
     cli: &Cli,
+    jobserver: Option<Client>,
     jobs: Vec<(Unit, PathBuf)>,
-    compile: impl for<'c> Fn(&'c Context, &mut Module<'c>, &Path) -> Result<bool, String> + Sync,
+    compile: impl for<'c> Fn(&'c Context, &mut Module<'c>, &Path) -> Result<(), String> + Sync,
 ) -> Result<(), String> {
     let workers = cli
         .worker_limit()
         .or_else(|| std::thread::available_parallelism().ok())
-        .unwrap_or(NonZeroUsize::MIN)
-        .get()
-        .min(jobs.len());
-    let run = |(index, (unit, output)): (usize, (Unit, PathBuf))| {
-        let _span = tracing::debug_span!("codegen", unit = index).entered();
-        let mut diagnostics = String::new();
-        let result = unit.run(|ctx, module| {
-            let handler = ctx.attach_diagnostic_handler(|diagnostic| {
-                render_diagnostic(&mut diagnostics, diagnostic);
-                true
+        .map_or(1, |limit| limit.get().min(jobs.len()));
+    let (sender, units) = flume::unbounded();
+    for job in jobs.into_iter().enumerate() {
+        let _ = sender.send(job);
+    }
+    drop(sender);
+    let (report, results) = flume::unbounded();
+    let work = |_token: Option<Acquired>| {
+        for (index, (unit, output)) in &units {
+            let _span = tracing::debug_span!("codegen", unit = index).entered();
+            let (text, result) = unit.run(|context, module| {
+                with_diagnostics(context, || compile(context, module, &output))
             });
-            let result = compile(ctx, module, &output);
-            ctx.detach_diagnostic_handler(handler);
-            result
-        });
-        (diagnostics, result)
+            // Start no further unit. The units before this one have started,
+            // so the first error in unit order does not depend on the workers.
+            if result.is_err() {
+                units.drain();
+            }
+            let _ = report.send((index, text, result));
+        }
     };
-    let results: Vec<_> = if workers == 1 {
-        jobs.into_iter().enumerate().map(run).collect()
+    if workers == 1 {
+        work(None);
     } else {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(workers)
-            .stack_size(8 * 1024 * 1024)
-            .build()
-            .map_err(|e| format!("cannot start codegen workers: {e}"))?;
-        pool.install(|| jobs.into_par_iter().enumerate().map(run).collect())
-    };
-    // Indexed collection preserves unit order even if later units finish first.
-    for (diagnostics, result) in results {
-        eprint!("{diagnostics}");
+        let client = jobserver
+            .map_or_else(|| Client::new(workers - 1), Ok)
+            .map_err(|e| format!("cannot create a jobserver: {e}"))?;
+        std::thread::scope(|scope| {
+            let (sender, tokens) = std::sync::mpsc::channel();
+            let helper = client.into_helper_thread(move |token| {
+                let _ = sender.send(token);
+            })?;
+            (1..workers).for_each(|_| helper.request_token());
+            let work = &work;
+            scope.spawn(move || {
+                for token in tokens.into_iter().flatten() {
+                    let _ = std::thread::Builder::new()
+                        .stack_size(8 * 1024 * 1024)
+                        .spawn_scoped(scope, move || work(Some(token)));
+                }
+            });
+            work(None);
+            Ok(())
+        })
+        .map_err(|e: std::io::Error| format!("cannot start codegen workers: {e}"))?;
+    }
+    let mut results: Vec<_> = results.drain().collect();
+    results.sort_by_key(|&(index, ..)| index);
+    for (_, text, result) in results {
+        eprint!("{text}");
         result?;
     }
     Ok(())
@@ -222,8 +235,9 @@ pub(crate) fn backend_module<'c>(
     sancov: Option<&SanCovOptions>,
     spec: &TargetSpec,
     name: &str,
+    cache: &PolyffiCache,
     output: &Path,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     let saved_order = module
         .as_operation()
         .attribute("reussir.drop_order")
@@ -263,7 +277,7 @@ pub(crate) fn backend_module<'c>(
             module.as_operation().to_string()
         };
         write_output(output, text.as_bytes())?;
-        return Ok(true);
+        return Ok(());
     }
 
     // MLIR → LLVM leg: the target machine's data layout feeds the polymorphic-FFI
@@ -312,27 +326,15 @@ pub(crate) fn backend_module<'c>(
     let optimize_ffi = !matches!(opt, OptLevel::None);
     tracing::debug!("gathering polymorphic FFI");
     let paths = polyffi_paths(cli)?;
-    // MLIR drops warnings without a handler. Workers already collect them.
-    let warnings = (cli.codegen_units == 1).then(|| {
-        context.attach_diagnostic_handler(|diagnostic| {
-            if matches!(diagnostic.severity(), DiagnosticSeverity::Warning) {
-                eprint!("{diagnostic}");
-                return true;
-            }
-            false
-        })
-    });
     let prepared = LlvmLowering::prepare(
         module,
         machine.data_layout(),
         machine.triple(),
         optimize_ffi,
         &paths,
-    );
-    if let Some(handler) = warnings {
-        context.detach_diagnostic_handler(handler);
-    }
-    let prepared = prepared.map_err(|e| format!("{name}: {e}"))?;
+        cache,
+    )
+    .map_err(|e| format!("{name}: {e}"))?;
     tracing::debug!("running the MLIR lowering pipeline");
     pipeline::run_lowering_pipeline(context, module, &options)
         .map_err(|e| format!("lowering pipeline failed: {e:?}"))?;
@@ -345,7 +347,7 @@ pub(crate) fn backend_module<'c>(
     if target == Stage::MlirLlvm {
         drop(prepared);
         write_output(output, module.as_operation().to_string().as_bytes())?;
-        return Ok(true);
+        return Ok(());
     }
 
     tracing::debug!("translating to LLVM IR");
@@ -366,7 +368,7 @@ pub(crate) fn backend_module<'c>(
         output,
     )?;
     tracing::debug!(output = %output.display(), "emitted");
-    Ok(true)
+    Ok(())
 }
 
 /// The output path for codegen unit `index`: the unit index slots in before

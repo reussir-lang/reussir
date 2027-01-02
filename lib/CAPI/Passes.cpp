@@ -14,6 +14,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Reussir-c/Passes.h"
+#include "Reussir/RustCompiler.h"
 
 #include <llvm/IR/Comdat.h>
 #include <llvm/IR/DataLayout.h>
@@ -289,17 +290,29 @@ MlirPass reussirCreateReconcileUnrealizedCastsPass(void) {
 // Standalone helpers
 //===----------------------------------------------------------------------===//
 
+DEFINE_SIMPLE_CONVERSION_FUNCTIONS(reussir::SharedPolyffiCache,
+                                   ReussirSharedPolyffiCache *)
+
+ReussirSharedPolyffiCache *reussirSharedPolyffiCacheCreate(void) {
+  return wrap(new reussir::SharedPolyffiCache);
+}
+
+void reussirSharedPolyffiCacheDestroy(ReussirSharedPolyffiCache *cache) {
+  delete unwrap(cache);
+}
+
 bool reussirCompilePolymorphicFFI(MlirModule module, bool optimized,
                                   MlirStringRef rustPath,
                                   const MlirStringRef *libDirs,
-                                  intptr_t nLibDirs,
-                                  MlirStringRef targetTriple) {
+                                  intptr_t nLibDirs, MlirStringRef targetTriple,
+                                  ReussirSharedPolyffiCache *cache) {
   llvm::SmallVector<llvm::StringRef> dirs;
   dirs.reserve(nLibDirs);
   for (intptr_t i = 0; i < nLibDirs; ++i)
     dirs.push_back(unwrap(libDirs[i]));
   return succeeded(reussir::compilePolymorphicFFI(
-      unwrap(module), optimized, unwrap(rustPath), dirs, unwrap(targetTriple)));
+      unwrap(module), optimized, unwrap(rustPath), dirs, unwrap(targetTriple),
+      unwrap(cache)));
 }
 
 LLVMModuleRef reussirGatherCompiledModules(MlirModule module,
