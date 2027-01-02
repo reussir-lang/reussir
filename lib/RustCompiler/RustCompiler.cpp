@@ -169,26 +169,31 @@ invokeRustc(llvm::StringRef sourceCode, llvm::StringRef rustcPath,
   llvm::SmallVector<llvm::StringRef, 24> args = {"rustc", srcFilePath, "-o",
                                                  resultBitcodeFilePath};
   llvm::append_range(args, options);
-  // Keep the child's diagnostics with its codegen unit.
-  llvm::SmallString<128> stderrPath;
-  if (auto error = llvm::sys::fs::createTemporaryFile("reussir-rust", "log",
-                                                      stderrPath)) {
-    diagnostics << "Could not create the Rust diagnostic file: "
-                << error.message() << "\n";
-    return nullptr;
+  // Capture both streams. A rustc wrapper can write to either one.
+  std::array<llvm::SmallString<128>, 2> paths;
+  std::array<llvm::FileRemover, 2> removers;
+  for (auto [path, remover] : llvm::zip_equal(paths, removers)) {
+    if (auto error =
+            llvm::sys::fs::createTemporaryFile("reussir-rust", "log", path)) {
+      diagnostics << "Could not create the Rust diagnostic file: "
+                  << error.message() << "\n";
+      return nullptr;
+    }
+    remover.setFile(path);
   }
-  llvm::FileRemover removeStderr(stderrPath);
   const std::optional<llvm::StringRef> redirects[] = {
-      std::nullopt, std::nullopt, stderrPath.str()};
+      std::nullopt, paths[0].str(), paths[1].str()};
   std::string executionError;
   int code = llvm::sys::ExecuteAndWait(rustcPath, args, std::nullopt, redirects,
                                        /*SecondsToWait=*/0, /*MemoryLimit=*/0,
                                        &executionError);
-  if (auto buffer = llvm::MemoryBuffer::getFile(stderrPath))
-    diagnostics << (*buffer)->getBuffer();
-  else
-    diagnostics << "Could not read the Rust diagnostic file: "
-                << buffer.getError().message() << "\n";
+  for (const auto &path : paths) {
+    if (auto buffer = llvm::MemoryBuffer::getFile(path))
+      diagnostics << (*buffer)->getBuffer();
+    else
+      diagnostics << "Could not read the Rust diagnostic file: "
+                  << buffer.getError().message() << "\n";
+  }
   if (code != 0) {
     diagnostics << "Rust compilation failed with exit code " << code << "\n";
     if (!executionError.empty())

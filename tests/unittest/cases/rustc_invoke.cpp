@@ -105,6 +105,20 @@ TEST(RustCompilerTest, CacheReusesBitcode) {
   ASSERT_NE(warm, nullptr);
   EXPECT_EQ(cold->getBuffer(), warm->getBuffer());
 }
+
+TEST(RustCompilerTest, CapturesStandardOutput) {
+  primeRustDiscoveryEnv();
+  llvm::LLVMContext context;
+  std::string messages;
+  llvm::raw_string_ostream diagnostics(messages);
+  // An empty handle requests a direct invocation, even on a warm cache.
+  PolyffiCache direct;
+  auto result = compileRustSourceToBitcode(
+      context, EXAMPLE_SOURCE, {"--version"}, {}, {}, &direct, diagnostics);
+  ASSERT_NE(result, nullptr) << messages;
+  EXPECT_TRUE(messages.starts_with("rustc ")) << messages;
+}
+
 TEST(RustCompilerTest, ThreadsShareOneCache) {
   SharedPolyffiCache shared;
   ReussirPolyffiCache *stores[2] = {};

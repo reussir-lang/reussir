@@ -14,6 +14,7 @@
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/raw_ostream.h>
+#include <mlir/IR/Diagnostics.h>
 
 import reussir.test;
 
@@ -123,9 +124,45 @@ TEST_F(ReussirTest, GatherPolyFFIBadBitcodePreservesOperations) {
   llvm::Module source("valid", llvmContext);
   appendModule(*module, source);
   appendBitcode(*module, "not bitcode");
+  std::string message;
+  mlir::ScopedDiagnosticHandler handler(
+      context.get(), [&](mlir::Diagnostic &d) {
+        EXPECT_EQ(d.getSeverity(), mlir::DiagnosticSeverity::Error);
+        message = d.str();
+        return mlir::success();
+      });
   EXPECT_EQ(gatherCompiledModules(*module, llvmContext, layout), nullptr);
+  EXPECT_TRUE(message.starts_with("Failed to parse bitcode from polyffi op: "));
   EXPECT_EQ(std::distance(module->getOps<ReussirPolyFFIOp>().begin(),
                           module->getOps<ReussirPolyFFIOp>().end()),
             2);
+}
+
+TEST_F(ReussirTest, GatherPolyFFILinkErrorUsesModuleDiagnostics) {
+  auto module = parse("module {}");
+  ASSERT_TRUE(module);
+  llvm::LLVMContext llvmContext;
+  llvm::Module source("duplicate", llvmContext);
+  auto *ty = llvm::Type::getInt32Ty(llvmContext);
+  new llvm::GlobalVariable(source, ty, true, llvm::GlobalValue::ExternalLinkage,
+                           llvm::ConstantInt::get(ty, 42), "answer");
+  appendModule(*module, source);
+  appendModule(*module, source);
+  std::string message;
+  auto callback = +[](const llvm::DiagnosticInfo *, void *) {
+    ADD_FAILURE() << "The linker bypassed the module diagnostics";
+  };
+  llvmContext.setDiagnosticHandlerCallBack(callback, &message);
+  mlir::ScopedDiagnosticHandler handler(
+      context.get(), [&](mlir::Diagnostic &d) {
+        EXPECT_EQ(d.getSeverity(), mlir::DiagnosticSeverity::Error);
+        message = d.str();
+        return mlir::success();
+      });
+  EXPECT_EQ(gatherCompiledModules(*module, llvmContext, layout), nullptr);
+  EXPECT_TRUE(message.starts_with("Failed to link LLVM modules: "));
+  EXPECT_NE(message.find("answer"), std::string::npos);
+  EXPECT_EQ(llvmContext.getDiagnosticHandlerCallBack(), callback);
+  EXPECT_EQ(llvmContext.getDiagnosticContext(), &message);
 }
 } // namespace reussir
