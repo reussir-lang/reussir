@@ -115,37 +115,7 @@ impl<'tcx> Program<'tcx> {
 
 /// Whether `ty` is or structurally contains a built-in integer.
 fn contains_bigint(ty: Ty<'_>) -> bool {
-    match *ty.kind() {
-        TyKind::BigInt(_) => true,
-        TyKind::Record { args, .. } | TyKind::Tuple(args) | TyKind::Future(args) => {
-            args.iter().any(|&a| contains_bigint(a))
-        }
-        TyKind::Closure { params, ret } => {
-            params.iter().any(|&p| contains_bigint(p)) || contains_bigint(ret)
-        }
-        TyKind::Array { elem, .. }
-        | TyKind::DevArray { elem, .. }
-        | TyKind::Cell { elem, .. }
-        | TyKind::Tensor { elem, .. }
-        | TyKind::ConstSeq(elem)
-        | TyKind::Nullable(elem)
-        | TyKind::Arc(elem) => contains_bigint(elem),
-        TyKind::Ptr { space, .. } => contains_bigint(space),
-        TyKind::Int(_)
-        | TyKind::Fp(_)
-        | TyKind::Bool
-        | TyKind::Str
-        | TyKind::Char
-        | TyKind::Unit
-        | TyKind::Token
-        | TyKind::DefaultPlacement
-        | TyKind::GenericAddrSpace
-        | TyKind::Simd { .. }
-        | TyKind::Generic(_)
-        | TyKind::Assoc { .. }
-        | TyKind::Hole(_)
-        | TyKind::Bottom => false,
-    }
+    ty.any(&mut |t| matches!(t.kind(), TyKind::BigInt(_)))
 }
 
 /// A monomorphized function: a ground signature and body under its v0 symbol.

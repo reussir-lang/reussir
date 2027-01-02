@@ -2,7 +2,7 @@
 //!
 //! The HIR is the *polymorphic* phase: functions still carry generic parameters
 //! (`$n`), calls reference items by [`DefId`] path (`#path`) with explicit type
-//! arguments, and types may mention [`TyKind::Generic`] (but no inference holes:
+//! arguments, and types may mention [`crate::semi::ty::TyKind::Generic`] (but no inference holes:
 //! a fully elaborated HIR has none). This is
 //! the serialize half; the lalrpop grammar (`semi/hir/grammar.lalrpop`) is the dual,
 //! gated by round-trip tests.
@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::fmt::Write as _;
 
 use crate::ir_lex::spell_name;
-use crate::semi::const_eval::{ConstScalar, ConstValue};
+use crate::ir_raw::{Print, comma_sep, sep_by, text};
 use crate::semi::ctxt::{
     DefaultCap, FfiImport, FfiPrelude, Record, RecordFields, TrampolineRoot, TransformScript,
 };
@@ -28,7 +28,7 @@ use crate::semi::hir::{
     ArithOp, Bound, CmpOp, DecisionTree, Expr, ExprKind, Function, PatVarRef, SwitchCases, VarId,
 };
 use crate::semi::resolve::DefTable;
-use crate::semi::ty::{DefId, Flexivity, FpTy, GenericId, IntTy, Ty, TyKind};
+use crate::semi::ty::{DefId, GenericId, HoleId, Ty};
 use crate::surface::{RecordKind, Visibility};
 use crate::utils::string::StringToken;
 
@@ -96,6 +96,37 @@ pub struct InterfaceEmit<'a> {
     /// Strip this prefix from file-table paths and normalize separators to
     /// `/`, so the emitted interface is stable across checkouts and hosts.
     pub file_root: Option<&'a std::path::Path>,
+}
+
+impl Print for Printer<'_> {
+    fn path(&self, def: DefId) -> String {
+        self.defs.path(def).display(self.resolver)
+    }
+
+    fn generic(&self, id: GenericId) -> String {
+        let position = self.scope.borrow().iter().position(|&g| g == id);
+        let position = position.expect("a type uses only the type parameters of its item");
+        format!("${position}")
+    }
+
+    fn assoc(&self, def: DefId, name: TokenKey, args: &[Ty<'_>]) -> Doc<'static> {
+        text(format!("trait#{}", self.path(def)))
+            + self.ty_args(args)
+            + text(format!("#{}", spell_name(self.resolver.resolve(name))))
+    }
+
+    fn hole(&self, _: HoleId) -> Doc<'static> {
+        unreachable!("a fully elaborated HIR carries no inference holes")
+    }
+
+    fn simd_extents(&self, dims: &[u64], scalable: bool) -> String {
+        if dims.is_empty() {
+            // A built-in impl can apply to all extents.
+            "..".to_string()
+        } else {
+            crate::semi::ty::simd_extents_text(dims, scalable)
+        }
+    }
 }
 
 impl<'a> Printer<'a> {
@@ -294,10 +325,6 @@ impl<'a> Printer<'a> {
         out
     }
 
-    fn path(&self, def: DefId) -> String {
-        self.defs.path(def).display(self.resolver)
-    }
-
     /// A file-table entry's display name. In interface mode paths are
     /// package-root-relative with `/` separators, so the emitted `.rri` is
     /// identical across checkouts and hosts; a name outside the root (or a
@@ -327,12 +354,6 @@ impl<'a> Printer<'a> {
         let item = print();
         self.scope.borrow_mut().truncate(outer);
         item
-    }
-
-    fn generic(&self, id: GenericId) -> String {
-        let position = self.scope.borrow().iter().position(|&g| g == id);
-        let position = position.expect("a type uses only the type parameters of its item");
-        format!("${position}")
     }
 
     /// `<$0 (T), regional $1 (U)>` — a generic binder list, shared by
@@ -505,11 +526,6 @@ impl<'a> Printer<'a> {
             + text(" { ")
             + sep_by(members, " ")
             + text(" }")
-    }
-
-    /// An associated const value ([`const_value_doc`]).
-    fn const_value(&self, value: &ConstValue<'_>) -> Doc<'static> {
-        const_value_doc(value, &|t| self.ty(t), &|def| self.path(def))
     }
 
     fn record(&self, r: &Record<'_>) -> Doc<'static> {
@@ -736,139 +752,6 @@ impl<'a> Printer<'a> {
         }
     }
 
-    // ----- types -----
-
-    /// `[elem; d0, d1]`; a dynamic dimension prints as `?`, matching the
-    /// grammar's extent rule.
-    fn shape(&self, elem: Ty<'_>, dims: &[u64]) -> Doc<'static> {
-        let mut d = text("[") + self.ty(elem) + text(";");
-        for (i, &extent) in dims.iter().enumerate() {
-            let sep = if i > 0 { "," } else { "" };
-            if extent == crate::semi::ty::DYNAMIC_EXTENT {
-                d = d + text(format!("{sep} ?"));
-            } else {
-                d = d + text(format!("{sep} {extent}"));
-            }
-        }
-        d + text("]")
-    }
-
-    fn ty(&self, ty: Ty<'_>) -> Doc<'static> {
-        match *ty.kind() {
-            TyKind::Int(IntTy::Signed(w)) => text(format!("i{w}")),
-            TyKind::Int(IntTy::Unsigned(w)) => text(format!("u{w}")),
-            TyKind::BigInt(b) => text(b.name()),
-            TyKind::Fp(FpTy::Ieee(w)) => text(format!("f{w}")),
-            TyKind::Fp(FpTy::BFloat16) => text("bf16"),
-            TyKind::Bool => text("bool"),
-            TyKind::Str => text("str"),
-            TyKind::Char => text("char"),
-            TyKind::Unit => text("()"),
-            TyKind::Tuple(fields) => {
-                text("(")
-                    + comma_sep(fields.iter().map(|&f| self.ty(f)).collect())
-                    + text(if fields.len() == 1 { ",)" } else { ")" })
-            }
-            TyKind::Bottom => text("!"),
-            TyKind::Generic(g) => text(self.generic(g)),
-            TyKind::Assoc {
-                trait_def,
-                name,
-                args,
-            } => {
-                text(format!("trait#{}", self.path(trait_def)))
-                    + self.ty_args(args)
-                    + text(format!("#{}", spell_name(self.resolver.resolve(name))))
-            }
-            TyKind::Hole(_) => unreachable!("a fully elaborated HIR carries no inference holes"),
-            TyKind::Nullable(inner) => text("Nullable<") + self.ty(inner) + text(">"),
-            TyKind::ConstSeq(elem) => text("ConstSeq<") + self.ty(elem) + text(">"),
-            TyKind::Cell { elem, kind } => {
-                text(kind.surface_name()) + text("<") + self.ty(elem) + text(">")
-            }
-            TyKind::Arc(inner) => text("Arc<") + self.ty(inner) + text(">"),
-            TyKind::Array { elem, dims } => self.shape(elem, dims),
-            TyKind::DefaultPlacement => text("DefaultPlacement"),
-            TyKind::GenericAddrSpace => text("GenericAddrSpace"),
-            TyKind::Simd {
-                elem,
-                dims,
-                scalable,
-            } => {
-                // Without extents, the target of a builtin impl.
-                let extents = match dims.is_empty() {
-                    true => "..".to_string(),
-                    false => crate::semi::ty::simd_extents_text(dims, scalable),
-                };
-                text("Simd<[") + self.ty(elem) + text(format!("; {extents}]>"))
-            }
-            TyKind::Ptr { space, kind } => {
-                text(kind.surface_name()) + text("<") + self.ty(space) + text(">")
-            }
-            TyKind::DevArray {
-                elem,
-                dims,
-                placement,
-            } => {
-                let inner = if dims.is_empty() {
-                    self.ty(elem)
-                } else {
-                    self.shape(elem, dims)
-                };
-                text("DevArray<")
-                    + inner
-                    + if matches!(placement.kind(), TyKind::DefaultPlacement) {
-                        Doc::Null
-                    } else {
-                        text(", ") + self.ty(placement)
-                    }
-                    + text(">")
-            }
-            TyKind::Token => text("Token"),
-            TyKind::Future(payloads) => {
-                text("Future<")
-                    + comma_sep(payloads.iter().map(|&p| self.ty(p)).collect())
-                    + text(">")
-            }
-            TyKind::Tensor { elem, dims } => {
-                let inner = if dims.is_empty() {
-                    self.ty(elem)
-                } else {
-                    self.shape(elem, dims)
-                };
-                text("Tensor<") + inner + text(">")
-            }
-            TyKind::Record { def, args, flex } => {
-                let mut d = match flex {
-                    Flexivity::Flex | Flexivity::Rigid | Flexivity::Regional => {
-                        text(format!("[{}] ", cap_name(flex)))
-                    }
-                    Flexivity::Irrelevant => Doc::Null,
-                };
-                d = d + text(format!("#{}", self.path(def)));
-                if !args.is_empty() {
-                    let parts: Vec<Doc<'static>> = args.iter().map(|&a| self.ty(a)).collect();
-                    d = d + text("::<") + comma_sep(parts) + text(">");
-                }
-                d
-            }
-            TyKind::Closure { params, ret } => {
-                let parts: Vec<Doc<'static>> = params.iter().map(|&p| self.ty(p)).collect();
-                text("(") + comma_sep(parts) + text(") -> ") + self.ty(ret)
-            }
-        }
-    }
-
-    /// Optional `::<args>` type-argument list.
-    fn ty_args(&self, args: &[Ty<'_>]) -> Doc<'static> {
-        if args.is_empty() {
-            Doc::Null
-        } else {
-            let parts: Vec<Doc<'static>> = args.iter().map(|&a| self.ty(a)).collect();
-            text("::<") + comma_sep(parts) + text(">")
-        }
-    }
-
     // ----- expressions -----
 
     /// Block/statement context: a `Seq` lays out `;`-separated; else a value.
@@ -996,9 +879,7 @@ impl<'a> Printer<'a> {
             ExprKind::ConstFloat(f) => text(f.to_string()),
             ExprKind::ConstBool(b) => text(format!("{b}")),
             ExprKind::ConstChar(c) => text(format!("char#{c}")),
-            ExprKind::ConstSeq(elems) => {
-                const_seq_doc(elems, &|t| self.ty(t), &|def| self.path(def))
-            }
+            ExprKind::ConstSeq(elems) => self.const_seq(elems),
             ExprKind::Var(v) => var(*v),
             ExprKind::Poison => text("poison"),
             ExprKind::Negate(x) => text("-(") + self.value(x) + text(")"),
@@ -1247,10 +1128,6 @@ impl<'a> Printer<'a> {
     }
 }
 
-fn text(s: impl Into<String>) -> Doc<'static> {
-    Doc::from(s.into())
-}
-
 fn var(v: VarId) -> Doc<'static> {
     text(format!("v{}", v.0))
 }
@@ -1263,92 +1140,10 @@ fn pat_ref(path: &PatVarRef) -> Doc<'static> {
     text(s)
 }
 
-fn comma_sep(docs: Vec<Doc<'static>>) -> Doc<'static> {
-    sep_by(docs, ", ")
-}
-
-fn sep_by(docs: Vec<Doc<'static>>, sep: &'static str) -> Doc<'static> {
-    let mut d = Doc::Null;
-    for (i, item) in docs.into_iter().enumerate() {
-        if i > 0 {
-            d = d + text(sep);
-        }
-        d = d + item;
-    }
-    d
-}
-
-fn cap_name(c: Flexivity) -> &'static str {
-    match c {
-        Flexivity::Flex => "flex",
-        Flexivity::Rigid => "rigid",
-        Flexivity::Regional => "regional",
-        Flexivity::Irrelevant => "",
-    }
-}
-
 /// `str#w0_w1_w2_w3` — all four `StringToken` words, so the literal
 /// round-trips faithfully.
 fn str_lit(w: [u64; 4]) -> String {
     format!("str#{}#{}#{}#{}", w[0], w[1], w[2], w[3])
-}
-
-/// The textual HIR/MIR spelling of a constant value, as the matching
-/// expression without its type annotation: a scalar in the expression
-/// syntax's literal form; a sequence as `ConstSeq[e0, e1] : ConstSeq<T>`,
-/// which carries its element type (spelled by `ty`) as a `ConstSeq`
-/// expression does; and a record value as the constructor call building it
-/// from its field values, `#S{e0, e1}` or `#E#1(e0)` (its path spelled by
-/// `path`).
-pub(crate) fn const_value_doc(
-    value: &ConstValue<'_>,
-    ty: &dyn Fn(Ty<'_>) -> Doc<'static>,
-    path: &dyn Fn(DefId) -> String,
-) -> Doc<'static> {
-    match value {
-        ConstValue::Scalar(scalar) => text(const_scalar_lit(scalar)),
-        ConstValue::Seq { elem, elems } => {
-            const_seq_doc(elems, ty, path) + text(" : ConstSeq<") + ty(*elem) + text(">")
-        }
-        ConstValue::Record {
-            def,
-            variant,
-            fields,
-        } => {
-            let fields = comma_sep(
-                fields
-                    .iter()
-                    .map(|f| const_value_doc(f, ty, path))
-                    .collect(),
-            );
-            let head = text(format!("#{}", path(*def)));
-            match variant {
-                None => head + text("{") + fields + text("}"),
-                Some(v) => head + text(format!("#{v}(")) + fields + text(")"),
-            }
-        }
-    }
-}
-
-/// The spelling of [`ExprKind::ConstSeq`]: `ConstSeq[e0, e1]`, each element
-/// as [`const_value_doc`].
-pub(crate) fn const_seq_doc(
-    elems: &[ConstValue<'_>],
-    ty: &dyn Fn(Ty<'_>) -> Doc<'static>,
-    path: &dyn Fn(DefId) -> String,
-) -> Doc<'static> {
-    let elems = elems.iter().map(|e| const_value_doc(e, ty, path)).collect();
-    text("ConstSeq[") + comma_sep(elems) + text("]")
-}
-
-/// A scalar constant in the expression syntax's literal form.
-fn const_scalar_lit(scalar: &ConstScalar) -> String {
-    match scalar {
-        ConstScalar::Int(n) => n.to_string(),
-        ConstScalar::Float(f) => f.to_string(),
-        ConstScalar::Bool(b) => b.to_string(),
-        ConstScalar::Char(c) => format!("char#{c}"),
-    }
 }
 
 fn string_decl(token: StringToken, payload: &str) -> Doc<'static> {

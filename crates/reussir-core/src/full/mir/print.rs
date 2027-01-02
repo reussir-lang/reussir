@@ -19,10 +19,11 @@ use reussir_syntax::kind::{Resolver, TokenKey};
 use reussir_syntax::source::{FileId, SourceCache};
 
 use crate::full::mir;
+use crate::ir_raw::{Print, comma_sep, text};
 use crate::semi::ctxt::DefaultCap;
 use crate::semi::hir::{ArithOp, CmpOp, VarId};
 use crate::semi::resolve::DefTable;
-use crate::semi::ty::{Flexivity, FpTy, IntTy, Ty, TyKind};
+use crate::semi::ty::{DefId, GenericId, HoleId, Ty};
 use crate::surface::Visibility;
 
 /// Four-space indentation, 100-column target. Block structure is forced
@@ -177,6 +178,24 @@ struct Render<'a> {
 }
 
 use crate::ir_lex::spell_name;
+
+impl Print for Render<'_> {
+    fn path(&self, def: DefId) -> String {
+        self.defs.path(def).display(self.resolver)
+    }
+
+    fn generic(&self, id: GenericId) -> String {
+        unreachable!("MIR contains a generic parameter {id:?}")
+    }
+
+    fn assoc(&self, _: DefId, _: TokenKey, _: &[Ty<'_>]) -> Doc<'static> {
+        unreachable!("MIR contains an unresolved associated type")
+    }
+
+    fn hole(&self, id: HoleId) -> Doc<'static> {
+        unreachable!("MIR contains an inference hole {id:?}")
+    }
+}
 
 impl Render<'_> {
     fn release_bindings(&self, bindings: &[mir::Symbol]) -> String {
@@ -358,123 +377,6 @@ impl Render<'_> {
         format!(" in {}{span}", file.index())
     }
 
-    // ----- types -----
-
-    /// `[elem; d0, d1]`; a dynamic dimension prints as `?`, matching the
-    /// grammar's extent rule.
-    fn shape(&self, elem: Ty<'_>, dims: &[u64]) -> Doc<'static> {
-        let mut d = text("[") + self.ty(elem) + text(";");
-        for (i, &extent) in dims.iter().enumerate() {
-            let sep = if i > 0 { "," } else { "" };
-            if extent == crate::semi::ty::DYNAMIC_EXTENT {
-                d = d + text(format!("{sep} ?"));
-            } else {
-                d = d + text(format!("{sep} {extent}"));
-            }
-        }
-        d + text("]")
-    }
-
-    fn ty(&self, ty: Ty<'_>) -> Doc<'static> {
-        match *ty.kind() {
-            TyKind::Int(IntTy::Signed(w)) => text(format!("i{w}")),
-            TyKind::Int(IntTy::Unsigned(w)) => text(format!("u{w}")),
-            TyKind::BigInt(b) => text(b.name()),
-            TyKind::Fp(FpTy::Ieee(w)) => text(format!("f{w}")),
-            TyKind::Fp(FpTy::BFloat16) => text("bf16"),
-            TyKind::Bool => text("bool"),
-            TyKind::Str => text("str"),
-            TyKind::Char => text("char"),
-            TyKind::Unit => text("()"),
-            TyKind::Tuple(fields) => {
-                text("(")
-                    + comma_sep(fields.iter().map(|&f| self.ty(f)).collect())
-                    + text(if fields.len() == 1 { ",)" } else { ")" })
-            }
-            TyKind::Bottom => text("!"),
-            TyKind::Nullable(inner) => text("Nullable<") + self.ty(inner) + text(">"),
-            TyKind::ConstSeq(elem) => text("ConstSeq<") + self.ty(elem) + text(">"),
-            TyKind::Cell { elem, kind } => {
-                text(kind.surface_name()) + text("<") + self.ty(elem) + text(">")
-            }
-            TyKind::Arc(inner) => text("Arc<") + self.ty(inner) + text(">"),
-            TyKind::Array { elem, dims } => self.shape(elem, dims),
-            TyKind::DefaultPlacement => text("DefaultPlacement"),
-            TyKind::GenericAddrSpace => text("GenericAddrSpace"),
-            TyKind::Simd {
-                elem,
-                dims,
-                scalable,
-            } => {
-                text("Simd<[")
-                    + self.ty(elem)
-                    + text(format!(
-                        "; {}]>",
-                        crate::semi::ty::simd_extents_text(dims, scalable)
-                    ))
-            }
-            TyKind::Ptr { space, kind } => {
-                text(kind.surface_name()) + text("<") + self.ty(space) + text(">")
-            }
-            TyKind::DevArray {
-                elem,
-                dims,
-                placement,
-            } => {
-                let inner = if dims.is_empty() {
-                    self.ty(elem)
-                } else {
-                    self.shape(elem, dims)
-                };
-                text("DevArray<")
-                    + inner
-                    + if matches!(placement.kind(), TyKind::DefaultPlacement) {
-                        Doc::Null
-                    } else {
-                        text(", ") + self.ty(placement)
-                    }
-                    + text(">")
-            }
-            TyKind::Token => text("Token"),
-            TyKind::Future(payloads) => {
-                text("Future<")
-                    + comma_sep(payloads.iter().map(|&p| self.ty(p)).collect())
-                    + text(">")
-            }
-            TyKind::Tensor { elem, dims } => {
-                let inner = if dims.is_empty() {
-                    self.ty(elem)
-                } else {
-                    self.shape(elem, dims)
-                };
-                text("Tensor<") + inner + text(">")
-            }
-            TyKind::Record { def, args, flex } => {
-                let mut d = match flex {
-                    Flexivity::Flex | Flexivity::Rigid | Flexivity::Regional => {
-                        text(format!("[{}] ", cap_name(flex)))
-                    }
-                    Flexivity::Irrelevant => Doc::Null,
-                };
-                d = d + text(format!("#{}", self.defs.path(def).display(self.resolver)));
-                if !args.is_empty() {
-                    // Turbofish so record type args don't clash with cmp `<`.
-                    let parts: Vec<Doc<'static>> = args.iter().map(|&a| self.ty(a)).collect();
-                    d = d + text("::<") + comma_sep(parts) + text(">");
-                }
-                d
-            }
-            TyKind::Closure { params, ret } => {
-                let parts: Vec<Doc<'static>> = params.iter().map(|&p| self.ty(p)).collect();
-                text("(") + comma_sep(parts) + text(") -> ") + self.ty(ret)
-            }
-            // A ground MIR carries no generics or holes; render defensively.
-            TyKind::Generic(g) => text(format!("<generic {}>", g.0)),
-            TyKind::Assoc { .. } => text("<associated type>"),
-            TyKind::Hole(h) => text(format!("<hole {}>", h.0)),
-        }
-    }
-
     // ----- expressions -----
 
     /// Block/statement context: a `Seq` lays its items out `;`-separated (the
@@ -593,11 +495,7 @@ impl Render<'_> {
             ConstFloat(f) => text(f.to_string()),
             ConstBool(b) => text(format!("{b}")),
             ConstChar(c) => text(format!("char#{c}")),
-            ConstSeq(elems) => {
-                crate::semi::hir::print::const_seq_doc(elems, &|t| self.ty(t), &|def| {
-                    self.defs.path(def).display(self.resolver)
-                })
-            }
+            ConstSeq(elems) => self.const_seq(elems),
             Var(v) => var(v),
             Poison => text("poison"),
             Negate(x) => text("-(") + self.value(x) + text(")"),
@@ -826,11 +724,6 @@ impl Render<'_> {
     }
 }
 
-/// Owned text node, so the [`Doc`] never borrows the render context.
-fn text(s: impl Into<String>) -> Doc<'static> {
-    Doc::from(s.into())
-}
-
 fn var(v: VarId) -> Doc<'static> {
     text(format!("v{}", v.0))
 }
@@ -841,26 +734,6 @@ fn pat_ref(path: &[u32]) -> Doc<'static> {
         let _ = write!(s, ".{idx}");
     }
     text(s)
-}
-
-fn comma_sep(docs: Vec<Doc<'static>>) -> Doc<'static> {
-    let mut d = Doc::Null;
-    for (i, item) in docs.into_iter().enumerate() {
-        if i > 0 {
-            d = d + text(", ");
-        }
-        d = d + item;
-    }
-    d
-}
-
-fn cap_name(c: Flexivity) -> &'static str {
-    match c {
-        Flexivity::Flex => "flex",
-        Flexivity::Rigid => "rigid",
-        Flexivity::Regional => "regional",
-        Flexivity::Irrelevant => "",
-    }
 }
 
 /// `str#w0_w1_w2_w3` — all four `StringToken` words, so the literal

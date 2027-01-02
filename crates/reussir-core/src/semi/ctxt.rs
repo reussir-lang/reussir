@@ -288,39 +288,14 @@ pub struct FuncProto<'tcx> {
 /// predicate behind the escape rules (record members, function signatures,
 /// closure captures).
 pub fn contains_kernel_value(ty: Ty<'_>) -> bool {
-    match *ty.kind() {
-        TyKind::DevArray {
-            elem, placement, ..
-        } => contains_kernel_value(elem) || contains_kernel_value(placement),
-        TyKind::Tensor { .. } | TyKind::Future(_) | TyKind::Token => true,
-        TyKind::Record { args, .. } | TyKind::Tuple(args) => {
-            args.iter().any(|&a| contains_kernel_value(a))
-        }
-        TyKind::Closure { params, ret } => {
-            params.iter().any(|&p| contains_kernel_value(p)) || contains_kernel_value(ret)
-        }
-        TyKind::Array { elem, .. } | TyKind::Cell { elem, .. } => contains_kernel_value(elem),
-        TyKind::Nullable(inner) | TyKind::Arc(inner) => contains_kernel_value(inner),
-        TyKind::Ptr { space, .. } => contains_kernel_value(space),
-        TyKind::ConstSeq(_)
-        | TyKind::DefaultPlacement
-        | TyKind::GenericAddrSpace
-        | TyKind::Simd { .. }
-        | TyKind::Int(_)
-        | TyKind::BigInt(_)
-        | TyKind::Fp(_)
-        | TyKind::Bool
-        | TyKind::Str
-        | TyKind::Char
-        | TyKind::Unit
-        | TyKind::Generic(_)
-        | TyKind::Assoc { .. }
-        | TyKind::Hole(_)
-        | TyKind::Bottom => false,
-    }
+    ty.any(&mut |t| {
+        matches!(
+            t.kind(),
+            TyKind::Tensor { .. } | TyKind::Future(_) | TyKind::Token
+        )
+    })
 }
 
-/// Collect private records through every structural type former.
 /// How the reports about an impl's `type` or `const` members word them.
 struct ImplMemberKind {
     noun: &'static str,
@@ -357,58 +332,16 @@ fn cyclic_members(deps: &[Vec<usize>]) -> Vec<usize> {
 }
 
 fn collect_private_records<'tcx>(records: &Records<'_, 'tcx>, ty: Ty<'tcx>, out: &mut Vec<DefId>) {
-    match *ty.kind() {
-        TyKind::Record { def, args, .. } => {
-            if records
+    ty.walk(&mut |t| {
+        if let TyKind::Record { def, .. } = *t.kind()
+            && records
                 .get(&def)
                 .is_some_and(|r| r.visibility == surface::Visibility::Private)
-                && !out.contains(&def)
-            {
-                out.push(def);
-            }
-            for &a in args {
-                collect_private_records(records, a, out);
-            }
+            && !out.contains(&def)
+        {
+            out.push(def);
         }
-        TyKind::Closure { params, ret } => {
-            for &p in params {
-                collect_private_records(records, p, out);
-            }
-            collect_private_records(records, ret, out);
-        }
-        TyKind::DevArray {
-            elem, placement, ..
-        } => {
-            collect_private_records(records, elem, out);
-            collect_private_records(records, placement, out);
-        }
-        TyKind::Future(ps) | TyKind::Tuple(ps) => ps
-            .iter()
-            .for_each(|&p| collect_private_records(records, p, out)),
-        TyKind::Array { elem, .. } | TyKind::Tensor { elem, .. } | TyKind::Cell { elem, .. } => {
-            collect_private_records(records, elem, out);
-        }
-        TyKind::Nullable(inner) | TyKind::Arc(inner) => {
-            collect_private_records(records, inner, out);
-        }
-        TyKind::Ptr { space, .. } => collect_private_records(records, space, out),
-        TyKind::Token
-        | TyKind::ConstSeq(_)
-        | TyKind::DefaultPlacement
-        | TyKind::GenericAddrSpace
-        | TyKind::Simd { .. }
-        | TyKind::Int(_)
-        | TyKind::BigInt(_)
-        | TyKind::Fp(_)
-        | TyKind::Bool
-        | TyKind::Str
-        | TyKind::Char
-        | TyKind::Unit
-        | TyKind::Generic(_)
-        | TyKind::Assoc { .. }
-        | TyKind::Hole(_)
-        | TyKind::Bottom => {}
-    }
+    });
 }
 
 /// Records the generic at the head of a `[flex]`-annotated type (peeling
@@ -634,7 +567,7 @@ pub struct Elaborator<'a, 'tcx> {
     /// batch. `Arc` well-formedness needs member types (the structural `Sync`
     /// check), so annotation-site checks fire only once this is set; types
     /// evaluated earlier (signatures, record members) are re-checked by the
-    /// post-populate sweep ([`Elaborator::sweep_arc_wf`]).
+    /// post-populate sweep ([`Elaborator::check_wf`]).
     ///
     /// [`run_files`]: Elaborator::run_files
     pub(super) records_complete: bool,
@@ -2633,7 +2566,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             };
             self.set_current_file(file);
             for &t in &member_tys {
-                self.sweep_arc_wf(t, span);
+                self.check_wf(t, span, super::wf::Site::Declaration);
             }
             if vis == surface::Visibility::Public {
                 let item = format!("`pub` record `{}`", self.sym(name));
@@ -2654,7 +2587,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 .collect();
             self.set_current_file(file);
             for &t in &tys {
-                self.sweep_arc_wf(t, span);
+                self.check_wf(t, span, super::wf::Site::Declaration);
             }
             if vis == surface::Visibility::Public {
                 let item = format!("`pub fn {}`", self.sym(name));

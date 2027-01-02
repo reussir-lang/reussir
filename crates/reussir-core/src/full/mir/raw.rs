@@ -16,7 +16,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ir_binary::{self, table::ProgramTables};
-use crate::ir_table::{NameId, PathId, Tables, TokenId, TyId};
+pub use crate::ir_raw::{Cap, ConstValue};
+use crate::ir_table::{NameId, Tables, TokenId, TyId};
 
 /// A byte-offset span, file-local (the file is carried at the item level).
 pub type Span = (u32, u32);
@@ -261,75 +262,11 @@ pub struct Transform {
     pub body: String,
 }
 
-/// A type. It refers to the types in it by their positions in the table.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Ty {
-    Tuple(Vec<TyId>),
-    Signed(u16),
-    Unsigned(u16),
-    Ieee(u16),
-    BFloat16,
-    Bool,
-    Str,
-    Char,
-    Unit,
-    Bottom,
-    Nullable(TyId),
-    ConstSeq(TyId),
-    BigInt(crate::semi::ty::BigIntTy),
-    Cell {
-        inner: TyId,
-        kind: crate::semi::ty::CellKind,
-    },
-    Arc(TyId),
-    /// `[cap] path<args>` — a regional/value record type.
-    Record {
-        cap: Cap,
-        path: PathId,
-        args: Vec<TyId>,
-    },
-    Closure {
-        params: Vec<TyId>,
-        ret: TyId,
-    },
-    /// `[elem; extents…]` — a statically shaped array.
-    Array {
-        elem: TyId,
-        dims: Vec<u64>,
-    },
-    DefaultPlacement,
-    GenericAddrSpace,
-    Simd {
-        elem: TyId,
-        dims: Vec<u64>,
-        scalable: bool,
-    },
-    Ptr {
-        space: TyId,
-        kind: crate::semi::ty::PtrKind,
-    },
-    DevArray {
-        elem: TyId,
-        dims: Vec<u64>,
-        placement: Option<TyId>,
-    },
-    Token,
-    Future(Vec<TyId>),
-    /// `Tensor<elem>` (rank zero) or `Tensor<[elem; extents…]>`.
-    Tensor {
-        elem: TyId,
-        dims: Vec<u64>,
-    },
-}
-
-/// The per-use capability prefix printed before a record type (absent = value).
+/// MIR has no type parameters or associated types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Cap {
-    None,
-    Flex,
-    Rigid,
-    Regional,
-}
+pub enum NoGenerics {}
+
+pub type Ty = crate::ir_raw::Ty<NoGenerics, NoGenerics>;
 
 pub use crate::literal::{FloatLit, Integer};
 
@@ -399,25 +336,6 @@ impl Expr {
         self.span = span;
         self
     }
-}
-
-/// A constant value, as its literal; a sequence names its element type,
-/// and a record value its record's qualified path (as in HIR, since a
-/// constant record is not generic).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum ConstValue {
-    Scalar(crate::semi::const_eval::ConstScalar),
-    Seq {
-        elem: TyId,
-        #[serde(with = "ir_binary::nested")]
-        elems: Vec<ConstValue>,
-    },
-    Record {
-        path: PathId,
-        variant: Option<usize>,
-        #[serde(with = "ir_binary::nested")]
-        fields: Vec<ConstValue>,
-    },
 }
 
 /// The variants that HIR also has come first, in the order of HIR.

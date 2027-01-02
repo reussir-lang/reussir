@@ -24,47 +24,11 @@ pub fn ty_features(ty: Ty<'_>) -> FeatureSet {
 }
 
 fn add_ty_features(ty: Ty<'_>, needed: &mut FeatureSet) {
-    match *ty.kind() {
+    ty.walk(&mut |t| match t.kind() {
         TyKind::BigInt(_) => needed.insert(Feature::Rcgmp),
-        TyKind::Token => needed.insert(Feature::OpenXla),
-        TyKind::Future(tys) => {
-            needed.insert(Feature::OpenXla);
-            tys.iter().for_each(|&t| add_ty_features(t, needed));
-        }
-        TyKind::Record { args, .. } | TyKind::Tuple(args) => {
-            args.iter().for_each(|&t| add_ty_features(t, needed));
-        }
-        TyKind::Closure { params, ret } => {
-            params.iter().for_each(|&t| add_ty_features(t, needed));
-            add_ty_features(ret, needed);
-        }
-        TyKind::DevArray {
-            elem, placement, ..
-        } => {
-            add_ty_features(elem, needed);
-            add_ty_features(placement, needed);
-        }
-        TyKind::Array { elem, .. }
-        | TyKind::Tensor { elem, .. }
-        | TyKind::Cell { elem, .. }
-        | TyKind::Nullable(elem)
-        | TyKind::ConstSeq(elem)
-        | TyKind::Arc(elem) => add_ty_features(elem, needed),
-        TyKind::Ptr { space, .. } => add_ty_features(space, needed),
-        TyKind::Int(_)
-        | TyKind::Fp(_)
-        | TyKind::Bool
-        | TyKind::Str
-        | TyKind::Char
-        | TyKind::Unit
-        | TyKind::DefaultPlacement
-        | TyKind::GenericAddrSpace
-        | TyKind::Simd { .. }
-        | TyKind::Generic(_)
-        | TyKind::Assoc { .. }
-        | TyKind::Hole(_)
-        | TyKind::Bottom => {}
-    }
+        TyKind::Token | TyKind::Future(_) => needed.insert(Feature::OpenXla),
+        _ => {}
+    });
 }
 
 /// The features each function needs, closed over calls. `known` gives the

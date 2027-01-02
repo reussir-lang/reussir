@@ -49,7 +49,7 @@
 //! (`Arc<T>`) through. An instantiation — e.g. a trampoline's explicit type
 //! arguments — is the first point where such a type grounds, so mono re-walks
 //! every substituted type and reports any `Arc<i32>`/`Arc<Cell<…>>` it finds
-//! (see [`arc_inner_rejection`]).
+//! (see [`crate::semi::ty_eval::arc_inner_rejection`]).
 
 use std::collections::VecDeque;
 
@@ -74,10 +74,10 @@ use crate::semi::externs::items::ExternItems;
 use crate::semi::externs::table::Records;
 use crate::semi::hir::{self, CmpOp, DecisionTree, Expr, ExprKind, Function, SwitchCases};
 use crate::semi::resolve::DefTable;
-use crate::semi::traits::sync::{SyncEnv, SyncVerdict, wf_arc};
+use crate::semi::traits::sync::{SyncEnv, SyncVerdict};
 use crate::semi::ty::{BigIntTy, FpTy, IntTy, bigint_cast_rejection};
 use crate::semi::ty::{DefId, Flexivity, Ty, TyCtxt, TyKind};
-use crate::semi::ty_eval::arc_inner_rejection;
+use crate::semi::wf;
 use crate::surface::Span;
 use crate::utils::string::StringToken;
 
@@ -337,7 +337,7 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
         origins: FxHashMap::default(),
         records: IndexSet::default(),
         record_defs: input.records,
-        reported_arcs: FxHashSet::default(),
+        reported_wf: FxHashSet::default(),
         sync_traits: [
             Some(crate::semi::traits::builtins::Builtins::IDS.sync),
             input.traits.db.and_then(|db| {
@@ -482,7 +482,7 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
         {
             driver.error(func.span, "a kernel function cannot be a host trampoline, foreign function, intrinsic anchor, or transform anchor");
         }
-        driver.reported_arcs.clear();
+        driver.reported_wf.clear();
 
         // The call that first demanded the instance is the site to correct.
         let (origin_file, origin_span) = driver
@@ -522,7 +522,7 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
             .map(|(name, var, ty)| {
                 let ty = driver.ground.ty(*ty, &subst);
                 driver.note_records(ty);
-                driver.check_arc_inners(ty, func.span);
+                driver.check_wf(ty, func.span);
                 if !func.is_kernel {
                     driver.reject_kernel_escape(ty, func.span, "a host function parameter");
                 }
@@ -545,7 +545,7 @@ pub fn monomorphize<'a, 'tcx>(input: &MonoInput<'a, 'tcx>) -> (mir::Program<'tcx
                 }
             }
         }
-        driver.check_arc_inners(return_ty, func.span);
+        driver.check_wf(return_ty, func.span);
         if !func.is_kernel {
             driver.reject_kernel_escape(return_ty, func.span, "a host function result");
         }
@@ -1020,44 +1020,7 @@ const RECURSION_LIMIT: usize = 128;
 /// without bound (each `f<T>` → `f<Wrap<T>>` step adds a level), which is what
 /// the recursion-limit guard in [`Driver::enqueue`] watches.
 fn ty_depth(ty: Ty<'_>) -> usize {
-    match *ty.kind() {
-        TyKind::Nullable(inner) => 1 + ty_depth(inner),
-        TyKind::Cell { elem: inner, .. } => 1 + ty_depth(inner),
-        TyKind::Arc(inner) | TyKind::ConstSeq(inner) => 1 + ty_depth(inner),
-        TyKind::Ptr { space, .. } => 1 + ty_depth(space),
-        TyKind::DevArray {
-            elem, placement, ..
-        } => 1 + ty_depth(elem).max(ty_depth(placement)),
-        TyKind::Future(ps) | TyKind::Tuple(ps) => {
-            1 + ps.iter().map(|&p| ty_depth(p)).max().unwrap_or(0)
-        }
-        TyKind::Array { elem, .. } | TyKind::Tensor { elem, .. } => 1 + ty_depth(elem),
-        TyKind::Record { args, .. } => 1 + args.iter().map(|&a| ty_depth(a)).max().unwrap_or(0),
-        TyKind::Closure { params, ret } => {
-            1 + params
-                .iter()
-                .copied()
-                .chain(std::iter::once(ret))
-                .map(ty_depth)
-                .max()
-                .unwrap_or(0)
-        }
-        TyKind::Token
-        | TyKind::DefaultPlacement
-        | TyKind::GenericAddrSpace
-        | TyKind::Simd { .. }
-        | TyKind::Int(_)
-        | TyKind::BigInt(_)
-        | TyKind::Fp(_)
-        | TyKind::Bool
-        | TyKind::Str
-        | TyKind::Char
-        | TyKind::Unit
-        | TyKind::Bottom
-        | TyKind::Generic(_)
-        | TyKind::Assoc { .. }
-        | TyKind::Hole(_) => 1,
-    }
+    1 + ty.children().map(ty_depth).max().unwrap_or(0)
 }
 
 /// The surface spelling of an integer type, for diagnostics.
@@ -1169,6 +1132,55 @@ impl<'tcx> SyncEnv<'tcx> for MonoSyncEnv<'_, 'tcx> {
     }
 }
 
+impl<'tcx> wf::WfEnv<'tcx> for MonoSyncEnv<'_, 'tcx> {
+    fn report(&self, error: wf::Error<'tcx>) -> Option<String> {
+        use wf::Error;
+        Some(match error {
+            Error::ArcKind(kind) => format!(
+                "this instantiation grounds an `Arc` inner type that is not a \
+                 `[shared]` record, array, closure, or built-in integer ({kind})"
+            ),
+            Error::ArcSync(_, w) => format!(
+                "this instantiation grounds an `Arc` whose contents are not `Sync`: {}",
+                w.describe()
+            ),
+            Error::CellKind(crate::semi::ty::CellKind::Atomic, _, what) => format!(
+                "this instantiation grounds an `Atomic` cell whose element is {what}"
+            ),
+            Error::CellKind(kind, _, what) => format!(
+                "this instantiation grounds a `{}` cell whose element is {what}",
+                kind.surface_name()
+            ),
+            Error::CellSync(kind, _, w) => format!(
+                "this instantiation grounds a `{}` cell whose element is not `Sync`: {}",
+                kind.surface_name(),
+                w.describe()
+            ),
+            Error::Kernel(position) => {
+                format!("this instantiation puts a scope-confined kernel value in {position}")
+            }
+            Error::Future => {
+                "this instantiation grounds a Future that requires one or more Tensor payloads"
+                    .into()
+            }
+            Error::ConstSeq(..) => {
+                "this instantiation grounds a `ConstSeq` whose element is not a constant type"
+                    .into()
+            }
+            Error::Unresolved => "this instantiation leaves a type unresolved".into(),
+            Error::Storage(reason) => reason.into(),
+            Error::DeviceElement => "this instantiation gives `DevArray` an unsupported scalar element type".into(),
+            Error::Placement => "this instantiation gives `DevArray` a non-placement type argument".into(),
+            Error::TensorElement => "this instantiation grounds a tensor whose element must be a supported integer, floating-point, or bool scalar".into(),
+            Error::ArrayElement(why) => format!(
+                "this instantiation grounds an array element type that is \
+                 not supported ({why}); elements must be plain scalars or \
+                 `[shared]` records"
+            ),
+        })
+    }
+}
+
 /// Mutable worklist + lowering state.
 struct Driver<'a, 'tcx> {
     tcx: &'a TyCtxt<'tcx>,
@@ -1197,10 +1209,8 @@ struct Driver<'a, 'tcx> {
     /// Record definitions (for their default capability) — the deferred `Arc`
     /// inner check needs to tell a `[shared]` record from the rest.
     record_defs: &'a Records<'a, 'tcx>,
-    /// `Arc` types already reported by the deferred inner check; cleared per
-    /// function instance so an offending instantiation reports once, not once
-    /// per mention in the body.
-    reported_arcs: FxHashSet<Ty<'tcx>>,
+    /// Report each type error once per function instance.
+    reported_wf: FxHashSet<Ty<'tcx>>,
     /// The `Sync` trait: the built-in one, and the `#[lang("sync")]`
     /// declaration that stands for it when `core` is loaded.
     sync_traits: [Option<crate::semi::traits::TraitId>; 2],
@@ -2222,265 +2232,26 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
 
     /// Collect every record instance reachable from a ground type.
     fn note_records(&mut self, ty: Ty<'tcx>) {
-        match *ty.kind() {
-            TyKind::Record { def, args, .. } => {
+        ty.walk(&mut |t| {
+            if let TyKind::Record { def, args, .. } = *t.kind() {
                 self.records.insert((def, args));
-                for &arg in args {
-                    self.note_records(arg);
-                }
             }
-            TyKind::Closure { params, ret } => {
-                for &p in params {
-                    self.note_records(p);
-                }
-                self.note_records(ret);
-            }
-            TyKind::Nullable(inner) => self.note_records(inner),
-            TyKind::Cell { elem: inner, .. } => self.note_records(inner),
-            TyKind::Arc(inner) | TyKind::ConstSeq(inner) => self.note_records(inner),
-            TyKind::DevArray {
-                elem, placement, ..
-            } => {
-                self.note_records(elem);
-                self.note_records(placement);
-            }
-            TyKind::Future(ps) | TyKind::Tuple(ps) => ps.iter().for_each(|&p| self.note_records(p)),
-            TyKind::Array { elem, .. } | TyKind::Tensor { elem, .. } => self.note_records(elem),
-            _ => {}
-        }
+        });
     }
 
-    /// The deferred half of the `Arc` inner check (see the module docs):
-    /// `ty_eval` lets a generic inner (`Arc<T>`) through, so a ground
-    /// instantiation is the first point where an `Arc` of a non-box —
-    /// `Arc<i32>`, `Arc<Cell<…>>` — can exist. Walk a substituted type and
-    /// report every such `Arc`, once per type per function instance (see
-    /// [`reported_arcs`](Self::reported_arcs)).
-    fn check_arc_inners(&mut self, ty: Ty<'tcx>, span: Option<Span>) {
-        if let Some(reason) = crate::semi::ty::scalable_storage_rejection(ty)
-            && self.reported_arcs.insert(ty)
-        {
-            self.error(span, reason);
-        }
-        match *ty.kind() {
-            TyKind::Tuple(fields) => {
-                if !self.inside_kernel {
-                    self.reject_kernel_escape(ty, span, "a host tuple");
-                }
-                for &field in fields {
-                    if let Some(reason) = crate::semi::ty_eval::tuple_element_rejection(field)
-                        && self.reported_arcs.insert(ty)
-                    {
-                        self.error(span, reason);
-                    }
-                    self.check_arc_inners(field, span);
-                }
+    fn check_wf(&mut self, ty: Ty<'tcx>, span: Option<Span>) {
+        let env = MonoSyncEnv {
+            ground: &self.ground,
+            record_defs: self.record_defs,
+            resolver: self.resolver,
+        };
+        let site = wf::Site::Instance {
+            inside_kernel: self.inside_kernel,
+        };
+        for (key, message) in wf::check(&env, ty, site, self.record_defs, self.resolver) {
+            if key.is_none_or(|ty| self.reported_wf.insert(ty)) {
+                self.error(span, message);
             }
-            TyKind::DevArray {
-                elem, placement, ..
-            } => {
-                if !crate::semi::ty_eval::device_element_supported(elem)
-                    && self.reported_arcs.insert(ty)
-                {
-                    self.error(
-                        span,
-                        "this instantiation gives `DevArray` an unsupported scalar element type",
-                    );
-                }
-                {
-                    let p = placement;
-                    let valid = match *p.kind() {
-                        TyKind::DefaultPlacement => true,
-                        TyKind::Record { def, args, .. } => {
-                            args.is_empty()
-                                && self
-                                    .record_defs
-                                    .get(&def)
-                                    .is_some_and(|r| r.placement.is_some())
-                        }
-                        _ => false,
-                    };
-                    if !valid && self.reported_arcs.insert(ty) {
-                        self.error(
-                            span,
-                            "this instantiation gives `DevArray` a non-placement type argument",
-                        );
-                    }
-                    self.check_arc_inners(p, span);
-                }
-                self.check_arc_inners(elem, span);
-            }
-            TyKind::Arc(inner) => {
-                let rejection = arc_inner_rejection(
-                    |def| self.record_defs.get(&def).map(|r| r.default_cap),
-                    inner,
-                );
-                if let Some(kind) = rejection {
-                    if self.reported_arcs.insert(ty) {
-                        self.error(
-                            span,
-                            format!(
-                                "this instantiation grounds an `Arc` inner type that is not a \
-                                 `[shared]` record, array, closure, or built-in integer ({kind})"
-                            ),
-                        );
-                    }
-                } else {
-                    // The kind is admissible; the ground backstop for the
-                    // structural half: every member must be `Sync`. Semi
-                    // checks concrete annotations/ctors eagerly but defers
-                    // anything a generic blocks — instantiation is where
-                    // those ground.
-                    let env = MonoSyncEnv {
-                        ground: &self.ground,
-                        record_defs: self.record_defs,
-                        resolver: self.resolver,
-                    };
-                    if let SyncVerdict::NotSync(w) = wf_arc(&env, inner)
-                        && self.reported_arcs.insert(ty)
-                    {
-                        self.error(
-                            span,
-                            format!(
-                                "this instantiation grounds an `Arc` whose contents are not \
-                                 `Sync`: {}",
-                                w.describe()
-                            ),
-                        );
-                    }
-                }
-                self.check_arc_inners(inner, span);
-            }
-            TyKind::Record { args, .. } => {
-                for &arg in args {
-                    self.check_arc_inners(arg, span);
-                }
-            }
-            TyKind::Closure { params, ret } => {
-                for &p in params {
-                    self.check_arc_inners(p, span);
-                }
-                self.check_arc_inners(ret, span);
-            }
-            TyKind::Nullable(inner) => {
-                self.reject_kernel_escape(inner, span, "a nullable wrapper");
-                self.check_arc_inners(inner, span);
-            }
-            TyKind::Cell { elem: inner, kind } => {
-                self.reject_kernel_escape(inner, span, "a cell");
-                // The ground half of the cell element bounds (see semi's
-                // `report_cell_wf`): a generic element defers to this point.
-                use crate::semi::ty::CellKind;
-                use crate::semi::ty_eval::{
-                    atomic_cell_element_rejection, lock_cell_slot_rejection,
-                };
-                match kind {
-                    CellKind::Plain | CellKind::Exclusive => {}
-                    CellKind::Atomic => {
-                        if let Some(what) = atomic_cell_element_rejection(inner)
-                            && self.reported_arcs.insert(ty)
-                        {
-                            self.error(
-                                span,
-                                format!(
-                                    "this instantiation grounds an `Atomic` cell \
-                                     whose element is {what}"
-                                ),
-                            );
-                        }
-                    }
-                    CellKind::Mutex | CellKind::Flatlock | CellKind::Rwlock => {
-                        let slot = lock_cell_slot_rejection(
-                            |def| self.record_defs.get(&def).map(|r| r.default_cap),
-                            inner,
-                        );
-                        if let Some(what) = slot {
-                            if self.reported_arcs.insert(ty) {
-                                self.error(
-                                    span,
-                                    format!(
-                                        "this instantiation grounds a `{}` cell \
-                                         whose element is {what}",
-                                        kind.surface_name()
-                                    ),
-                                );
-                            }
-                        } else {
-                            let env = MonoSyncEnv {
-                                ground: &self.ground,
-                                record_defs: self.record_defs,
-                                resolver: self.resolver,
-                            };
-                            if let SyncVerdict::NotSync(w) =
-                                crate::semi::traits::sync::sync_verdict(&env, inner)
-                                && self.reported_arcs.insert(ty)
-                            {
-                                self.error(
-                                    span,
-                                    format!(
-                                        "this instantiation grounds a `{}` cell whose \
-                                         element is not `Sync`: {}",
-                                        kind.surface_name(),
-                                        w.describe()
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                }
-                self.check_arc_inners(inner, span);
-            }
-            TyKind::Future(ps) => {
-                if (ps.is_empty()
-                    || ps
-                        .iter()
-                        .any(|&p| crate::semi::ty_eval::future_payload_rejection(p).is_some()))
-                    && self.reported_arcs.insert(ty)
-                {
-                    self.error(span, "this instantiation grounds a Future that requires one or more Tensor payloads");
-                }
-                for &p in ps {
-                    self.check_arc_inners(p, span);
-                }
-            }
-            TyKind::Tensor { elem, .. } => {
-                if crate::semi::ty_eval::tensor_element_rejection(elem).is_some()
-                    && self.reported_arcs.insert(ty)
-                {
-                    self.error(span, "this instantiation grounds a tensor whose element must be a supported integer, floating-point, or bool scalar");
-                }
-                self.check_arc_inners(elem, span);
-            }
-            TyKind::ConstSeq(elem) => {
-                // The ground backstop of `ty_eval`'s element check: a generic
-                // element deferred to here.
-                let sym = |key: TokenKey| self.resolver.try_resolve(key).unwrap_or("?").to_owned();
-                if crate::semi::const_eval::const_ty_rejection(self.record_defs, &sym, elem)
-                    .is_err()
-                    && self.reported_arcs.insert(ty)
-                {
-                    self.error(span, "this instantiation grounds a `ConstSeq` whose element is not a constant type");
-                }
-            }
-            TyKind::Array { elem, .. } => {
-                self.reject_kernel_escape(elem, span, "a host array");
-                if let Some(why) = crate::semi::ty_eval::array_element_rejection(
-                    |def| self.record_defs.get(&def).map(|r| r.default_cap),
-                    elem,
-                ) && self.reported_arcs.insert(ty)
-                {
-                    self.error(
-                        span,
-                        format!(
-                            "this instantiation grounds an array element type that is \
-                             not supported ({why}); elements must be plain scalars or \
-                             `[shared]` records"
-                        ),
-                    );
-                }
-                self.check_arc_inners(elem, span);
-            }
-            _ => {}
         }
     }
 
@@ -2496,53 +2267,27 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
         span: Option<Span>,
         worklist: &mut Vec<(DefId, &'tcx [Ty<'tcx>])>,
     ) {
-        match *ty.kind() {
-            TyKind::Record { def, args, .. } => {
-                if self.records.insert((def, args)) {
-                    let depth = args.iter().map(|&t| ty_depth(t)).max().unwrap_or(0);
-                    if depth > RECURSION_LIMIT {
-                        let shown = self.defs.path(def).display(self.resolver);
-                        self.error(
-                            span,
-                            format!(
-                                "type-argument nesting depth {depth} exceeds the recursion \
-                                 limit ({RECURSION_LIMIT}) while instantiating `{shown}`; this \
-                                 is almost certainly polymorphic recursion through a record \
-                                 member"
-                            ),
-                        );
-                        return;
-                    }
-                    worklist.push((def, args));
-                }
-                for &arg in args {
-                    self.discover_records(arg, span, worklist);
-                }
+        if let TyKind::Record { def, args, .. } = *ty.kind()
+            && self.records.insert((def, args))
+        {
+            let depth = args.iter().map(|&t| ty_depth(t)).max().unwrap_or(0);
+            if depth > RECURSION_LIMIT {
+                let shown = self.defs.path(def).display(self.resolver);
+                self.error(
+                    span,
+                    format!(
+                        "type-argument nesting depth {depth} exceeds the recursion \
+                         limit ({RECURSION_LIMIT}) while instantiating `{shown}`; this \
+                         is almost certainly polymorphic recursion through a record \
+                         member"
+                    ),
+                );
+                return;
             }
-            TyKind::Closure { params, ret } => {
-                for &p in params {
-                    self.discover_records(p, span, worklist);
-                }
-                self.discover_records(ret, span, worklist);
-            }
-            TyKind::Nullable(inner) => self.discover_records(inner, span, worklist),
-            TyKind::Cell { elem: inner, .. } => self.discover_records(inner, span, worklist),
-            TyKind::Arc(inner) | TyKind::ConstSeq(inner) => {
-                self.discover_records(inner, span, worklist)
-            }
-            TyKind::DevArray {
-                elem, placement, ..
-            } => {
-                self.discover_records(elem, span, worklist);
-                self.discover_records(placement, span, worklist);
-            }
-            TyKind::Future(ps) | TyKind::Tuple(ps) => ps
-                .iter()
-                .for_each(|&p| self.discover_records(p, span, worklist)),
-            TyKind::Array { elem, .. } | TyKind::Tensor { elem, .. } => {
-                self.discover_records(elem, span, worklist)
-            }
-            _ => {}
+            worklist.push((def, args));
+        }
+        for child in ty.children() {
+            self.discover_records(child, span, worklist);
         }
     }
 
@@ -2592,7 +2337,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                 // `Nullable`/`Cell` wrapper (`next: Nullable<Arc<T>>`) is
                 // legal and semi's wf check blocks on the generic. This walk
                 // is its only ground checkpoint.
-                self.check_arc_inners(ground, record.span);
+                self.check_wf(ground, record.span);
                 self.reject_kernel_escape(ground, record.span, "a record member");
             }
         }
@@ -2796,7 +2541,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             }
         }
         self.note_records(ty);
-        self.check_arc_inners(ty, e.span);
+        self.check_wf(ty, e.span);
         let kind = self.lower_kind(&e.kind, subst, e.span, ty);
         self.check_literal_range(&kind, ty, e.span);
         mir::Expr {
@@ -3289,7 +3034,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
                     _ => arg0.and_then(|t| t.array().map(|(elem, ..)| elem)),
                 };
                 // Type-level `array_element_rejection` is enforced by
-                // `check_arc_inners` for every grounded `TyKind::Array`.
+                // `check_wf` for every grounded `TyKind::Array`.
                 // Enforce the stricter scalar-only rule for `tabulate` and
                 // `fold` when the element type itself is valid.
                 if let Some(elem) = elem
@@ -4786,23 +4531,7 @@ mod tests {
     }
 
     fn is_ground(ty: Ty<'_>) -> bool {
-        match *ty.kind() {
-            TyKind::Generic(_) | TyKind::Assoc { .. } | TyKind::Hole(_) => false,
-            TyKind::Record { args, .. } => args.iter().all(|&a| is_ground(a)),
-            TyKind::Closure { params, ret } => {
-                params.iter().all(|&p| is_ground(p)) && is_ground(ret)
-            }
-            TyKind::Nullable(inner) => is_ground(inner),
-            TyKind::Cell { elem: inner, .. } => is_ground(inner),
-            TyKind::Arc(inner) | TyKind::ConstSeq(inner) => is_ground(inner),
-            TyKind::Ptr { space, .. } => is_ground(space),
-            TyKind::DevArray {
-                elem, placement, ..
-            } => is_ground(elem) && is_ground(placement),
-            TyKind::Future(ps) | TyKind::Tuple(ps) => ps.iter().all(|&p| is_ground(p)),
-            TyKind::Array { elem, .. } | TyKind::Tensor { elem, .. } => is_ground(elem),
-            _ => true,
-        }
+        !ty.any(&mut Ty::is_open)
     }
 
     /// The immediate sub-expressions of a MIR node (decision-tree arms aside).
@@ -5107,6 +4836,50 @@ mod tests {
             )),
             "{reports:#?}"
         );
+    }
+
+    #[test]
+    fn nested_const_seq_reports_once_per_instance() {
+        let reports = mono_reports(
+            r#"
+            fn f<T>(x: ConstSeq<ConstSeq<T>>) -> i64 { 0 }
+            extern "C" trampoline "bad" = f<str>;
+            "#,
+        );
+        assert_eq!(reports.len(), 1, "{reports:#?}");
+        assert!(reports[0].contains("grounds a `ConstSeq`"));
+    }
+
+    #[test]
+    fn blocked_sync_reports_only_the_open_child() {
+        use crate::semi::ty::{CellKind, GenericId};
+        with_tcx(|tcx| {
+            let records = Records::default();
+            let resolver = reussir_syntax::new_threaded_interner();
+            let env = MonoSyncEnv {
+                ground: &Grounding::new(tcx, None),
+                record_defs: &records,
+                resolver: &resolver,
+            };
+            let check = |ty| {
+                wf::check(
+                    &env,
+                    ty,
+                    wf::Site::Instance {
+                        inside_kernel: false,
+                    },
+                    &records,
+                    &resolver,
+                )
+            };
+            assert!(check(tcx.mk_arc(tcx.mk(TyKind::Bottom))).is_empty());
+            let t = tcx.mk_generic(GenericId(0));
+            for ty in [tcx.mk_arc(t), tcx.mk_cell(t, CellKind::Mutex)] {
+                let errors = check(ty);
+                assert_eq!(errors.len(), 1, "{errors:?}");
+                assert_eq!(errors[0].0, Some(t));
+            }
+        });
     }
 
     #[test]

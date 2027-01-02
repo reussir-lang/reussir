@@ -21,6 +21,7 @@ pub mod ir;
 pub mod ir_binary;
 /// The shared logos lexer for the textual IR (both the MIR and HIR grammars).
 pub mod ir_lex;
+mod ir_raw;
 /// The tables of names, types and string tokens in a parsed IR dump.
 pub mod ir_table;
 pub mod launch;
