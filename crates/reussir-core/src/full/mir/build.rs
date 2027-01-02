@@ -17,14 +17,14 @@ use rustc_hash::FxHashMap;
 
 use crate::full::mir::{self, grammar as ir, raw};
 use crate::ir_lex::lex;
+use crate::ir_raw::Build;
 use crate::ir_table::{
     Entries, NameId, PathId, PerEntry, Segments, TableBuilder, Tables, TokenId, TyId,
 };
-use crate::semi::const_eval::ConstValue;
 use crate::semi::ctxt::{DefaultCap, TransformScript};
 use crate::semi::hir::{ArithOp, CmpOp, IntRange, VarId};
 use crate::semi::resolve::DefTable;
-use crate::semi::ty::{DefId, Flexivity, FpTy, IntTy, Ty, TyCtxt, TyKind};
+use crate::semi::ty::{DefId, Ty, TyCtxt, TyKind};
 use crate::utils::string::StringToken;
 
 /// A parsed program plus the fresh tables needed to re-print it.
@@ -222,26 +222,6 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
         key
     }
 
-    /// A constant value; a record value names its record by path.
-    fn const_value(&mut self, value: &raw::ConstValue) -> ConstValue<'tcx> {
-        match value {
-            raw::ConstValue::Scalar(scalar) => ConstValue::Scalar(scalar.clone()),
-            raw::ConstValue::Seq { elem, elems } => ConstValue::Seq {
-                elem: self.ty(*elem),
-                elems: elems.iter().map(|e| self.const_value(e)).collect(),
-            },
-            raw::ConstValue::Record {
-                path,
-                variant,
-                fields,
-            } => ConstValue::Record {
-                def: self.record_def(*path),
-                variant: *variant,
-                fields: fields.iter().map(|f| self.const_value(f)).collect(),
-            },
-        }
-    }
-
     /// The `DefId` for a record path, declaring it on first sight.
     /// Multi-segment paths (`pkg::m::Cell`) split back into module + item
     /// name, so re-prints display the same qualified path.
@@ -286,7 +266,7 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
                 let vs: Vec<mir::VariantDef<'tcx>> = variants
                     .iter()
                     .map(|v| {
-                        let fields: Vec<Ty<'tcx>> = v.fields.iter().map(|&t| self.ty(t)).collect();
+                        let fields = self.tys(&v.fields);
                         mir::VariantDef {
                             name: self.sym(v.name),
                             symbol: self.sym(v.symbol),
@@ -444,101 +424,6 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
             span: f
                 .span
                 .map(|(start, end)| crate::surface::Span { start, end }),
-        }
-    }
-
-    fn ty(&mut self, id: TyId) -> Ty<'tcx> {
-        match self.tys.get(id.index()) {
-            Some(&ty) => ty,
-            None => {
-                self.fail(format!(
-                    "type {} is not in the table before its use",
-                    id.index()
-                ));
-                self.tcx.mk_unit()
-            }
-        }
-    }
-
-    /// Build one entry of the type table.
-    fn table_ty(&mut self, t: &raw::Ty) -> Ty<'tcx> {
-        match t {
-            raw::Ty::Signed(w) => self.tcx.mk_int(IntTy::Signed(*w)),
-            raw::Ty::Unsigned(w) => self.tcx.mk_int(IntTy::Unsigned(*w)),
-            raw::Ty::Ieee(w) => self.tcx.mk_fp(FpTy::Ieee(*w)),
-            raw::Ty::BFloat16 => self.tcx.mk_fp(FpTy::BFloat16),
-            raw::Ty::Bool => self.tcx.mk_bool(),
-            raw::Ty::Str => self.tcx.mk_str(),
-            raw::Ty::Char => self.tcx.mk_char(),
-            raw::Ty::Unit => self.tcx.mk_unit(),
-            raw::Ty::Tuple(fields) => {
-                let fields: Vec<_> = fields.iter().map(|&f| self.ty(f)).collect();
-                self.tcx.mk_tuple(&fields)
-            }
-            raw::Ty::Bottom => self.tcx.mk(TyKind::Bottom),
-            raw::Ty::Nullable(inner) => {
-                let inner = self.ty(*inner);
-                self.tcx.mk_nullable(inner)
-            }
-            raw::Ty::ConstSeq(elem) => {
-                let elem = self.ty(*elem);
-                self.tcx.mk_const_seq(elem)
-            }
-            raw::Ty::BigInt(b) => self.tcx.mk(TyKind::BigInt(*b)),
-            raw::Ty::Cell { inner, kind } => {
-                let inner = self.ty(*inner);
-                self.tcx.mk_cell(inner, *kind)
-            }
-            raw::Ty::Arc(inner) => {
-                let inner = self.ty(*inner);
-                self.tcx.mk_arc(inner)
-            }
-            raw::Ty::Record { cap: c, path, args } => {
-                let def = self.record_def(*path);
-                let args: Vec<Ty<'tcx>> = args.iter().map(|&a| self.ty(a)).collect();
-                self.tcx.mk_record(def, &args, cap(*c))
-            }
-            raw::Ty::Closure { params, ret } => {
-                let params: Vec<Ty<'tcx>> = params.iter().map(|&p| self.ty(p)).collect();
-                let ret = self.ty(*ret);
-                self.tcx.mk_closure(&params, ret)
-            }
-            raw::Ty::Array { elem, dims } => {
-                let elem = self.ty(*elem);
-                self.tcx.mk_array(elem, dims)
-            }
-            raw::Ty::DefaultPlacement => self.tcx.mk(TyKind::DefaultPlacement),
-            raw::Ty::GenericAddrSpace => self.tcx.mk(TyKind::GenericAddrSpace),
-            raw::Ty::Simd {
-                elem,
-                dims,
-                scalable,
-            } => {
-                let elem = self.ty(*elem);
-                self.tcx.mk_simd(elem, dims, *scalable)
-            }
-            raw::Ty::Ptr { space, kind } => {
-                let space = self.ty(*space);
-                self.tcx.mk_ptr(space, *kind)
-            }
-            raw::Ty::DevArray {
-                elem,
-                dims,
-                placement,
-            } => {
-                let elem = self.ty(*elem);
-                let placement = placement.map(|p| self.ty(p));
-                self.tcx.mk_devarray(elem, dims, placement)
-            }
-            raw::Ty::Token => self.tcx.mk(TyKind::Token),
-            raw::Ty::Future(payloads) => {
-                let payloads: Vec<_> = payloads.iter().map(|&p| self.ty(p)).collect();
-                self.tcx.mk_future(&payloads)
-            }
-            raw::Ty::Tensor { elem, dims } => {
-                let elem = self.ty(*elem);
-                self.tcx.mk_tensor(elem, dims)
-            }
         }
     }
 
@@ -893,12 +778,37 @@ impl<'a, 'tcx> Builder<'a, 'tcx> {
     }
 }
 
-fn cap(c: raw::Cap) -> Flexivity {
-    match c {
-        raw::Cap::None => Flexivity::Irrelevant,
-        raw::Cap::Flex => Flexivity::Flex,
-        raw::Cap::Rigid => Flexivity::Rigid,
-        raw::Cap::Regional => Flexivity::Regional,
+impl<'tcx> Build<'tcx> for Builder<'_, 'tcx> {
+    type Param = raw::NoGenerics;
+    type TraitPath = raw::NoGenerics;
+
+    fn tcx(&self) -> &TyCtxt<'tcx> {
+        self.tcx
+    }
+
+    fn lookup_record(&mut self, path: PathId) -> Option<DefId> {
+        Some(self.record_def(path))
+    }
+
+    fn param_ty(&mut self, position: raw::NoGenerics) -> Ty<'tcx> {
+        match position {}
+    }
+
+    fn assoc_ty(&mut self, path: raw::NoGenerics, _: &[TyId], _: NameId) -> Ty<'tcx> {
+        match path {}
+    }
+
+    fn ty(&mut self, id: TyId) -> Ty<'tcx> {
+        match self.tys.get(id.index()) {
+            Some(&ty) => ty,
+            None => {
+                self.fail(format!(
+                    "type {} is not in the table before its use",
+                    id.index()
+                ));
+                self.tcx.mk_unit()
+            }
+        }
     }
 }
 

@@ -1,18 +1,16 @@
 //! The owned, context-free AST the HIR grammar (`semi/hir/grammar.lalrpop`) produces.
 //!
-//! Mirrors [`crate::full::mir::raw`] (the MIR side) and reuses its operator/
-//! capability enums, but the call forms carry a `#path` + type-argument list
-//! (the HIR is pre-mono and item-keyed, not symbol-keyed) and types/functions
-//! may mention generics (`$n`). A fully elaborated HIR has no inference
-//! holes, so the textual form does not represent them.
+//! HIR and MIR use the same operators. HIR calls use a `#path` and type arguments.
+//! Types and functions can refer to type parameters (`$n`). HIR has no inference holes.
 //!
 //! Names, paths, types and string literals are in the tables of the [`Program`]; the
 //! rest of the tree refers to them by position.
 
 pub use crate::full::mir::raw::{
-    ArithOp, Cap, CmpOp, FileEntry, FloatLit, Integer, Span, char_scalar, float_lit,
-    float_path_segs, small_u32, small_u64, small_usize,
+    ArithOp, CmpOp, FileEntry, FloatLit, Integer, Span, char_scalar, float_lit, float_path_segs,
+    small_u32, small_u64, small_usize,
 };
+pub use crate::ir_raw::{Cap, ConstValue};
 pub use crate::ir_table::{NameId, PathId, TableBuilder, Tables, TokenId, TyId};
 
 use serde::{Deserialize, Serialize};
@@ -95,24 +93,6 @@ pub struct TraitConstItem {
     pub name: NameId,
     pub ty: TyId,
     pub default: Option<ConstValue>,
-}
-
-/// A constant value, as its literal; a sequence names its element type,
-/// and a record value its record's qualified path.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum ConstValue {
-    Scalar(crate::semi::const_eval::ConstScalar),
-    Seq {
-        elem: TyId,
-        #[serde(with = "ir_binary::nested")]
-        elems: Vec<ConstValue>,
-    },
-    Record {
-        path: PathId,
-        variant: Option<usize>,
-        #[serde(with = "ir_binary::nested")]
-        fields: Vec<ConstValue>,
-    },
 }
 
 /// A trait method signature; parameters are positional types with the
@@ -415,76 +395,8 @@ pub struct Param {
     pub ty: TyId,
 }
 
-/// An entry of the type table. It refers only to entries before it.
-/// The variants that MIR also has come first, in the order of MIR.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Ty {
-    Tuple(Vec<TyId>),
-    Signed(u16),
-    Unsigned(u16),
-    Ieee(u16),
-    BFloat16,
-    Bool,
-    Str,
-    Char,
-    Unit,
-    Bottom,
-    Nullable(TyId),
-    ConstSeq(TyId),
-    BigInt(crate::semi::ty::BigIntTy),
-    Cell {
-        inner: TyId,
-        kind: crate::semi::ty::CellKind,
-    },
-    Arc(TyId),
-    Record {
-        cap: Cap,
-        path: PathId,
-        args: Vec<TyId>,
-    },
-    Closure {
-        params: Vec<TyId>,
-        ret: TyId,
-    },
-    /// `[elem; extents…]` — a statically shaped array.
-    Array {
-        elem: TyId,
-        dims: Vec<u64>,
-    },
-    DefaultPlacement,
-    GenericAddrSpace,
-    Simd {
-        elem: TyId,
-        dims: Vec<u64>,
-        scalable: bool,
-    },
-    Ptr {
-        space: TyId,
-        kind: crate::semi::ty::PtrKind,
-    },
-    DevArray {
-        elem: TyId,
-        dims: Vec<u64>,
-        placement: Option<TyId>,
-    },
-    Token,
-    Future(Vec<TyId>),
-    /// `Tensor<elem>` (rank zero) or `Tensor<[elem; extents…]>`.
-    Tensor {
-        elem: TyId,
-        dims: Vec<u64>,
-    },
-    /// The position of a type parameter in the list of its item. The list of a
-    /// trait method comes after the list of the trait.
-    Generic(u32),
-    /// An associated type: the trait's qualified path and full argument
-    /// list (`args[0]` is the implementing type), then the type's name.
-    Assoc {
-        path: PathId,
-        args: Vec<TyId>,
-        name: NameId,
-    },
-}
+/// HIR types can refer to type parameters and associated types.
+pub type Ty = crate::ir_raw::Ty<u32, PathId>;
 
 /// A typed HIR node — every node carries its [`Ty`] (see the MIR twin
 /// [`crate::full::mir::raw::Expr`]); the re-intern pass reads it rather than
