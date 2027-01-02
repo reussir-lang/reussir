@@ -242,15 +242,23 @@ compilePolymorphicFFI(mlir::ModuleOp moduleOp, bool optimized,
 
   // One store for the module's textures: an open checks and syncs the whole
   // database.
+  std::string messages;
+  llvm::raw_string_ostream diagnostics(messages);
   PolyffiCache cache;
   if (!uncompiledOps.empty())
-    cache = openPolyffiCache();
+    cache = openPolyffiCache(diagnostics);
   for (ReussirPolyFFIOp op : uncompiledOps) {
     std::string monomorphized = monomorphize(moduleOp, op);
-    std::unique_ptr<llvm::MemoryBuffer> bitcode = compileRustSourceToBitcode(
-        context, monomorphized, additionalArgs, rustPath, libDirs, &cache);
+    std::unique_ptr<llvm::MemoryBuffer> bitcode =
+        compileRustSourceToBitcode(context, monomorphized, additionalArgs,
+                                   rustPath, libDirs, &cache, diagnostics);
     if (!bitcode)
-      return mlir::failure();
+      return mlir::emitError(op.getLoc()) << "Rust compilation failed\n"
+                                          << messages;
+    if (!messages.empty()) {
+      mlir::emitWarning(op.getLoc()) << messages;
+      messages.clear();
+    }
     llvm::ArrayRef<char> buffer(bitcode->getBufferStart(),
                                 bitcode->getBufferSize());
     mlir::DenseElementsAttr blob = mlir::DenseElementsAttr::getFromRawBuffer(

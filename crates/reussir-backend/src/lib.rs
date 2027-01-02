@@ -43,6 +43,11 @@ pub fn reussir_dialect_handle() -> DialectHandle {
 /// pipeline needs) are applied as dialects load. Prefer this over building a
 /// context by hand and calling [`register_all_dialects`].
 pub fn context() -> Context {
+    context_with_threading(true)
+}
+
+/// Create a context with or without a separate MLIR thread pool.
+pub fn context_with_threading(threading: bool) -> Context {
     let registry = DialectRegistry::new();
     // SAFETY: `registry` is a live melior dialect registry; the C API only
     // inserts dialects, extensions and translations into it.
@@ -52,7 +57,7 @@ pub fn context() -> Context {
     // lowering), matching mlir-opt: eagerly loading every available dialect
     // would pull in ones (complex, gpu, ...) whose ConvertToLLVM promise the
     // pass would then check without the conversion ever needing them.
-    let context = Context::new_with_registry(&registry, /* threading */ true);
+    let context = Context::new_with_registry(&registry, threading);
     // Load the dialects used to build IR eagerly so ops and types can be
     // constructed directly through the API (e.g. [`dialect`] op builders and
     // [`dialect::ty`] type constructors): building goes through each dialect's

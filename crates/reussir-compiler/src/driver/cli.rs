@@ -2,6 +2,7 @@
 //! exit stages from flags and extensions, the small flag parsers, and the
 //! input/output plumbing shared by every text stage.
 
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use palc::Parser;
@@ -363,6 +364,11 @@ pub(crate) struct Cli {
     #[arg(long = "codegen-units", default_value = "1")]
     pub(crate) codegen_units: u32,
 
+    /// Compile up to this many units at once. The default uses available CPUs.
+    /// The job limit from `rene` also applies.
+    #[arg(long = "codegen-workers")]
+    pub(crate) codegen_workers: Option<NonZeroUsize>,
+
     /// Omit source locations (the file table and `[start..end]` spans) from
     /// `hir`/`mir` outputs. The default output is lossless — it round-trips
     /// spans and file attribution — but structural readers (FileCheck tests,
@@ -382,6 +388,24 @@ pub(crate) struct Cli {
 }
 
 impl Cli {
+    /// Each unit has its own MLIR context. Only a single module can use
+    /// an internal MLIR pool, and only when the caller sets no worker limit.
+    pub(crate) fn context(&self) -> reussir_backend::melior::Context {
+        reussir_backend::context_with_threading(
+            self.codegen_units == 1 && self.worker_limit().is_none(),
+        )
+    }
+
+    pub(crate) fn worker_limit(&self) -> Option<NonZeroUsize> {
+        if self.disable_backend_multithreading {
+            return Some(NonZeroUsize::MIN);
+        }
+        let budget = std::env::var("REUSSIR_CODEGEN_WORKERS")
+            .ok()
+            .and_then(|s| s.parse().ok());
+        self.codegen_workers.into_iter().chain(budget).min()
+    }
+
     /// Resolve the CLI color policy against this process's stderr.
     pub(crate) fn use_color(&self) -> bool {
         use std::io::IsTerminal;

@@ -306,6 +306,13 @@ unsafe extern "C" {
         output_path: MlirStringRef,
     ) -> bool;
 
+    /// Collect one report for all units. The last context writes the report.
+    pub fn reussirContextsEnableTokenReuseRemarks(
+        contexts: *const MlirContext,
+        count: usize,
+        output_path: MlirStringRef,
+    ) -> bool;
+
     /// Monomorphizes and compiles polymorphic FFI operations in the module.
     /// Returns true on success. `rust_path` and the `lib_dirs` array (of
     /// `n_lib_dirs` entries) name the rustc executable and the Rust package

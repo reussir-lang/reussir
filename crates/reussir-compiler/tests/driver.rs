@@ -1024,8 +1024,10 @@ fn a_static_library_under_lto_archives_bitcode() {
 #[test]
 fn a_static_library_is_reproducible() {
     let (dir, src) = source("staticlib-repro");
-    let build = |name: &str| -> Vec<u8> {
-        let lib = dir.path().join(name);
+    // Member names derive from the archive name. Keep it fixed.
+    let lib = dir.path().join("libsame.a");
+    let report = dir.path().join("reuse.json");
+    let build = |workers: &str| {
         let output = rrc(&[
             &src,
             Path::new("-o"),
@@ -1035,20 +1037,49 @@ fn a_static_library_is_reproducible() {
             Path::new("--relocation-mode"),
             Path::new("pic"),
             Path::new("--codegen-units"),
-            Path::new("2"),
+            Path::new("8"),
+            Path::new("--codegen-workers"),
+            Path::new(workers),
+            Path::new("--token-reuse-remarks"),
+            &report,
         ]);
         assert!(
             output.status.success(),
             "staticlib failed:\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        std::fs::read(&lib).expect("read the archive")
+        let bytes = std::fs::read(&lib).expect("read the archive");
+        (bytes, read(&report), output.stderr)
     };
-    // Same name both times: the member names derive from it, so a differing
-    // name would differ for an uninteresting reason.
-    let first = build("libsame.a");
-    let second = build("libsame.a");
-    assert_eq!(first, second, "two identical builds differ");
+    let first = build("1");
+    assert_eq!(first, build("8"));
+    assert_eq!(first, build("8"));
+}
+
+#[test]
+fn codegen_reports_the_first_failure_in_unit_order() {
+    let (dir, src) = source("worker-errors");
+    let out = dir.path().join("out.mlir");
+    for index in [0, 3, 7] {
+        std::fs::create_dir(dir.path().join(format!("out.{index}.mlir"))).unwrap();
+    }
+    let fail = |workers: &str| {
+        let output = rrc(&[
+            &src,
+            Path::new("-o"),
+            &out,
+            Path::new("--codegen-units"),
+            Path::new("8"),
+            Path::new("--codegen-workers"),
+            Path::new(workers),
+        ]);
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let serial = fail("1");
+    assert!(serial.contains("out.0.mlir"), "{serial}");
+    assert_eq!(serial, fail("8"));
+    assert!(fail("0").contains("--codegen-workers"));
 }
 
 /// Like [`rrc`], with the toolchain environment scrubbed, so assertions

@@ -22,6 +22,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <system_error>
 #include <tuple>
@@ -162,14 +163,12 @@ llvm::StringRef reasonName(AllocationReason reason) {
   return "";
 }
 
-class TokenReuseJsonStreamer final
-    : public mlir::remark::detail::MLIRRemarkStreamerBase {
+class TokenReuseReport {
 public:
-  explicit TokenReuseJsonStreamer(std::unique_ptr<llvm::raw_fd_ostream> output)
+  explicit TokenReuseReport(std::unique_ptr<llvm::raw_fd_ostream> output)
       : output(std::move(output)) {}
 
-  void streamOptimizationRemark(
-      const mlir::remark::detail::Remark &remark) override {
+  void streamOptimizationRemark(const mlir::remark::detail::Remark &remark) {
     if (remark.getCategoryName() != "TokenReuse")
       return;
 
@@ -214,13 +213,7 @@ public:
     decision.instances.emplace(remark.getFunction());
   }
 
-  void finalize() override {
-    std::lock_guard<std::mutex> lock(mutex);
-    if (finalized)
-      return;
-    finalized = true;
-    writeReport();
-  }
+  ~TokenReuseReport() { writeReport(); }
 
 private:
   InternedLocation internLocation(mlir::Location loc) {
@@ -451,15 +444,39 @@ private:
   std::map<std::string, LocationId> locationIds;
   std::vector<LocationNode> locations;
   std::map<DecisionKey, Decision> decisions;
-  bool finalized = false;
+};
+
+class TokenReuseJsonStreamer final
+    : public mlir::remark::detail::MLIRRemarkStreamerBase {
+public:
+  explicit TokenReuseJsonStreamer(std::shared_ptr<TokenReuseReport> report)
+      : report(std::move(report)) {}
+
+  void streamOptimizationRemark(
+      const mlir::remark::detail::Remark &remark) override {
+    report->streamOptimizationRemark(remark);
+  }
+
+  void finalize() override { report.reset(); }
+
+private:
+  std::shared_ptr<TokenReuseReport> report;
 };
 
 } // namespace
 
 bool reussirContextEnableTokenReuseRemarks(MlirContext context,
                                            MlirStringRef outputPath) {
-  mlir::MLIRContext *ctx = unwrap(context);
-  if (ctx->getRemarkEngine())
+  return reussirContextsEnableTokenReuseRemarks(&context, 1, outputPath);
+}
+
+bool reussirContextsEnableTokenReuseRemarks(const MlirContext *contexts,
+                                            size_t count,
+                                            MlirStringRef outputPath) {
+  std::span units(contexts, count);
+  if (std::ranges::any_of(units, [](MlirContext context) {
+        return unwrap(context)->getRemarkEngine();
+      }))
     return false;
 
   std::error_code error;
@@ -474,8 +491,14 @@ bool reussirContextEnableTokenReuseRemarks(MlirContext context,
   // directly so unrelated pass remarks never reach this enabled-only path.
   categories.passed = "TokenReuse";
   categories.missed = "TokenReuse";
-  auto streamer = std::make_unique<TokenReuseJsonStreamer>(std::move(output));
-  auto policy = std::make_unique<mlir::remark::RemarkEmittingPolicyAll>();
-  return mlir::succeeded(mlir::remark::enableOptimizationRemarks(
-      *ctx, std::move(streamer), std::move(policy), categories));
+  auto report = std::make_shared<TokenReuseReport>(std::move(output));
+  for (MlirContext context : units) {
+    auto streamer = std::make_unique<TokenReuseJsonStreamer>(report);
+    auto policy = std::make_unique<mlir::remark::RemarkEmittingPolicyAll>();
+    if (mlir::failed(mlir::remark::enableOptimizationRemarks(
+            *unwrap(context), std::move(streamer), std::move(policy),
+            categories)))
+      return false;
+  }
+  return true;
 }

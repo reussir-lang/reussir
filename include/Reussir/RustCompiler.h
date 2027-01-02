@@ -20,6 +20,7 @@
 #include <llvm/ADT/StringRef.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/raw_ostream.h>
 #include <memory>
 #include <string>
 
@@ -31,8 +32,8 @@ struct PolyffiCacheCloser {
 };
 /// The polyffi bitcode store; empty when it cannot be opened.
 using PolyffiCache = std::unique_ptr<ReussirPolyffiCache, PolyffiCacheCloser>;
-/// Open the store. A failure is reported on stderr.
-PolyffiCache openPolyffiCache();
+/// Open the store. Send failures to the caller's diagnostic stream.
+PolyffiCache openPolyffiCache(llvm::raw_ostream &diagnostics = llvm::errs());
 /// Locate the `rustc` used to compile FFI textures. A non-empty `preferred`
 /// path (an explicit `--polyffi-rust-path` threaded down from the driver) is
 /// returned verbatim; otherwise the `REUSSIR_RUSTC` environment variable and
@@ -61,6 +62,7 @@ compileRustSourceToBitcode(llvm::LLVMContext &context,
                            llvm::ArrayRef<llvm::StringRef> additionalArgs = {},
                            llvm::StringRef rustcPath = {},
                            llvm::ArrayRef<llvm::StringRef> rustcDepsDirs = {},
-                           const PolyffiCache *cache = nullptr);
+                           const PolyffiCache *cache = nullptr,
+                           llvm::raw_ostream &diagnostics = llvm::errs());
 } // namespace reussir
 #endif // REUSSIR_RUSTCOMPILER_H

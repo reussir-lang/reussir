@@ -252,12 +252,14 @@ pub async fn build(
     // remain concurrent, but their ANSI escape sequences can never interleave.
     let completed =
         futures_util::future::join_all(invocations.into_iter().map(|(invocation, bar)| {
-            execution.pool.run(move || async move {
-                let result = invocation.run().await;
-                bar.finish_and_clear();
-                execution.progress.remove(&bar);
-                result
-            })
+            execution
+                .pool
+                .run_compiler(opts.profile.codegen_units, move |workers| async move {
+                    let result = invocation.with_workers(workers).run().await;
+                    bar.finish_and_clear();
+                    execution.progress.remove(&bar);
+                    result
+                })
         }))
         .await;
     let mut failure = None;
@@ -369,6 +371,13 @@ pub(crate) struct Invocation {
 }
 
 impl Invocation {
+    /// The scheduler sets the worker limit after it selects the cache key.
+    pub(crate) fn with_workers(mut self, workers: usize) -> Self {
+        self.envs
+            .push(("REUSSIR_CODEGEN_WORKERS", workers.to_string().into()));
+        self
+    }
+
     /// The directory-cache producer is synchronous and runs off the event
     /// loop. Keep its invocation and diagnostic contract identical to `run`.
     pub(crate) fn run_blocking(self) -> Result<CompletedInvocation, Error> {

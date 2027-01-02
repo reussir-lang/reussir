@@ -5,7 +5,8 @@
 //! completion-based runtime drives any number of them concurrently — so the
 //! pool reduces to the admission bound: a semaphore whose permit is held
 //! from spawn to completion, keeping at most `jobs` processes in flight at
-//! once. Concurrency comes from the callers awaiting several [`Pool::run`]s
+//! once. A compiler can reserve extra permits for codegen workers.
+//! Concurrency comes from the callers awaiting several [`Pool::run`]s
 //! at a time (`join_all`, the ready-queue pipeline); the permit only bounds
 //! how many are past admission.
 //!
@@ -42,6 +43,20 @@ impl Pool {
         self.jobs
     }
 
+    /// Reserve one permit, then take only available permits for other units.
+    /// Waiting for more permits here can deadlock two compilers.
+    pub(crate) async fn run_compiler<F, Fut, R>(&self, units: Option<u32>, task: F) -> R
+    where
+        F: FnOnce(usize) -> Fut,
+        Fut: Future<Output = R>,
+    {
+        let _permit = self.permits.acquire().await;
+        let extra: Vec<_> = (1..units.unwrap_or(1))
+            .map_while(|_| self.permits.try_acquire())
+            .collect();
+        task(1 + extra.len()).await
+    }
+
     /// Run one task under a `-j` permit: acquired before the task starts,
     /// held until its future completes. The future runs on the caller's own
     /// runtime.
@@ -66,6 +81,27 @@ mod tests {
         compio::runtime::Runtime::new()
             .expect("compio runtime")
             .block_on(fut)
+    }
+
+    #[test]
+    fn compilers_share_the_job_limit() {
+        block_on(async {
+            let pool = Pool::new(NonZeroUsize::new(3));
+            let pool = &pool;
+            pool.run_compiler(Some(2), |workers| async move {
+                assert_eq!(workers, 2);
+                pool.run_compiler(Some(8), |workers| async move {
+                    assert_eq!(workers, 1);
+                    assert!(pool.permits.try_acquire().is_none());
+                })
+                .await;
+            })
+            .await;
+            let workers = pool.run_compiler(Some(8), std::future::ready).await;
+            assert_eq!(workers, 3);
+            let workers = pool.run_compiler(None, std::future::ready).await;
+            assert_eq!(workers, 1);
+        });
     }
 
     /// Every task completes and returns its value.

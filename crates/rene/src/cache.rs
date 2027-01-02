@@ -157,6 +157,7 @@ impl Request {
         cache: Arc<Cache>,
         color: bool,
         progress: &MultiProgress,
+        workers: usize,
     ) -> Result<(plan::Artifacts, bool), Error> {
         let produced = std::cell::Cell::new(false);
         let lease = cache
@@ -180,6 +181,7 @@ impl Request {
                         outputs.push(plan::token_reuse_report_path(&command.out));
                     }
                     let completed = compile::Invocation::from_planned(command, &self.rustc, color)
+                        .with_workers(workers)
                         .run_blocking()
                         .map_err(compcache::Error::producer)?;
                     progress

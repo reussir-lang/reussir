@@ -166,6 +166,11 @@ MlirPass reussirCreateReconcileUnrealizedCastsPass(void);
 bool reussirContextEnableTokenReuseRemarks(MlirContext context,
                                            MlirStringRef outputPath);
 
+// Collects one report for all units. The last context writes the report.
+bool reussirContextsEnableTokenReuseRemarks(const MlirContext *contexts,
+                                            size_t count,
+                                            MlirStringRef outputPath);
+
 // Monomorphizes and compiles polymorphic FFI operations in the module. Returns
 // true on success. `rustPath` and the `libDirs` array (of `nLibDirs` entries)
 // name the rustc executable and the Rust package search directories

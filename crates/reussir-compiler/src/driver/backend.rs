@@ -3,7 +3,12 @@
 //! to the requested artifact, including the packaged (staticlib) and linked
 //! (executable/dynlib) finishes.
 
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+
+use rayon::prelude::*;
+use reussir_backend::melior::Context;
+use reussir_backend::melior::diagnostic::{Diagnostic, DiagnosticSeverity};
 
 use reussir_backend::llvm::LlvmLowering;
 use reussir_backend::melior::ir::Module;
@@ -20,6 +25,7 @@ use crate::{
 
 use super::Produced;
 use super::cli::{Cli, parse_transform_scripts, resolve_drop_order, write_output};
+use super::frontend::Unit;
 use super::link::{ScratchMembers, link_product, polyffi_paths};
 use super::stage::{IrFormat, Stage, is_compressed_name};
 
@@ -36,10 +42,10 @@ fn serialize(text: String, stage: Stage, format: IrFormat) -> Result<Vec<u8>, St
 /// The shared back leg from a produced text/module: write a text dump, or run
 /// the MLIR lowering pipeline and emit the requested artifact.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn backend(
+pub(crate) fn backend<'c>(
     cli: &Cli,
-    context: &reussir_backend::melior::Context,
-    produced: Produced<'_>,
+    context: &'c Context,
+    produced: Produced<'c>,
     target: Stage,
     opt: OptLevel,
     reloc: RelocMode,
@@ -48,7 +54,48 @@ pub(crate) fn backend(
     name: &str,
     output: &Path,
 ) -> Result<bool, String> {
-    let (modules, partitioned, exports) = match produced {
+    let mut library = (target == Stage::Staticlib || target.is_linked())
+        .then(|| ScratchMembers::new(output, cli.lto))
+        .transpose()?;
+    let exports = match produced {
+        Produced::Module(mut module, exports) => {
+            enable_remarks(cli, [context.to_raw()])?;
+            let out = library.as_mut().map(ScratchMembers::next_member);
+            backend_module(
+                cli,
+                context,
+                &mut module,
+                target,
+                opt,
+                reloc,
+                sancov,
+                spec,
+                name,
+                out.as_deref().unwrap_or(output),
+            )?;
+            exports
+        }
+        Produced::Units(units, exports) => {
+            enable_remarks(cli, units.iter().map(Unit::raw_context))?;
+            // Reserve archive members in unit order before dispatch.
+            let jobs = units
+                .into_iter()
+                .enumerate()
+                .map(|(index, unit)| {
+                    let path = match &mut library {
+                        Some(lib) => lib.next_member(),
+                        None => unit_output(output, index),
+                    };
+                    (unit, path)
+                })
+                .collect();
+            compile_units(cli, jobs, |ctx, module, out| {
+                backend_module(
+                    cli, ctx, module, target, opt, reloc, sancov, spec, name, out,
+                )
+            })?;
+            exports
+        }
         Produced::Text(text) => {
             let mut contents = serialize(text, target, cli.ir_format.unwrap_or_default())?;
             if is_compressed_name(output) {
@@ -57,79 +104,118 @@ pub(crate) fn backend(
             write_output(output, &contents)?;
             return Ok(true);
         }
-        Produced::Units(units, exports) => (units, true, exports),
-        Produced::Module(module, exports) => (vec![module], false, exports),
     };
-
-    // One context-wide streamer aggregates remarks from every function pass
-    // and codegen unit, then finalizes the deterministic JSON report when the
-    // context drops at the end of this compilation.
-    if let Some(path) = &cli.token_reuse_remarks {
-        let path = path.to_string_lossy();
-        let path_ref = sys::mlir_sys::MlirStringRef {
-            data: path.as_ptr().cast(),
-            length: path.len(),
-        };
-        // SAFETY: `context` and `path` are live for the call; the C API copies
-        // the path while constructing its owned output stream.
-        if !unsafe { sys::reussirContextEnableTokenReuseRemarks(context.to_raw(), path_ref) } {
-            return Err(format!(
-                "failed to initialize token-reuse remark output `{}`",
-                path
-            ));
-        }
-    }
-
-    // A static library and the linked targets are the ones whose units do not
-    // each become a user-visible file: every unit is emitted into a scratch
-    // directory, and the archive — or the linked product — is the
-    // deliverable. This is also where `--codegen-units` stops being
-    // observable to the consumer — N units or one, the result exposes the
-    // same symbols.
-    if target == Stage::Staticlib || target.is_linked() {
-        let mut lib = ScratchMembers::new(output, cli.lto)?;
-        for (index, module) in modules.into_iter().enumerate() {
-            let member = lib.next_member();
-            tracing::debug!(unit = index, "compiling codegen unit");
-            backend_module(
-                cli, context, module, target, opt, reloc, sancov, spec, name, &member,
-            )?;
-        }
+    if let Some(lib) = library {
         let machine = TargetMachine::new(spec, opt, reloc)?;
         if target == Stage::Staticlib {
-            return lib.finish(output, machine.triple()).map(|()| true);
-        }
-        return link_product(
-            cli,
-            target,
-            machine.triple(),
-            exports.as_deref(),
-            &lib,
-            output,
-        )
-        .map(|()| true);
-    }
-
-    // Otherwise each unit writes its own artifact: `<stem>.<i>.<ext>`
-    // siblings of `-o` when partitioned, `-o` itself for a single module.
-    for (index, module) in modules.into_iter().enumerate() {
-        let out = if partitioned {
-            unit_output(output, index)
+            lib.finish(output, machine.triple())?;
         } else {
-            output.to_owned()
-        };
-        backend_module(
-            cli, context, module, target, opt, reloc, sancov, spec, name, &out,
-        )?;
+            link_product(
+                cli,
+                target,
+                machine.triple(),
+                exports.as_deref(),
+                &lib,
+                output,
+            )?;
+        }
     }
     Ok(true)
+}
+
+fn enable_remarks(
+    cli: &Cli,
+    contexts: impl IntoIterator<Item = mlir_sys::MlirContext>,
+) -> Result<(), String> {
+    let Some(path) = &cli.token_reuse_remarks else {
+        return Ok(());
+    };
+    let contexts: Vec<_> = contexts.into_iter().collect();
+    let path = path.to_string_lossy();
+    let path_ref = mlir_sys::MlirStringRef {
+        data: path.as_ptr().cast(),
+        length: path.len(),
+    };
+    // SAFETY: All contexts live through this call. The streamer copies the path.
+    if unsafe {
+        sys::reussirContextsEnableTokenReuseRemarks(contexts.as_ptr(), contexts.len(), path_ref)
+    } {
+        Ok(())
+    } else {
+        Err(format!(
+            "failed to initialize token-reuse remark output `{path}`"
+        ))
+    }
+}
+
+fn render_diagnostic(diagnostics: &mut String, diagnostic: Diagnostic<'_>) {
+    use std::fmt::Write;
+    let severity = match diagnostic.severity() {
+        DiagnosticSeverity::Error => "error",
+        DiagnosticSeverity::Warning => "warning",
+        DiagnosticSeverity::Remark => "remark",
+        DiagnosticSeverity::Note => "note",
+    };
+    let _ = writeln!(
+        diagnostics,
+        "{}: {severity}: {diagnostic}",
+        diagnostic.location()
+    );
+    for i in 0..diagnostic.note_count() {
+        if let Ok(note) = diagnostic.note(i) {
+            let _ = writeln!(diagnostics, "{}: note: {note}", note.location());
+        }
+    }
+}
+
+fn compile_units(
+    cli: &Cli,
+    jobs: Vec<(Unit, PathBuf)>,
+    compile: impl for<'c> Fn(&'c Context, &mut Module<'c>, &Path) -> Result<bool, String> + Sync,
+) -> Result<(), String> {
+    let workers = cli
+        .worker_limit()
+        .or_else(|| std::thread::available_parallelism().ok())
+        .unwrap_or(NonZeroUsize::MIN)
+        .get()
+        .min(jobs.len());
+    let run = |(index, (unit, output)): (usize, (Unit, PathBuf))| {
+        let _span = tracing::debug_span!("codegen", unit = index).entered();
+        let mut diagnostics = String::new();
+        let result = unit.run(|ctx, module| {
+            let handler = ctx.attach_diagnostic_handler(|diagnostic| {
+                render_diagnostic(&mut diagnostics, diagnostic);
+                true
+            });
+            let result = compile(ctx, module, &output);
+            ctx.detach_diagnostic_handler(handler);
+            result
+        });
+        (diagnostics, result)
+    };
+    let results: Vec<_> = if workers == 1 {
+        jobs.into_iter().enumerate().map(run).collect()
+    } else {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .stack_size(8 * 1024 * 1024)
+            .build()
+            .map_err(|e| format!("cannot start codegen workers: {e}"))?;
+        pool.install(|| jobs.into_par_iter().enumerate().map(run).collect())
+    };
+    // Indexed collection preserves unit order even if later units finish first.
+    for (diagnostics, result) in results {
+        eprint!("{diagnostics}");
+        result?;
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn backend_module<'c>(
     cli: &Cli,
     context: &'c reussir_backend::melior::Context,
-    mut module: Module<'c>,
+    module: &mut Module<'c>,
     target: Stage,
     opt: OptLevel,
     reloc: RelocMode,
@@ -154,7 +240,7 @@ pub(crate) fn backend_module<'c>(
         StringAttribute::new(context, drop_order.as_str()).into(),
     );
     if let Some(options) = sancov {
-        reussir_backend::sancov::prepare_module_scope(context, &mut module, options)?;
+        reussir_backend::sancov::prepare_module_scope(context, module, options)?;
     } else if cli.instrument_coverage {
         // Source coverage alone uses the same scope flags, with no fuzzing default.
         // A `.mlir` dump keeps the scope for the compile that resumes it.
@@ -163,7 +249,7 @@ pub(crate) fn backend_module<'c>(
             exclude: cli.coverage_exclude.clone(),
             ..SanCovOptions::default()
         };
-        reussir_backend::sancov::prepare_module_scope(context, &mut module, &scope)?;
+        reussir_backend::sancov::prepare_module_scope(context, module, &scope)?;
     }
     // A `.mlir` dump is the module as it stands, before the lowering pipeline.
     // Source coverage makes its regions from the locations, so keep them.
@@ -185,7 +271,7 @@ pub(crate) fn backend_module<'c>(
     // stamped on the module so the pipeline's MLIR `DataLayout` queries compute
     // real target sizes and alignments.
     let machine = TargetMachine::new(spec, opt, reloc)?;
-    pipeline::attach_target_spec(&module, machine.data_layout(), machine.triple())?;
+    pipeline::attach_target_spec(module, machine.data_layout(), machine.triple())?;
     // Variant box sizing is a per-type property now: an enum carries
     // `#[repr(fixed)]` (uniform max-arm) or defaults to per-constructor
     // sizing, threaded into the dialect variant record type's `fixed` flag —
@@ -221,12 +307,12 @@ pub(crate) fn backend_module<'c>(
     };
     if cli.instrument_coverage {
         tracing::debug!("instrumenting for source coverage");
-        reussir_backend::source_coverage::instrument_module(context, &mut module)?;
+        reussir_backend::source_coverage::instrument_module(context, module)?;
     }
     let optimize_ffi = !matches!(opt, OptLevel::None);
     tracing::debug!("gathering polymorphic FFI");
     let prepared = LlvmLowering::prepare(
-        &module,
+        module,
         machine.data_layout(),
         machine.triple(),
         optimize_ffi,
@@ -234,10 +320,10 @@ pub(crate) fn backend_module<'c>(
     )
     .map_err(|e| format!("{name}: {e}"))?;
     tracing::debug!("running the MLIR lowering pipeline");
-    pipeline::run_lowering_pipeline(context, &mut module, &options)
+    pipeline::run_lowering_pipeline(context, module, &options)
         .map_err(|e| format!("lowering pipeline failed: {e:?}"))?;
     if cli.instrument_coverage {
-        reussir_backend::source_coverage::emit_unused_names(context, &mut module)?;
+        reussir_backend::source_coverage::emit_unused_names(context, module)?;
     }
 
     // After the pipeline the module is the LLVM dialect; dump it before it is
@@ -250,7 +336,7 @@ pub(crate) fn backend_module<'c>(
 
     tracing::debug!("translating to LLVM IR");
     let finalized = prepared
-        .finish(&module)
+        .finish(module)
         .map_err(|e| format!("{name}: {e}"))?;
     let kind = target
         .output_kind(cli.lto)

@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use reussir_backend::melior::{Context, ir::Module};
 use reussir_codegen::lower::{CodegenUnit, LinkagePolicy, LoweringError, Sanitizer, lower_unit};
 use reussir_codegen::source::{FileId, SourceCache};
 use reussir_core::feature::FeatureSet;
@@ -593,7 +594,7 @@ pub(crate) fn finish_mir<'c, 'tcx>(
     // trampolines and pub functions stay the object's external ABI surface.
     let linkage = LinkagePolicy::aot_for_triple(cli.target_triple.as_deref());
     let sanitizers: Vec<Sanitizer> = cli.sanitizer.iter().map(|&s| s.into()).collect();
-    let lower = |index, count| {
+    lower_modules(context, cli.codegen_units, exports, |context, index| {
         lower_or_render(
             lower_unit(
                 context,
@@ -601,7 +602,10 @@ pub(crate) fn finish_mir<'c, 'tcx>(
                 program,
                 sources,
                 names,
-                CodegenUnit { index, count },
+                CodegenUnit {
+                    index,
+                    count: cli.codegen_units,
+                },
                 linkage,
                 &sanitizers,
                 cli.instrument_coverage,
@@ -610,14 +614,55 @@ pub(crate) fn finish_mir<'c, 'tcx>(
             name,
             cli.use_color(),
         )
-    };
-    if cli.codegen_units > 1 {
-        let units = (0..cli.codegen_units)
-            .map(|index| lower(index, cli.codegen_units))
-            .collect::<Result<_, _>>()?;
-        return Ok(Produced::Units(units, Some(exports)));
+    })
+}
+
+self_cell::self_cell! {
+    struct OwnedModule {
+        owner: Context,
+        #[not_covariant]
+        dependent: Module,
     }
-    Ok(Produced::Module(lower(0, 1)?, Some(exports)))
+}
+
+pub(super) struct Unit(OwnedModule);
+
+// SAFETY: Each unit owns a fresh context and its only module. Lowering
+// removes its temporary diagnostic handlers before transfer. The worker
+// gets exclusive access and drops the module before the context.
+unsafe impl Send for Unit {}
+
+impl Unit {
+    pub(super) fn raw_context(&self) -> mlir_sys::MlirContext {
+        self.0.borrow_owner().to_raw()
+    }
+
+    pub(super) fn run<R>(
+        mut self,
+        compile: impl for<'c> FnOnce(&'c Context, &mut Module<'c>) -> R,
+    ) -> R {
+        self.0.with_dependent_mut(compile)
+    }
+}
+
+fn lower_modules<'c>(
+    context: &'c Context,
+    count: u32,
+    exports: Vec<String>,
+    lower: impl for<'unit> Fn(&'unit Context, u32) -> Result<Module<'unit>, String>,
+) -> Result<Produced<'c>, String> {
+    if count == 1 {
+        return Ok(Produced::Module(lower(context, 0)?, Some(exports)));
+    }
+    let units = (0..count)
+        .map(|index| {
+            OwnedModule::try_new(reussir_backend::context_with_threading(false), |ctx| {
+                lower(ctx, index)
+            })
+            .map(Unit)
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Produced::Units(units, Some(exports)))
 }
 
 #[cfg(test)]

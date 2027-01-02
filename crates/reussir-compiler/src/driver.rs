@@ -57,7 +57,7 @@ enum Produced<'c> {
     Text(String),
     Module(Module<'c>, ExportSurface),
     /// One module per codegen unit (`--codegen-units` > 1), in unit order.
-    Units(Vec<Module<'c>>, ExportSurface),
+    Units(Vec<frontend::Unit>, ExportSurface),
 }
 
 pub fn main() -> ExitCode {
@@ -318,10 +318,7 @@ fn run(cli: &Cli) -> Result<bool, String> {
                 Err(msg) => return Err(msg),
             };
         let name = pkg.cache.name(FileId::ROOT).to_owned();
-        let context = reussir_backend::context();
-        if cli.disable_backend_multithreading {
-            context.enable_multi_threading(false);
-        }
+        let context = cli.context();
         let produced = match in_arena(|tcx| {
             frontend_package(&context, tcx, target, &mut pkg, &pkg_name, &interner, cli)
         }) {
@@ -422,10 +419,7 @@ fn run(cli: &Cli) -> Result<bool, String> {
         return Ok(true);
     }
 
-    let context = reussir_backend::context();
-    if cli.disable_backend_multithreading {
-        context.enable_multi_threading(false);
-    }
+    let context = cli.context();
     // Front leg: reach an MLIR module (or a text dump for `hir`/`mir`). A `.mlir`
     // input parses directly; source/`.hir`/`.mir` run the frontend in the arena.
     let produced = match input_stage {
