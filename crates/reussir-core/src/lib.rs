@@ -8,12 +8,15 @@
 //! representation that downstream lowering targets; it reuses the Semi type
 //! interner and adds the ground-only invariant and v0 symbol mangling.
 
+extern crate self as reussir_core;
+
 pub mod async_check;
 pub mod drop_order;
 pub mod feature;
 pub mod full;
 /// The built-in `core::intrinsic` operation families.
 pub mod intrinsic;
+pub mod ir;
 /// The container of the binary IR files and the `serde` forms of their leaves.
 pub mod ir_binary;
 /// The shared logos lexer for the textual IR (both the MIR and HIR grammars).

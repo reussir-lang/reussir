@@ -247,96 +247,6 @@ pub fn mono_exports(input: &MonoInput<'_, '_>) -> FxHashSet<DefId> {
         .collect()
 }
 
-/// Visit every expression node under `expr` — through closure bodies, match
-/// arm bodies, and guards — in pre-order. The single canonical body walk:
-/// derive per-fact walkers (call targets, mentioned types, string literals)
-/// from it instead of re-encoding the `ExprKind` shape.
-pub(crate) fn for_each_expr<'e, 'tcx>(expr: &'e Expr<'tcx>, f: &mut impl FnMut(&'e Expr<'tcx>)) {
-    use ExprKind::*;
-    f(expr);
-    match &expr.kind {
-        GlobalStr(_)
-        | ConstChar(_)
-        | ConstInt(_)
-        | ConstFloat(_)
-        | ConstBool(_)
-        | ConstSeq(_)
-        | TypeOffset(_)
-        | Var(_)
-        | TraitConst { .. }
-        | Poison => {}
-        Negate(e) | Not(e) | Cast(e, _) | RegionRun(e) | Proj(e, _) => {
-            for_each_expr(e, f);
-        }
-        Arith(a, _, b) | Cmp(a, _, b) | Assign(a, _, b) => {
-            for_each_expr(a, f);
-            for_each_expr(b, f);
-        }
-        While {
-            initial,
-            condition,
-            body,
-            ..
-        } => {
-            for_each_expr(initial, f);
-            for_each_expr(condition, f);
-            for_each_expr(body, f);
-        }
-        If(c, t, e) => {
-            for_each_expr(c, f);
-            for_each_expr(t, f);
-            for_each_expr(e, f);
-        }
-        Match(scrutinee, tree) => {
-            for_each_expr(scrutinee, f);
-            tree_exprs(tree, f);
-        }
-        Let { value, .. } => for_each_expr(value, f),
-        Seq(es) | Tuple(es) => es.iter().for_each(|e| for_each_expr(e, f)),
-        Launch { args, .. } | FuncCall { args, .. } | TraitCall { args, .. } => {
-            args.iter().for_each(|e| for_each_expr(e, f));
-        }
-        // Compound/variant targets name records, not functions; only their
-        // arguments contain expressions.
-        CompoundCall { args, .. }
-        | VariantCall { args, .. }
-        | Intrinsic { args, .. }
-        | ArrayOp { args, .. }
-        | TensorOp { args, .. } => {
-            args.iter().for_each(|e| for_each_expr(e, f));
-        }
-        NullableCall(inner) => {
-            if let Some(e) = inner {
-                for_each_expr(e, f);
-            }
-        }
-        Closure(c) | Async(c) => for_each_expr(&c.body, f),
-        ClosureCall { target, args } => {
-            for_each_expr(target, f);
-            args.iter().for_each(|e| for_each_expr(e, f));
-        }
-    }
-}
-
-fn tree_exprs<'e, 'tcx>(tree: &'e DecisionTree<'tcx>, f: &mut impl FnMut(&'e Expr<'tcx>)) {
-    use DecisionTree::*;
-    match tree {
-        Uncovered | Unreachable => {}
-        Leaf { body, .. } => for_each_expr(body, f),
-        Guard {
-            guard,
-            success,
-            failure,
-            ..
-        } => {
-            for_each_expr(guard, f);
-            tree_exprs(success, f);
-            tree_exprs(failure, f);
-        }
-        Switch { cases, .. } => cases.trees().iter().for_each(|t| tree_exprs(t, f)),
-    }
-}
-
 /// The methods of the built-in integers' `core` enums that lift onto an
 /// `Arc<Nat>`/`Arc<Int>` receiver: ground, with an integer receiver and a
 /// signature the atomic coloring maps structurally (see [`Ty::is_liftable`]).
@@ -2176,7 +2086,7 @@ impl<'a, 'tcx> Driver<'a, 'tcx> {
             return;
         };
         let mut offending = None;
-        for_each_expr(body, &mut |e| {
+        crate::ir::visit_exprs(body, |e| {
             if offending.is_none() && e.ty.mentions_bigint(false) && !e.ty.is_liftable() {
                 offending = Some(e.ty);
             }

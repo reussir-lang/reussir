@@ -15,6 +15,7 @@
 //! [`ExprKind::ConstSeq`], which codegen emits as an immutable global, and a
 //! record value becomes the constructor call that builds it.
 
+use crate::ir::{IrFoldable, IrVisitable};
 use reussir_syntax::kind::TokenKey;
 use serde::{Deserialize, Serialize};
 
@@ -39,9 +40,10 @@ pub enum ConstScalar {
 }
 
 /// A value computed at compile time.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, IrFoldable, IrVisitable)]
+#[visit(r#const)]
 pub enum ConstValue<'tcx> {
-    Scalar(ConstScalar),
+    Scalar(#[visit(skip)] ConstScalar),
     /// A `ConstSeq<elem>` value: its elements, each a constant of `elem`.
     Seq {
         elem: Ty<'tcx>,
@@ -52,6 +54,7 @@ pub enum ConstValue<'tcx> {
     /// [`ExprKind::VariantCall`]). `fields` are in declaration order.
     Record {
         def: DefId,
+        #[visit(skip)]
         variant: Option<usize>,
         fields: Vec<ConstValue<'tcx>>,
     },

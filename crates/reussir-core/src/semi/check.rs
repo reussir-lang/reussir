@@ -3,6 +3,7 @@
 use reussir_syntax::kind::TokenKey;
 
 use super::constructor::{CtorArgs, CtorUse};
+use crate::ir::{IrFoldable, IrFolder};
 use crate::semi::infer::Instantiation;
 use crate::semi::lang::{IntrinsicItem, OperatorMethod, OperatorTrait};
 use crate::semi::resolve::DefKind;
@@ -116,7 +117,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             .map(|b| self.check_expr(b, proto.return_ty));
         self.resolve_obligations();
         self.check_pattern_names();
-        let body = body.map(|b| self.zonk_expr(b));
+        let body = body.map(|b| self.zonk(b));
         let return_ty = self.infer.resolve(proto.return_ty);
 
         self.elaborated.push(Function {
@@ -7213,12 +7214,14 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
     /// Downstream of zonking, HIR types are hole-free or errors were
     /// reported; monomorphization's `subst_ty` panic on a hole is a genuine
     /// ICE, not a reachable diagnostic.
-    pub(super) fn zonk_expr(&mut self, mut e: Expr<'tcx>) -> Expr<'tcx> {
-        // Children first: a hole shared along a spine (`if c { Nullable::Null }
-        // else { x }`) is reported at the innermost expression that exhibits
-        // it — where the annotation belongs — and suppressed on the ancestors.
-        e.kind = self.zonk_kind(e.kind, e.span);
-        e.ty = self.zonk_ty(e.ty, e.span);
+    pub(super) fn zonk(&mut self, body: Expr<'tcx>) -> Expr<'tcx> {
+        body.fold_with(&mut Zonk {
+            elab: self,
+            span: None,
+        })
+    }
+
+    fn validate_zonked(&mut self, e: &Expr<'tcx>) {
         if let ExprKind::Intrinsic {
             op: crate::intrinsic::IntrinsicOp::Ptr { func, .. },
             args,
@@ -7253,11 +7256,10 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         } else if self.fulfill.shapes.tensor_relation_deferred(e.id) {
             self.error(e.span, "cannot establish the deferred shape relation");
         }
-        e
     }
 
     /// Resolve one type; report its not-yet-reported holes against `span`
-    /// (the expression the type belongs to). See [`Elaborator::zonk_expr`].
+    /// (the expression the type belongs to). See [`Elaborator::zonk`].
     fn zonk_ty(&mut self, ty: Ty<'tcx>, span: Option<Span>) -> Ty<'tcx> {
         let ty = self.infer.resolve(ty);
         let ty = self.normalize(ty);
@@ -7278,26 +7280,58 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
         }
         ty
     }
+}
 
-    fn zonk_kind(&mut self, kind: ExprKind<'tcx>, span: Option<Span>) -> ExprKind<'tcx> {
+struct Zonk<'e, 'a, 'tcx> {
+    elab: &'e mut Elaborator<'a, 'tcx>,
+    span: Option<Span>,
+}
+
+impl<'tcx> IrFolder<'tcx> for Zonk<'_, '_, 'tcx> {
+    fn tcx(&self) -> &crate::semi::ty::TyCtxt<'tcx> {
+        self.elab.tcx
+    }
+
+    fn fold_ty(&mut self, ty: Ty<'tcx>) -> Ty<'tcx> {
+        self.elab.zonk_ty(ty, self.span)
+    }
+
+    // Constant evaluation already checked these values.
+    fn fold_const_seq(
+        &mut self,
+        values: &'tcx [crate::semi::const_eval::ConstValue<'tcx>],
+    ) -> &'tcx [crate::semi::const_eval::ConstValue<'tcx>] {
+        values
+    }
+
+    fn fold_expr(&mut self, e: Expr<'tcx>) -> Expr<'tcx> {
+        // Process the children first to report a hole at its innermost use.
+        let outer = std::mem::replace(&mut self.span, e.span);
+        let e = e.super_fold_with(self);
+        self.span = outer;
+        self.elab.validate_zonked(&e);
+        e
+    }
+
+    fn fold_expr_kind(&mut self, kind: ExprKind<'tcx>) -> ExprKind<'tcx> {
         use ExprKind::*;
-        let zb = |s: &mut Self, e: Box<Expr<'tcx>>| Box::new(s.zonk_expr(*e));
-        match kind {
+        // Check the target of a cast before its operand to keep diagnostic order.
+        if let Cast(value, ty) = kind {
+            let ty = ty.fold_with(self);
+            return Cast(value.fold_with(self), ty);
+        }
+        match kind.super_fold_with(self) {
             Negate(e) => {
-                let e = self.zonk_expr(*e);
                 if matches!(e.ty.kind(), TyKind::Tensor { .. }) {
                     TensorOp {
                         op: crate::intrinsic::TensorFn::Neg,
-                        args: vec![e],
+                        args: vec![*e],
                     }
                 } else {
-                    Negate(Box::new(e))
+                    Negate(e)
                 }
             }
-            Not(e) => Not(zb(self, e)),
             Arith(l, op, r) => {
-                let l = self.zonk_expr(*l);
-                let r = self.zonk_expr(*r);
                 let tensor_op = match op {
                     ArithOp::Add => Some(crate::intrinsic::TensorFn::Add),
                     ArithOp::Sub => Some(crate::intrinsic::TensorFn::Sub),
@@ -7311,15 +7345,13 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 {
                     TensorOp {
                         op,
-                        args: vec![l, r],
+                        args: vec![*l, *r],
                     }
                 } else {
-                    Arith(Box::new(l), op, Box::new(r))
+                    Arith(l, op, r)
                 }
             }
             Cmp(l, op, r) => {
-                let l = self.zonk_expr(*l);
-                let r = self.zonk_expr(*r);
                 if matches!(l.ty.kind(), TyKind::Tensor { .. }) {
                     let op = match op {
                         CmpOp::Eq => crate::intrinsic::TensorFn::Eq,
@@ -7331,149 +7363,12 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                     };
                     TensorOp {
                         op,
-                        args: vec![l, r],
+                        args: vec![*l, *r],
                     }
                 } else {
-                    Cmp(Box::new(l), op, Box::new(r))
+                    Cmp(l, op, r)
                 }
             }
-            Cast(e, t) => {
-                let t = self.zonk_ty(t, span);
-                Cast(zb(self, e), t)
-            }
-            TypeOffset(t) => TypeOffset(self.zonk_ty(t, span)),
-            If(c, t, f) => If(zb(self, c), zb(self, t), zb(self, f)),
-            While {
-                state,
-                initial,
-                condition,
-                body,
-            } => While {
-                state,
-                initial: zb(self, initial),
-                condition: zb(self, condition),
-                body: zb(self, body),
-            },
-            RegionRun(e) => RegionRun(zb(self, e)),
-            Proj(e, idx) => Proj(zb(self, e), idx),
-            Assign(d, i, s) => Assign(zb(self, d), i, zb(self, s)),
-            Let {
-                var,
-                name,
-                span,
-                value,
-            } => Let {
-                var,
-                name,
-                span,
-                value: zb(self, value),
-            },
-            Seq(es) => Seq(es.into_iter().map(|e| self.zonk_expr(e)).collect()),
-            Tuple(es) => Tuple(es.into_iter().map(|e| self.zonk_expr(e)).collect()),
-            Launch {
-                target,
-                ty_args,
-                args,
-            } => Launch {
-                target,
-                ty_args: ty_args.into_iter().map(|t| self.zonk_ty(t, span)).collect(),
-                args: args.into_iter().map(|e| self.zonk_expr(e)).collect(),
-            },
-            FuncCall {
-                target,
-                ty_args,
-                args,
-                regional,
-            } => FuncCall {
-                target,
-                ty_args: ty_args.into_iter().map(|t| self.zonk_ty(t, span)).collect(),
-                args: args.into_iter().map(|e| self.zonk_expr(e)).collect(),
-                regional,
-            },
-            CompoundCall {
-                target,
-                ty_args,
-                args,
-            } => CompoundCall {
-                target,
-                ty_args: ty_args.into_iter().map(|t| self.zonk_ty(t, span)).collect(),
-                args: args.into_iter().map(|e| self.zonk_expr(e)).collect(),
-            },
-            VariantCall {
-                target,
-                ty_args,
-                variant,
-                args,
-            } => VariantCall {
-                target,
-                ty_args: ty_args.into_iter().map(|t| self.zonk_ty(t, span)).collect(),
-                variant,
-                args: args.into_iter().map(|e| self.zonk_expr(e)).collect(),
-            },
-            NullableCall(e) => NullableCall(e.map(|e| zb(self, e))),
-            Intrinsic { op, args } => Intrinsic {
-                op,
-                args: args.into_iter().map(|e| self.zonk_expr(e)).collect(),
-            },
-            ClosureCall { target, args } => ClosureCall {
-                target: zb(self, target),
-                args: args.into_iter().map(|e| self.zonk_expr(e)).collect(),
-            },
-            Closure(c) => Closure(ClosureExpr {
-                captures: c
-                    .captures
-                    .into_iter()
-                    .map(|(v, t)| (v, self.zonk_ty(t, span)))
-                    .collect(),
-                params: c
-                    .params
-                    .into_iter()
-                    .map(|(v, t)| (v, self.zonk_ty(t, span)))
-                    .collect(),
-                body: zb(self, c.body),
-            }),
-            Async(c) => Async(ClosureExpr {
-                captures: c
-                    .captures
-                    .into_iter()
-                    .map(|(v, t)| (v, self.zonk_ty(t, span)))
-                    .collect(),
-                params: c
-                    .params
-                    .into_iter()
-                    .map(|(v, t)| (v, self.zonk_ty(t, span)))
-                    .collect(),
-                body: zb(self, c.body),
-            }),
-            Match(scrut, tree) => Match(zb(self, scrut), self.zonk_tree(tree)),
-            ArrayOp { op, args } => ArrayOp {
-                op,
-                args: args.into_iter().map(|e| self.zonk_expr(e)).collect(),
-            },
-            TensorOp { op, args } => TensorOp {
-                op,
-                args: args.into_iter().map(|e| self.zonk_expr(e)).collect(),
-            },
-            TraitCall {
-                trait_def,
-                method,
-                ty_args,
-                args,
-            } => TraitCall {
-                trait_def,
-                method,
-                ty_args: ty_args.into_iter().map(|t| self.zonk_ty(t, span)).collect(),
-                args: args.into_iter().map(|e| self.zonk_expr(e)).collect(),
-            },
-            TraitConst {
-                trait_def,
-                name,
-                ty_args,
-            } => TraitConst {
-                trait_def,
-                name,
-                ty_args: ty_args.into_iter().map(|t| self.zonk_ty(t, span)).collect(),
-            },
             other => other,
         }
     }

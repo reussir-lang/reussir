@@ -37,7 +37,7 @@ use crate::semi::ty::{DefId, Ty, TyKind};
 use crate::surface::Visibility;
 use crate::utils::string::StringToken;
 
-use super::mono::{MonoInput, for_each_expr};
+use super::mono::MonoInput;
 
 /// Whether a trait belongs in an export closure at all: a trait of a
 /// dependency does not, and compiler-provided declarations — the
@@ -182,7 +182,7 @@ pub fn export_closure(input: &MonoInput<'_, '_>) -> ExportClosure {
                 // to walk, the signature types above are its whole reach.
                 continue;
             };
-            for_each_expr(body, &mut |e| {
+            crate::ir::visit_exprs(body, |e| {
                 tys.insert(e.ty);
                 tys.extend(e.kind.ty_args());
                 match &e.kind {

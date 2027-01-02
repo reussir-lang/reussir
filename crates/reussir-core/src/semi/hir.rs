@@ -3,6 +3,7 @@
 //! Every [`Expr`] carries its [`Ty`], which may contain generics or holes.
 //! Pattern matches are compiled to a [`DecisionTree`].
 
+use crate::ir::{IrFoldable, IrVisitable};
 use reussir_syntax::kind::{Resolver, TokenKey};
 use reussir_syntax::source::FileId;
 use serde::{Deserialize, Serialize};
@@ -148,11 +149,14 @@ pub enum CmpOp {
 }
 
 /// A type-checked expression.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[visit(expr)]
 pub struct Expr<'tcx> {
     pub kind: ExprKind<'tcx>,
     pub ty: Ty<'tcx>,
+    #[visit(skip)]
     pub span: Option<Span>,
+    #[visit(skip)]
     pub id: ExprId,
 }
 
@@ -166,18 +170,20 @@ pub struct Expr<'tcx> {
 /// user-visible closure of type `(params) -> ret`. The order of `captures` is
 /// therefore significant and must be preserved through monomorphization and
 /// lowering.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrFoldable, IrVisitable)]
 pub struct ClosureExpr<'tcx> {
     pub captures: Vec<(VarId, Ty<'tcx>)>,
     pub params: Vec<(VarId, Ty<'tcx>)>,
     pub body: Box<Expr<'tcx>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrFoldable, IrVisitable)]
+#[visit(expr_kind)]
 pub enum ExprKind<'tcx> {
     Tuple(Vec<Expr<'tcx>>),
     /// The state is owned by the loop, borrowed by condition, and consumed by body.
     While {
+        #[visit(skip)]
         state: VarId,
         initial: Box<Expr<'tcx>>,
         condition: Box<Expr<'tcx>>,
@@ -186,38 +192,41 @@ pub enum ExprKind<'tcx> {
     /// An interned string literal.
     GlobalStr(StringToken),
     /// A Unicode scalar value, stored as its 32-bit code point.
-    ConstChar(u32),
+    ConstChar(#[visit(skip)] u32),
     /// An integer literal (its type is a `Num`-bounded hole until solved).
     /// Arbitrary-precision: range-checked against its ground type at
     /// monomorphization, never truncated before.
-    ConstInt(&'tcx Integer),
+    ConstInt(#[visit(skip)] &'tcx Integer),
     /// A floating-point literal, exact ([`crate::literal::FloatLit`]): rounded
     /// to its ground format only in codegen.
-    ConstFloat(&'tcx FloatLit),
-    ConstBool(bool),
+    ConstFloat(#[visit(skip)] &'tcx FloatLit),
+    ConstBool(#[visit(skip)] bool),
     /// A `ConstSeq<T>` constant: its elements, each a constant of `T` (see
     /// [`crate::semi::const_eval`]).
     ConstSeq(&'tcx [ConstValue<'tcx>]),
     Negate(Box<Expr<'tcx>>),
     Not(Box<Expr<'tcx>>),
-    Arith(Box<Expr<'tcx>>, ArithOp, Box<Expr<'tcx>>),
-    Cmp(Box<Expr<'tcx>>, CmpOp, Box<Expr<'tcx>>),
+    Arith(Box<Expr<'tcx>>, #[visit(skip)] ArithOp, Box<Expr<'tcx>>),
+    Cmp(Box<Expr<'tcx>>, #[visit(skip)] CmpOp, Box<Expr<'tcx>>),
     Cast(Box<Expr<'tcx>>, Ty<'tcx>),
     /// The distance in bytes between two consecutive values of the type in
     /// memory, as an integer of the node's own type.
     TypeOffset(Ty<'tcx>),
     If(Box<Expr<'tcx>>, Box<Expr<'tcx>>, Box<Expr<'tcx>>),
-    Var(VarId),
+    Var(#[visit(skip)] VarId),
     /// A `region-run` body; the result has been frozen to a rigid capability.
     RegionRun(Box<Expr<'tcx>>),
     /// A nested field projection (a path of field indices).
-    Proj(Box<Expr<'tcx>>, Vec<u32>),
+    Proj(Box<Expr<'tcx>>, #[visit(skip)] Vec<u32>),
     Match(Box<Expr<'tcx>>, DecisionTree<'tcx>),
     /// Assign `src` into field `field` of the flex record `dst`.
-    Assign(Box<Expr<'tcx>>, u32, Box<Expr<'tcx>>),
+    Assign(Box<Expr<'tcx>>, #[visit(skip)] u32, Box<Expr<'tcx>>),
     Let {
+        #[visit(skip)]
         var: VarId,
+        #[visit(skip)]
         name: TokenKey,
+        #[visit(skip)]
         span: Option<Span>,
         value: Box<Expr<'tcx>>,
     },
@@ -234,6 +243,7 @@ pub enum ExprKind<'tcx> {
         target: DefId,
         ty_args: Vec<Ty<'tcx>>,
         args: Vec<Expr<'tcx>>,
+        #[visit(skip)]
         regional: bool,
     },
     /// A trait-method call whose receiver is a bare in-scope generic, so the
@@ -247,6 +257,7 @@ pub enum ExprKind<'tcx> {
         /// unlike the session-dense `TraitId`).
         trait_def: DefId,
         /// Index into the trait's method table (= the impl's method order).
+        #[visit(skip)]
         method: u32,
         /// `[Self] ++ trait args ++ the method's own generics`.
         ty_args: Vec<Ty<'tcx>>,
@@ -261,6 +272,7 @@ pub enum ExprKind<'tcx> {
     TraitConst {
         /// The declaring trait's path-keyed identity.
         trait_def: DefId,
+        #[visit(skip)]
         name: TokenKey,
         /// `[Self] ++ trait args`.
         ty_args: Vec<Ty<'tcx>>,
@@ -275,6 +287,7 @@ pub enum ExprKind<'tcx> {
     VariantCall {
         target: DefId,
         ty_args: Vec<Ty<'tcx>>,
+        #[visit(skip)]
         variant: usize,
         args: Vec<Expr<'tcx>>,
     },
@@ -283,6 +296,7 @@ pub enum ExprKind<'tcx> {
     /// A `core::intrinsic::<family>::<fn>` call: the resolved op (family + its
     /// immediates) and the value operands (the node's own type is the result).
     Intrinsic {
+        #[visit(skip)]
         op: crate::intrinsic::IntrinsicOp,
         args: Vec<Expr<'tcx>>,
     },
@@ -299,6 +313,7 @@ pub enum ExprKind<'tcx> {
     /// ordinary closure-typed operand (the last one); the optimizer inlines a
     /// literal lambda into the loop nest (loop-carried beta reduction).
     ArrayOp {
+        #[visit(skip)]
         op: crate::intrinsic::ArrayFn,
         args: Vec<Expr<'tcx>>,
     },
@@ -306,6 +321,7 @@ pub enum ExprKind<'tcx> {
     /// (*agentic-note*: design-tensor-kernels): the resolved op and its value
     /// operands (see [`crate::intrinsic::TensorFn`]).
     TensorOp {
+        #[visit(skip)]
         op: crate::intrinsic::TensorFn,
         args: Vec<Expr<'tcx>>,
     },
@@ -335,7 +351,7 @@ impl<'tcx> ExprKind<'tcx> {
 pub struct PatVarRef(pub Vec<u32>);
 
 /// A compiled pattern match.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrFoldable, IrVisitable)]
 pub enum DecisionTree<'tcx> {
     /// Non-exhaustive: no arm covers some input.
     Uncovered,
@@ -344,10 +360,12 @@ pub enum DecisionTree<'tcx> {
     /// A matched arm body, with pattern bindings mapped to scrutinee paths.
     Leaf {
         body: Box<Expr<'tcx>>,
+        #[visit(skip)]
         bindings: Vec<(VarId, PatVarRef)>,
     },
     /// A guard: take `success` if `guard` holds, else `failure`.
     Guard {
+        #[visit(skip)]
         bindings: Vec<(VarId, PatVarRef)>,
         guard: Box<Expr<'tcx>>,
         success: Box<DecisionTree<'tcx>>,
@@ -355,6 +373,7 @@ pub enum DecisionTree<'tcx> {
     },
     /// Switch on the value at `scrutinee`.
     Switch {
+        #[visit(skip)]
         scrutinee: PatVarRef,
         cases: SwitchCases<'tcx>,
     },
@@ -368,7 +387,7 @@ pub enum IntRange<'tcx> {
     AtMost(&'tcx Integer),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrFoldable, IrVisitable)]
 pub enum SwitchCases<'tcx> {
     /// The value's key in `cases`, else the first of `ranges` that selects it,
     /// else `default`. A range arm may select keys of `cases` or values of an
@@ -433,15 +452,18 @@ impl<'tcx> SwitchCases<'tcx> {
 /// `TraitDb`.
 ///
 /// [`trait_texts`]: crate::semi::hir::trait_texts
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct TraitText<'tcx> {
     /// The trait's def — identity for interface filtering and reload; not
     /// itself printed (the path is).
     pub def: DefId,
+    #[visit(skip)]
     pub is_pub: bool,
     /// `#[sealed]`: no user impls; serialized so a consumer session
     /// enforces the same rule.
+    #[visit(skip)]
     pub sealed: bool,
+    #[visit(skip)]
     pub path: String,
     /// Binders; `[0]` is the implicit `Self`. Names are display-only.
     pub generics: Vec<(GenericId, Option<String>)>,
@@ -450,38 +472,49 @@ pub struct TraitText<'tcx> {
     pub types: Vec<TraitTypeText<'tcx>>,
     pub consts: Vec<TraitConstText<'tcx>>,
     pub methods: Vec<TraitMethodText<'tcx>>,
+    #[visit(skip)]
     pub file: FileId,
+    #[visit(skip)]
     pub span: Option<Span>,
 }
 
 /// An associated type declaration in print-ready form.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct TraitTypeText<'tcx> {
+    #[visit(skip)]
     pub name: String,
     pub default: Option<Ty<'tcx>>,
+    #[visit(skip)]
     pub span: Option<Span>,
 }
 
 /// An associated const declaration in print-ready form.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct TraitConstText<'tcx> {
+    #[visit(skip)]
     pub name: String,
     pub ty: Ty<'tcx>,
     pub default: Option<crate::semi::const_eval::ConstValue<'tcx>>,
+    #[visit(skip)]
     pub span: Option<Span>,
 }
 
 /// A trait method signature in print-ready form (receiver at `params[0]`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct TraitMethodText<'tcx> {
+    #[visit(skip)]
     pub regional: bool,
+    #[visit(skip)]
     pub kernel: bool,
+    #[visit(skip)]
     pub name: String,
     pub generics: Vec<(GenericId, Option<String>)>,
     /// `None` is an associated function (no receiver).
+    #[visit(skip)]
     pub receiver: Option<ReceiverForm>,
     pub params: Vec<Ty<'tcx>>,
     pub ret: Ty<'tcx>,
+    #[visit(skip)]
     pub span: Option<Span>,
 }
 
@@ -489,17 +522,21 @@ pub struct TraitMethodText<'tcx> {
 /// (`args[0]` = the self type), the associated types the impl binds and the
 /// associated const values it defines, by name in trait order, and method
 /// paths in trait-method order.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct ImplText<'tcx> {
     /// The implemented trait's def (identity only, like [`TraitText::def`]).
     pub trait_def: DefId,
     pub generics: Vec<(GenericId, Option<String>)>,
+    #[visit(skip)]
     pub trait_path: String,
     pub args: Vec<Ty<'tcx>>,
     pub types: Vec<(String, Ty<'tcx>)>,
     pub consts: Vec<(String, crate::semi::const_eval::ConstValue<'tcx>)>,
+    #[visit(skip)]
     pub methods: Vec<String>,
+    #[visit(skip)]
     pub file: FileId,
+    #[visit(skip)]
     pub span: Option<Span>,
 }
 
@@ -826,12 +863,14 @@ fn render_traits<'d, 'tcx: 'd>(
 }
 
 /// A type-checked function, the unit of Semi output.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct Function<'tcx> {
     pub def: DefId,
+    #[visit(skip)]
     pub name: TokenKey,
     /// Source visibility; carried so the Full phase can give exported (`pub`)
     /// instances external linkage and keep internal ones private.
+    #[visit(skip)]
     pub visibility: crate::surface::Visibility,
     pub generics: Vec<(TokenKey, GenericId)>,
     /// Generics used at a `[flex]` position; their instantiations must be
@@ -840,15 +879,21 @@ pub struct Function<'tcx> {
     pub regional_generics: Vec<GenericId>,
     pub params: Vec<(TokenKey, VarId, Ty<'tcx>)>,
     pub return_ty: Ty<'tcx>,
+    #[visit(skip)]
     pub is_regional: bool,
+    #[visit(skip)]
     pub is_kernel: bool,
     /// The mode of the `#[inline]` attribute, if the function has it.
+    #[visit(skip)]
     pub inline: Option<InlineMode>,
     /// The function has the `#[cold]` attribute.
+    #[visit(skip)]
     pub cold: bool,
     pub body: Option<Expr<'tcx>>,
+    #[visit(skip)]
     pub span: Option<Span>,
     /// The file the function is declared in; its spans (and its body's) index
     /// that file in the compilation's source cache.
+    #[visit(skip)]
     pub file: FileId,
 }

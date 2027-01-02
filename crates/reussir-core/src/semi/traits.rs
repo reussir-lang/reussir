@@ -22,6 +22,7 @@ pub use db::{AssocError, AssocTy, SelectError, TraitDb};
 pub use def::{AssocConstDef, AssocTyDef, ImplDef, MethodSig, TraitDef};
 pub use select::{ParamEnv, SELECT_DEPTH_LIMIT, SelectCtxt};
 
+use crate::ir::IrVisitable;
 use crate::semi::ty::{GenericId, Ty};
 
 /// Identifies a trait declaration.
@@ -33,7 +34,7 @@ pub struct TraitId(pub u32);
 pub struct ImplId(pub u32);
 
 /// `Trait<args>`. By convention `args[0]` is the `Self` type.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, IrVisitable)]
 pub struct TraitRef<'tcx> {
     pub trait_id: TraitId,
     pub args: Vec<Ty<'tcx>>,
@@ -53,7 +54,7 @@ impl<'tcx> TraitRef<'tcx> {
 
 /// A predicate the solver must discharge. (Flexivity-as-a-bound will join this
 /// once its semantics are settled — see [`crate::semi::ty::Flexivity`].)
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrVisitable)]
 pub enum Obligation<'tcx> {
     /// `τ : Trait<…>`, discharged by impl search.
     Trait(TraitRef<'tcx>),

@@ -294,7 +294,7 @@ impl<'tcx> Summary<'tcx> {
         // The existing HIR visitor covers nested closures, matches, branches,
         // tuples and loop regions. Each operation contributes its local rules;
         // function calls remain composable edges regardless of body size.
-        crate::full::mono::for_each_expr(body, &mut |e| {
+        crate::ir::visit_exprs(body, |e| {
             let args_of = |args: &[Expr<'tcx>]| {
                 args.iter()
                     .map(|a| Argument::from_expr_with(a, &vars))

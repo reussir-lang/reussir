@@ -55,6 +55,7 @@ reussir-syntax = { path = "../reussir-syntax" }
 # The builtin_traits! registration DSL: the trait/impl table in
 # semi::traits::builtins is a declaration, not hand-written registration.
 reussir-trait-dsl = { path = "../reussir-trait-dsl" }
+reussir-ir-macros = { path = "../reussir-ir-macros" }
 # Backends for utils::bitset's small-set-optimized VarId live-sets: a dense
 # fixedbitset that promotes to a compressed roaring bitmap past 512 bits.
 roaring.workspace = true

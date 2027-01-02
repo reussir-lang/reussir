@@ -22,9 +22,7 @@ pub(super) fn name(expr: &mir::Expr<'_>) -> String {
 
 pub(super) fn contains_launch(expr: &mir::Expr<'_>) -> bool {
     let mut found = false;
-    mir::for_each_expr(expr, &mut |e| {
-        found |= matches!(e.kind, ExprKind::Launch { .. })
-    });
+    reussir_core::ir::visit_mir_exprs(expr, |e| found |= matches!(e.kind, ExprKind::Launch { .. }));
     found
 }
 
@@ -252,7 +250,7 @@ fn reachable<'p, 'tcx>(
         .ok_or_else(|| LoweringError("reachable kernel helper has no imported body".into()))?;
     active.insert(symbol);
     let mut calls = Vec::new();
-    mir::for_each_expr(body, &mut |e| {
+    reussir_core::ir::visit_mir_exprs(body, |e| {
         if let ExprKind::Call { callee, .. } = e.kind {
             calls.push(callee);
         }

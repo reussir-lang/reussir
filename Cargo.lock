@@ -3576,6 +3576,7 @@ dependencies = [
  "postcard",
  "pprint",
  "rapidhash",
+ "reussir-ir-macros",
  "reussir-syntax",
  "reussir-trait-dsl",
  "roaring",
@@ -3609,6 +3610,16 @@ dependencies = [
  "mutatis",
  "thiserror 2.0.18",
  "winnow 1.0.3",
+]
+
+[[package]]
+name = "reussir-ir-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+ "synstructure",
 ]
 
 [[package]]

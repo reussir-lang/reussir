@@ -12,7 +12,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::feature::{Feature, FeatureSet};
-use crate::full::mono::for_each_expr;
 use crate::semi::Elaborator;
 use crate::semi::hir::{ExprKind, Function};
 use crate::semi::ty::{DefId, Ty, TyKind};
@@ -55,7 +54,7 @@ pub fn function_requirements<'f, 'tcx: 'f>(
             direct.push((f.def, needed, callees));
             continue;
         };
-        for_each_expr(body, &mut |e| {
+        crate::ir::visit_exprs(body, |e| {
             add_ty_features(e.ty, &mut needed);
             match &e.kind {
                 ExprKind::FuncCall { target, .. } => callees.push(*target),
@@ -110,7 +109,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             let Some(body) = &f.body else {
                 continue;
             };
-            for_each_expr(body, &mut |e| {
+            crate::ir::visit_exprs(body, |e| {
                 let ExprKind::FuncCall { target, .. } = &e.kind else {
                     return;
                 };

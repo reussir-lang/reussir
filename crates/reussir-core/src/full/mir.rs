@@ -15,6 +15,7 @@
 //! by [`crate::full::mono`], which *lowers* the Semi HIR into it (it is not the
 //! HIR with ground types — it is a distinct tree).
 
+use crate::ir::IrVisitable;
 use lasso::{Rodeo, Spur};
 use reussir_syntax::kind::TokenKey;
 use reussir_syntax::source::FileId;
@@ -99,9 +100,14 @@ impl<'tcx> Program<'tcx> {
                 function.params.iter().any(|p| contains_bigint(p.ty))
                     || contains_bigint(function.return_ty)
                     || function.body.is_some_and(|body| {
-                        let mut found = false;
-                        for_each_expr(body, &mut |e| found |= contains_bigint(e.ty));
-                        found
+                        crate::ir::try_visit_mir_exprs(body, |e| {
+                            if contains_bigint(e.ty) {
+                                std::ops::ControlFlow::Break(())
+                            } else {
+                                std::ops::ControlFlow::Continue(())
+                            }
+                        })
+                        .is_break()
                     })
             })
     }
@@ -113,25 +119,33 @@ fn contains_bigint(ty: Ty<'_>) -> bool {
 }
 
 /// A monomorphized function: a ground signature and body under its v0 symbol.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, IrVisitable)]
 pub struct Function<'tcx> {
+    #[visit(skip)]
     pub symbol: Symbol,
+    #[visit(skip)]
     pub transform_anchor: bool,
     /// The mode of the `#[inline]` attribute, if the function has it. Each
     /// codegen unit that calls the function compiles its own copy
     /// (*agentic-note*: design-rri-inline-functions).
+    #[visit(skip)]
     pub inline: Option<InlineMode>,
     /// The function has the `#[cold]` attribute. Its calling convention is
     /// `preserve_most`, so each declaration of it must also have the attribute.
+    #[visit(skip)]
     pub cold: bool,
+    #[visit(skip)]
     pub visibility: Visibility,
     /// The function is private, but another package can use its symbol (see
     /// [`super::mono::mono_exports`]): it refers to a ground function across
     /// the link, or defines its own copy of a generic instance or an
     /// `#[inline]` function. MIR has no generic bodies that show this, so the
     /// serialized form has the mark `#[mono_exported]`.
+    #[visit(skip)]
     pub mono_exported: bool,
+    #[visit(skip)]
     pub is_regional: bool,
+    #[visit(skip)]
     pub is_kernel: bool,
     pub params: Vec<Param<'tcx>>,
     pub return_ty: Ty<'tcx>,
@@ -141,17 +155,21 @@ pub struct Function<'tcx> {
     /// (drives per-function debug locations). Serialized in the textual MIR as
     /// `in <id>` against the dump's source-file table, so the association
     /// survives a dump/re-parse round trip.
+    #[visit(skip)]
     pub file: FileId,
     /// The span of the declaration in [`file`](Self::file), with its
     /// attributes. `None` for a function that the compiler makes. Serialized
     /// in the textual MIR after `in <id>`.
+    #[visit(skip)]
     pub span: Option<Span>,
 }
 
 /// A function parameter: source name, local variable, and ground type.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, IrVisitable)]
 pub struct Param<'tcx> {
+    #[visit(skip)]
     pub name: TokenKey,
+    #[visit(skip)]
     pub var: VarId,
     pub ty: Ty<'tcx>,
 }
@@ -161,20 +179,25 @@ pub struct Param<'tcx> {
 /// program parsed from textual MIR is lowerable without re-consulting the
 /// elaborator (the [`ty`](Self::ty) is the nominal record handle used to match a
 /// record-typed value back to its instance).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, IrVisitable)]
 pub struct RecordInstance<'tcx> {
+    #[visit(skip)]
     pub symbol: Symbol,
     /// The nominal ground record type (`def` + args), capability-canonicalized.
     pub ty: Ty<'tcx>,
     /// The capability the record declares by default — selects the lowering
     /// (only `Value` records lower today; `Shared`/`Regional` await the rc work).
+    #[visit(skip)]
     pub default_cap: DefaultCap,
     /// `#[repr(fixed)]`: pin uniform max-arm box sizing for this variant instead
     /// of the default per-constructor sizing (`header + arm[k]`). Only ever set
     /// for enums; always `false` for compounds. Threaded through to the dialect
     /// variant record type's `fixed` flag.
+    #[visit(skip)]
     pub repr_fixed: bool,
+    #[visit(skip)]
     pub placement: Option<&'tcx str>,
+    #[visit(skip)]
     pub launch: Option<crate::launch::LaunchConfig>,
     /// The ground field layout.
     pub layout: RecordLayout<'tcx>,
@@ -182,25 +205,32 @@ pub struct RecordInstance<'tcx> {
 
 /// A ground record's shape: a struct's ordered fields, an enum's variants, or
 /// an opaque `#[ffi]` instance (a foreign rc box).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, IrVisitable)]
 pub enum RecordLayout<'tcx> {
-    Compound(crate::surface::CtorForm, &'tcx [Member<'tcx>]),
+    Compound(
+        #[visit(skip)] crate::surface::CtorForm,
+        &'tcx [Member<'tcx>],
+    ),
     Variant(&'tcx [VariantDef<'tcx>]),
     /// An opaque `#[ffi]` record instance: the rendered Rust type name (the
     /// `ffi_object` identity string) and its drop-hook symbol.
     Opaque {
+        #[visit(skip)]
         rust_name: Symbol,
+        #[visit(skip)]
         drop_hook: Symbol,
     },
 }
 
 /// One compound field: its ground type and whether it is a mutable `[field]`
 /// link (only regional records carry these).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, IrVisitable)]
 pub struct Member<'tcx> {
     pub ty: Ty<'tcx>,
+    #[visit(skip)]
     pub is_field: bool,
     /// The source field name for debug info. Tuple fields have no name.
+    #[visit(skip)]
     pub name: Option<Symbol>,
 }
 
@@ -209,10 +239,13 @@ pub struct Member<'tcx> {
 /// [`crate::full::mangle::Mangler::mangle_variant`]), and ordered field types.
 /// The payload symbol is carried so a program rebuilt from textual MIR names the
 /// per-case record identically without re-running the mangler.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, IrVisitable)]
 pub struct VariantDef<'tcx> {
+    #[visit(skip)]
     pub form: crate::surface::CtorForm<&'tcx [Symbol]>,
+    #[visit(skip)]
     pub name: Symbol,
+    #[visit(skip)]
     pub symbol: Symbol,
     pub fields: &'tcx [Ty<'tcx>],
 }
@@ -267,10 +300,12 @@ pub struct FfiTexture {
 /// boundary: `acquire` increments and `release` decrements (running drop at
 /// zero) the box of a value of type `ty`. Bound by the generated Rust
 /// wrappers' `Clone`/`Drop` impls.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, IrVisitable)]
 pub struct FfiRcGlue<'tcx> {
     pub ty: Ty<'tcx>,
+    #[visit(skip)]
     pub acquire: Symbol,
+    #[visit(skip)]
     pub release: Symbol,
 }
 
@@ -278,11 +313,13 @@ pub struct FfiRcGlue<'tcx> {
 /// pointers, so lowering increments each exactly once before calling `target`,
 /// whose ordinary Reussir signature consumes the resulting owned values and
 /// returns the scalar `ret` ABI type.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, IrVisitable)]
 pub struct FfiTraitGlue<'tcx> {
     pub ty: Ty<'tcx>,
     pub ret: Ty<'tcx>,
+    #[visit(skip)]
     pub entry: Symbol,
+    #[visit(skip)]
     pub target: Symbol,
 }
 
@@ -292,11 +329,14 @@ pub struct FfiTraitGlue<'tcx> {
 /// keys its inc/dec/drop placement on (see [`crate::full::ownership`]); the MIR
 /// itself stays immutable, so analyses record their results in side-tables keyed
 /// by this id rather than rewriting the tree.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, IrVisitable)]
+#[visit(mir_expr)]
 pub struct Expr<'tcx> {
+    #[visit(skip)]
     pub id: ExprId,
     pub kind: ExprKind<'tcx>,
     pub ty: Ty<'tcx>,
+    #[visit(skip)]
     pub span: Option<Span>,
 }
 
@@ -323,17 +363,18 @@ impl ExprIdGen {
 
 /// The closure form; see [`crate::semi::hir::ClosureExpr`] for the
 /// captures-as-leading-inputs lowering convention, which the MIR preserves.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, IrVisitable)]
 pub struct ClosureExpr<'tcx> {
     pub captures: &'tcx [(VarId, Ty<'tcx>)],
     pub params: &'tcx [(VarId, Ty<'tcx>)],
     pub body: &'tcx Expr<'tcx>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, IrVisitable)]
 pub enum ExprKind<'tcx> {
     Tuple(&'tcx [Expr<'tcx>]),
     While {
+        #[visit(skip)]
         state: VarId,
         initial: &'tcx Expr<'tcx>,
         condition: &'tcx Expr<'tcx>,
@@ -341,23 +382,23 @@ pub enum ExprKind<'tcx> {
     },
     GlobalStr(StringToken),
     /// A Unicode scalar value, stored as its 32-bit code point.
-    ConstChar(u32),
+    ConstChar(#[visit(skip)] u32),
     /// An integer literal, arbitrary-precision (arena-allocated to keep the
     /// node `Copy`); range-checked against its ground type at
     /// monomorphization and emitted at full width by codegen.
-    ConstInt(&'tcx Integer),
+    ConstInt(#[visit(skip)] &'tcx Integer),
     /// A floating-point literal, still the *exact* decimal value: codegen
     /// performs the single correctly-rounded conversion to the ground format.
-    ConstFloat(&'tcx FloatLit),
-    ConstBool(bool),
+    ConstFloat(#[visit(skip)] &'tcx FloatLit),
+    ConstBool(#[visit(skip)] bool),
     /// A `ConstSeq<T>` constant; codegen emits its elements as an immutable
     /// global.
     ConstSeq(&'tcx [ConstValue<'tcx>]),
-    Var(VarId),
+    Var(#[visit(skip)] VarId),
     Negate(&'tcx Expr<'tcx>),
     Not(&'tcx Expr<'tcx>),
-    Arith(&'tcx Expr<'tcx>, ArithOp, &'tcx Expr<'tcx>),
-    Cmp(&'tcx Expr<'tcx>, CmpOp, &'tcx Expr<'tcx>),
+    Arith(&'tcx Expr<'tcx>, #[visit(skip)] ArithOp, &'tcx Expr<'tcx>),
+    Cmp(&'tcx Expr<'tcx>, #[visit(skip)] CmpOp, &'tcx Expr<'tcx>),
     Cast(&'tcx Expr<'tcx>, Ty<'tcx>),
     /// Mirrors [`crate::semi::hir::ExprKind::TypeOffset`].
     TypeOffset(Ty<'tcx>),
@@ -365,33 +406,41 @@ pub enum ExprKind<'tcx> {
     /// A `region-run` body; its result has been frozen to a rigid capability.
     RegionRun(&'tcx Expr<'tcx>),
     /// A nested field projection (a path of field indices).
-    Proj(&'tcx Expr<'tcx>, Path<'tcx>),
+    Proj(&'tcx Expr<'tcx>, #[visit(skip)] Path<'tcx>),
     /// Assign `src` into field `field` of the flex record `dst`.
-    Assign(&'tcx Expr<'tcx>, u32, &'tcx Expr<'tcx>),
+    Assign(&'tcx Expr<'tcx>, #[visit(skip)] u32, &'tcx Expr<'tcx>),
     Let {
+        #[visit(skip)]
         var: VarId,
+        #[visit(skip)]
         name: TokenKey,
         value: &'tcx Expr<'tcx>,
     },
     Seq(&'tcx [Expr<'tcx>]),
     /// A direct call to a ground function instance, by interned symbol.
     Launch {
+        #[visit(skip)]
         callee: Symbol,
         args: &'tcx [Expr<'tcx>],
     },
     Call {
+        #[visit(skip)]
         callee: Symbol,
         args: &'tcx [Expr<'tcx>],
+        #[visit(skip)]
         regional: bool,
     },
     /// A struct (compound) constructor for a ground record instance.
     Ctor {
+        #[visit(skip)]
         record: Symbol,
         args: &'tcx [Expr<'tcx>],
     },
     /// An enum variant constructor for a ground record instance.
     Variant {
+        #[visit(skip)]
         record: Symbol,
+        #[visit(skip)]
         variant: usize,
         args: &'tcx [Expr<'tcx>],
     },
@@ -399,6 +448,7 @@ pub enum ExprKind<'tcx> {
     NullableCall(Option<&'tcx Expr<'tcx>>),
     /// A `core::intrinsic::<family>::<fn>` call (see [`crate::intrinsic`]).
     Intrinsic {
+        #[visit(skip)]
         op: crate::intrinsic::IntrinsicOp,
         args: &'tcx [Expr<'tcx>],
     },
@@ -414,12 +464,14 @@ pub enum ExprKind<'tcx> {
     /// operands. `Tabulate`/`Fold` carry their kernel as an ordinary
     /// closure-typed operand (the last one).
     ArrayOp {
+        #[visit(skip)]
         op: crate::intrinsic::ArrayFn,
         args: &'tcx [Expr<'tcx>],
     },
     /// A built-in operation on a transient tensor, mirroring
     /// [`crate::semi::hir::ExprKind::TensorOp`].
     TensorOp {
+        #[visit(skip)]
         op: crate::intrinsic::TensorFn,
         args: &'tcx [Expr<'tcx>],
     },
@@ -433,27 +485,30 @@ pub type Binding<'tcx> = (VarId, Path<'tcx>);
 
 /// A compiled pattern match, mirroring [`crate::semi::hir::DecisionTree`] but
 /// arena-allocated over MIR expressions.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, IrVisitable)]
 pub enum DecisionTree<'tcx> {
     Uncovered,
     Unreachable,
     Leaf {
         body: &'tcx Expr<'tcx>,
+        #[visit(skip)]
         bindings: &'tcx [Binding<'tcx>],
     },
     Guard {
+        #[visit(skip)]
         bindings: &'tcx [Binding<'tcx>],
         guard: &'tcx Expr<'tcx>,
         success: &'tcx DecisionTree<'tcx>,
         failure: &'tcx DecisionTree<'tcx>,
     },
     Switch {
+        #[visit(skip)]
         scrutinee: Path<'tcx>,
         cases: SwitchCases<'tcx>,
     },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, IrVisitable)]
 pub enum SwitchCases<'tcx> {
     /// See [`crate::semi::hir::SwitchCases::Int`].
     Int {
@@ -480,63 +535,6 @@ pub enum SwitchCases<'tcx> {
     },
 }
 
-/// Visit all expressions, including closure bodies and decision-tree guards.
-pub fn for_each_expr<'e, 'tcx>(expr: &'e Expr<'tcx>, f: &mut impl FnMut(&'e Expr<'tcx>)) {
-    use ExprKind::*;
-    f(expr);
-    match expr.kind {
-        Tuple(es)
-        | Seq(es)
-        | Launch { args: es, .. }
-        | Call { args: es, .. }
-        | Ctor { args: es, .. }
-        | Variant { args: es, .. }
-        | Intrinsic { args: es, .. }
-        | ArrayOp { args: es, .. }
-        | TensorOp { args: es, .. } => {
-            for e in es {
-                for_each_expr(e, f);
-            }
-        }
-        Negate(e) | Not(e) | Cast(e, _) | RegionRun(e) | Proj(e, _) | Let { value: e, .. } => {
-            for_each_expr(e, f)
-        }
-        Arith(a, _, b) | Cmp(a, _, b) | Assign(a, _, b) => {
-            for_each_expr(a, f);
-            for_each_expr(b, f);
-        }
-        If(a, b, c) => {
-            for_each_expr(a, f);
-            for_each_expr(b, f);
-            for_each_expr(c, f);
-        }
-        While {
-            initial,
-            condition,
-            body,
-            ..
-        } => {
-            for_each_expr(initial, f);
-            for_each_expr(condition, f);
-            for_each_expr(body, f);
-        }
-        NullableCall(Some(e)) => for_each_expr(e, f),
-        Closure(c) | Async(c) => for_each_expr(c.body, f),
-        ClosureCall { target, args } => {
-            for_each_expr(target, f);
-            for e in args {
-                for_each_expr(e, f);
-            }
-        }
-        Match(e, tree) => {
-            for_each_expr(e, f);
-            for_each_tree_expr(&tree, f);
-        }
-        GlobalStr(_) | ConstChar(_) | ConstInt(_) | ConstFloat(_) | ConstBool(_) | ConstSeq(_)
-        | TypeOffset(_) | Var(_) | NullableCall(None) | Poison => {}
-    }
-}
-
 /// The type of `var` if the node `expr` names it, in a use or a closure capture.
 fn named_var_ty<'tcx>(expr: &Expr<'tcx>, var: VarId) -> Option<Ty<'tcx>> {
     match expr.kind {
@@ -551,16 +549,12 @@ fn named_var_ty<'tcx>(expr: &Expr<'tcx>, var: VarId) -> Option<Ty<'tcx>> {
 
 /// The type of `var` where it occurs in `expr`, a closure capture included.
 pub fn var_ty<'tcx>(expr: &Expr<'tcx>, var: VarId) -> Option<Ty<'tcx>> {
-    let mut ty = None;
-    for_each_expr(expr, &mut |e| ty = ty.or_else(|| named_var_ty(e, var)));
-    ty
+    find_var_ty(expr, var)
 }
 
 /// The type of `var` where it occurs in an arm body or guard of `tree`.
 pub fn tree_var_ty<'tcx>(tree: &DecisionTree<'tcx>, var: VarId) -> Option<Ty<'tcx>> {
-    let mut ty = None;
-    for_each_tree_expr(tree, &mut |e| ty = ty.or_else(|| named_var_ty(e, var)));
-    ty
+    find_var_ty(tree, var)
 }
 
 /// Whether `var` occurs in `expr`, a closure capture included.
@@ -573,62 +567,13 @@ pub fn tree_uses_var(tree: &DecisionTree<'_>, var: VarId) -> bool {
     tree_var_ty(tree, var).is_some()
 }
 
-fn for_each_tree_expr<'e, 'tcx>(tree: &DecisionTree<'tcx>, f: &mut impl FnMut(&'e Expr<'tcx>))
-where
-    'tcx: 'e,
-{
-    match *tree {
-        DecisionTree::Leaf { body, .. } => for_each_expr(body, f),
-        DecisionTree::Guard {
-            guard,
-            success,
-            failure,
-            ..
-        } => {
-            for_each_expr(guard, f);
-            for_each_tree_expr(success, f);
-            for_each_tree_expr(failure, f);
-        }
-        DecisionTree::Switch { cases, .. } => match cases {
-            SwitchCases::Int {
-                cases,
-                ranges,
-                default,
-            } => {
-                for (_, t) in cases {
-                    for_each_tree_expr(t, f);
-                }
-                for (_, t) in ranges {
-                    for_each_tree_expr(t, f);
-                }
-                for_each_tree_expr(default, f);
-            }
-            SwitchCases::Char { cases, default } => {
-                for (_, t) in cases {
-                    for_each_tree_expr(t, f);
-                }
-                for_each_tree_expr(default, f);
-            }
-            SwitchCases::String { cases, default } => {
-                for (_, t) in cases {
-                    for_each_tree_expr(t, f);
-                }
-                for_each_tree_expr(default, f);
-            }
-            SwitchCases::Bool { if_true, if_false } => {
-                for_each_tree_expr(if_true, f);
-                for_each_tree_expr(if_false, f);
-            }
-            SwitchCases::Nullable { non_null, null } => {
-                for_each_tree_expr(non_null, f);
-                for_each_tree_expr(null, f);
-            }
-            SwitchCases::Ctor(cases) => {
-                for t in cases {
-                    for_each_tree_expr(t, f);
-                }
-            }
-        },
-        DecisionTree::Uncovered | DecisionTree::Unreachable => {}
-    }
+fn find_var_ty<'ir, 'tcx: 'ir>(
+    root: &'ir impl IrVisitable<'ir, 'tcx>,
+    var: VarId,
+) -> Option<Ty<'tcx>> {
+    crate::ir::try_visit_mir_exprs(root, |e| match named_var_ty(e, var) {
+        Some(ty) => std::ops::ControlFlow::Break(ty),
+        None => std::ops::ControlFlow::Continue(()),
+    })
+    .break_value()
 }
