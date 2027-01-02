@@ -516,7 +516,12 @@ mod tests {
         let command = node_commands(&graph, "app", &opts, Some(&rt))
             .pop()
             .unwrap();
-        let invocation = compile::Invocation::from_planned(command, &rt.rustc, false);
+        let invocation = compile::Invocation::from_planned(
+            command,
+            &rt.rustc,
+            false,
+            jobserver::Client::new(1).unwrap(),
+        );
         drop(graph);
         drop(rt);
         let (release, wait) = std::sync::mpsc::channel();

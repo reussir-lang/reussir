@@ -157,6 +157,7 @@ impl Request {
         cache: Arc<Cache>,
         color: bool,
         progress: &MultiProgress,
+        jobserver: jobserver::Client,
     ) -> Result<(plan::Artifacts, bool), Error> {
         let produced = std::cell::Cell::new(false);
         let lease = cache
@@ -179,9 +180,14 @@ impl Request {
                     if self.reports && command.emit != "rri" {
                         outputs.push(plan::token_reuse_report_path(&command.out));
                     }
-                    let completed = compile::Invocation::from_planned(command, &self.rustc, color)
-                        .run_blocking()
-                        .map_err(compcache::Error::producer)?;
+                    let completed = compile::Invocation::from_planned(
+                        command,
+                        &self.rustc,
+                        color,
+                        jobserver.clone(),
+                    )
+                    .run_blocking()
+                    .map_err(compcache::Error::producer)?;
                     progress
                         .suspend(|| completed.report())
                         .map_err(compcache::Error::producer)?;

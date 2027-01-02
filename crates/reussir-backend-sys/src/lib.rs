@@ -134,6 +134,12 @@ pub type LLVMContextRef = *mut LlvmOpaqueContext;
 /// Mirrors `LLVMMemoryBufferRef`.
 pub type LLVMMemoryBufferRef = *mut LlvmOpaqueMemoryBuffer;
 
+/// Mirrors `ReussirSharedPolyffiCache`.
+#[repr(C)]
+pub struct ReussirSharedPolyffiCache {
+    _private: [u8; 0],
+}
+
 /// One optional compiler feature. Mirrors `ReussirFeature`; the strings are
 /// static and NUL-terminated.
 #[repr(C)]
@@ -306,13 +312,27 @@ unsafe extern "C" {
         output_path: MlirStringRef,
     ) -> bool;
 
+    /// Collect one report for all units. The last context writes the report.
+    pub fn reussirContextsEnableTokenReuseRemarks(
+        contexts: *const MlirContext,
+        count: usize,
+        output_path: MlirStringRef,
+    ) -> bool;
+
+    /// The store of compiled foreign code for all modules of one compilation.
+    /// The first module that needs it opens it. Several threads can use it at
+    /// the same time. Destroy it after the last use.
+    pub fn reussirSharedPolyffiCacheCreate() -> *mut ReussirSharedPolyffiCache;
+    pub fn reussirSharedPolyffiCacheDestroy(cache: *mut ReussirSharedPolyffiCache);
+
     /// Monomorphizes and compiles polymorphic FFI operations in the module.
     /// Returns true on success. `rust_path` and the `lib_dirs` array (of
     /// `n_lib_dirs` entries) name the rustc executable and the Rust package
     /// search directories explicitly; `target_triple` is passed to
     /// `rustc --target` when non-empty. Pass an empty string ref / an empty
     /// array to fall back to the `REUSSIR_RUSTC` / `REUSSIR_RUSTC_DEPS`
-    /// environment variables and the built-in probe list.
+    /// environment variables and the built-in probe list. A null `cache` opens
+    /// a store for this call only.
     pub fn reussirCompilePolymorphicFFI(
         module: MlirModule,
         optimized: bool,
@@ -320,6 +340,7 @@ unsafe extern "C" {
         lib_dirs: *const MlirStringRef,
         n_lib_dirs: isize,
         target_triple: MlirStringRef,
+        cache: *mut ReussirSharedPolyffiCache,
     ) -> bool;
 
     /// Gathers the LLVM bitcode modules attached to compiled operations into a

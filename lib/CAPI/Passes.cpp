@@ -14,6 +14,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "Reussir-c/Passes.h"
+#include "Reussir/RustCompiler.h"
 
 #include <llvm/IR/Comdat.h>
 #include <llvm/IR/DataLayout.h>
@@ -26,6 +27,7 @@
 #include <llvm/TargetParser/Triple.h>
 
 #include <chrono>
+#include <cstdio>
 
 #include <llvm/ADT/SmallString.h>
 #include <llvm/Support/raw_ostream.h>
@@ -289,17 +291,29 @@ MlirPass reussirCreateReconcileUnrealizedCastsPass(void) {
 // Standalone helpers
 //===----------------------------------------------------------------------===//
 
+DEFINE_SIMPLE_CONVERSION_FUNCTIONS(reussir::SharedPolyffiCache,
+                                   ReussirSharedPolyffiCache *)
+
+ReussirSharedPolyffiCache *reussirSharedPolyffiCacheCreate(void) {
+  return wrap(new reussir::SharedPolyffiCache);
+}
+
+void reussirSharedPolyffiCacheDestroy(ReussirSharedPolyffiCache *cache) {
+  delete unwrap(cache);
+}
+
 bool reussirCompilePolymorphicFFI(MlirModule module, bool optimized,
                                   MlirStringRef rustPath,
                                   const MlirStringRef *libDirs,
-                                  intptr_t nLibDirs,
-                                  MlirStringRef targetTriple) {
+                                  intptr_t nLibDirs, MlirStringRef targetTriple,
+                                  ReussirSharedPolyffiCache *cache) {
   llvm::SmallVector<llvm::StringRef> dirs;
   dirs.reserve(nLibDirs);
   for (intptr_t i = 0; i < nLibDirs; ++i)
     dirs.push_back(unwrap(libDirs[i]));
   return succeeded(reussir::compilePolymorphicFFI(
-      unwrap(module), optimized, unwrap(rustPath), dirs, unwrap(targetTriple)));
+      unwrap(module), optimized, unwrap(rustPath), dirs, unwrap(targetTriple),
+      unwrap(cache)));
 }
 
 LLVMModuleRef reussirGatherCompiledModules(MlirModule module,
@@ -393,14 +407,8 @@ void reussirContextSetPackRecordMembers(MlirContext context, bool enable) {
 }
 
 namespace {
-/// Per-pass progress on stderr, for locating a wedged or pathological pass
-/// from nothing but a captured log (a CI timeout kills the process before any
-/// debugger can attach). Every pass execution prints a `begin` line before it
-/// runs and an `end` line (with wall time) after; the last `begin` without a
-/// matching `end` names the pass — and the op it was running on — that never
-/// came back. Each line is assembled in a local buffer and written with a
-/// single `errs()` call so lines from MLIR's parallel per-op drivers do not
-/// tear.
+/// Write progress immediately so a timeout log identifies the last pass.
+/// A single stdio call holds the stream lock for the whole line.
 class PassPhaseLogger final : public mlir::PassInstrumentation {
 public:
   void runBeforePass(mlir::Pass *pass, mlir::Operation *op) override {
@@ -409,7 +417,7 @@ public:
     llvm::raw_svector_ostream os(line);
     os << "[mlir-pass] begin " << pass->getName() << " on " << label(op)
        << "\n";
-    llvm::errs() << line;
+    std::fwrite(line.data(), 1, line.size(), stderr);
   }
   void runAfterPass(mlir::Pass *pass, mlir::Operation *op) override {
     finish(pass, op, /*failed=*/false);
@@ -456,7 +464,7 @@ private:
     if (ms >= 0)
       os << " (" << ms << " ms)";
     os << "\n";
-    llvm::errs() << line;
+    std::fwrite(line.data(), 1, line.size(), stderr);
   }
 };
 } // namespace

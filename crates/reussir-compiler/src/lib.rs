@@ -29,8 +29,7 @@ use llvm_sys::ir_reader::LLVMParseIRInContext2;
 use llvm_sys::prelude::LLVMModuleRef;
 use llvm_sys::target::{
     LLVM_InitializeAllAsmParsers, LLVM_InitializeAllAsmPrinters, LLVM_InitializeAllTargetInfos,
-    LLVM_InitializeAllTargetMCs, LLVM_InitializeAllTargets, LLVM_InitializeNativeAsmParser,
-    LLVM_InitializeNativeAsmPrinter, LLVM_InitializeNativeTarget, LLVMCopyStringRepOfTargetData,
+    LLVM_InitializeAllTargetMCs, LLVM_InitializeAllTargets, LLVMCopyStringRepOfTargetData,
     LLVMDisposeTargetData, LLVMSetModuleDataLayout,
 };
 use llvm_sys::target_machine::{
@@ -86,37 +85,18 @@ pub struct TargetSpec {
     pub features: Option<String>,
 }
 
-/// Registers LLVM targets before codegen. A host compile needs only the native
-/// target; a custom triple may name any architecture, so register them all —
-/// otherwise `LLVMGetTargetFromTriple` would not find a foreign target's backend.
-///
-/// No `Once` guard: LLVM's `TargetRegistry::RegisterTarget` early-returns once a
-/// target is registered (`if (T.Name) return;`), and `TargetSelect.h` documents
-/// that "it is legal for a client to make multiple calls to this function", so
-/// these are idempotent on every compile.
-fn init_targets(cross: bool) {
-    static CODEGEN_PASSES: std::sync::Once = std::sync::Once::new();
-    CODEGEN_PASSES.call_once(|| {
-        // Register LLVM's code-generation extension before creating machines.
-        unsafe {
-            reussir_backend_sys::reussirInitializeCodeGenPasses();
-        }
+/// LLVM target registration changes the process-wide registry. Complete
+/// all registrations before any worker looks up a native or cross target.
+fn init_targets() {
+    static TARGETS: std::sync::Once = std::sync::Once::new();
+    TARGETS.call_once(|| unsafe {
+        reussir_backend_sys::reussirInitializeCodeGenPasses();
+        LLVM_InitializeAllTargetInfos();
+        LLVM_InitializeAllTargets();
+        LLVM_InitializeAllTargetMCs();
+        LLVM_InitializeAllAsmPrinters();
+        LLVM_InitializeAllAsmParsers();
     });
-    unsafe {
-        if cross {
-            LLVM_InitializeAllTargetInfos();
-            LLVM_InitializeAllTargets();
-            LLVM_InitializeAllTargetMCs();
-            LLVM_InitializeAllAsmPrinters();
-            LLVM_InitializeAllAsmParsers();
-        } else {
-            // A non-zero return means the target is unavailable; codegen then
-            // fails loudly at `LLVMGetTargetFromTriple`, so nothing to recover.
-            LLVM_InitializeNativeTarget();
-            LLVM_InitializeNativeAsmPrinter();
-            LLVM_InitializeNativeAsmParser();
-        }
-    }
 }
 
 fn codegen_level(opt: OptLevel) -> LLVMCodeGenOptLevel {
@@ -207,7 +187,7 @@ impl TargetMachine {
     /// Resolves `spec` (host by default), creates the target machine at the given
     /// optimization and relocation model, and queries its data layout.
     pub fn new(spec: &TargetSpec, opt: OptLevel, reloc_mode: RelocMode) -> Result<Self, String> {
-        init_targets(spec.triple.is_some());
+        init_targets();
         unsafe {
             // A custom triple defaults CPU/features to empty (architecture
             // defaults); the host's would crash LLVM against a foreign triple.
@@ -355,7 +335,7 @@ impl Drop for TargetMachine {
 /// [`emit_to_file`] — the entry point for a `.ll` input, which skips the whole
 /// MLIR front of the pipeline. `name` labels parse diagnostics.
 pub fn parse_llvm_ir(name: &str, source: &str) -> Result<Finalized, String> {
-    init_targets(false);
+    init_targets();
     unsafe {
         let context = LLVMContextCreate();
         // `source` is borrowed, so copy it into an LLVM-owned buffer we control.

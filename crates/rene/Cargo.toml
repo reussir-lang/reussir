@@ -54,9 +54,10 @@ tracing.workspace = true
 # stdout — stdout carries machine-readable output like the libdir listing).
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 zstd.workspace = true
-# The `-j` admission semaphore: process concurrency is bounded separately
-# from the pool's worker threads (see `pool`).
-async-lock = "3"
+# The `-j` tokens. rrc and its rustc processes take more from the same jobserver.
+jobserver = "0.1.35"
+# Gives a token to the task that waits for it (see `pool`).
+futures-channel = "0.3"
 indicatif = "0.18.6"
 # The `rene new -i` wizard: a stepped terminal UI on stderr (stdout stays
 # machine-readable). The crossterm backend is re-exported by ratatui, so the

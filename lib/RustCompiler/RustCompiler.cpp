@@ -134,21 +134,22 @@ findRustCompilerDeps(llvm::ArrayRef<llvm::StringRef> preferred) {
 namespace {
 std::unique_ptr<llvm::MemoryBuffer>
 invokeRustc(llvm::StringRef sourceCode, llvm::StringRef rustcPath,
-            llvm::ArrayRef<llvm::StringRef> options) {
+            llvm::ArrayRef<llvm::StringRef> options,
+            llvm::raw_ostream &diagnostics) {
   // Create a temporary file for the source code
   llvm::SmallString<32> srcFilePath;
   llvm::SmallString<32> resultBitcodeFilePath;
   std::error_code srcFileCode = llvm::sys::fs::createUniqueFile(
       "reussir_rust_module_%%%%%%.rs", srcFilePath);
   if (srcFileCode) {
-    llvm::errs() << "Could not create temporary Rust source file\n";
+    diagnostics << "Could not create temporary Rust source file\n";
     return nullptr;
   }
   llvm::FileRemover srcFileRemover(srcFilePath);
   std::error_code resultBitcodeFileCode = llvm::sys::fs::createUniqueFile(
       "reussir_rust_module_%%%%%%.bc", resultBitcodeFilePath);
   if (resultBitcodeFileCode) {
-    llvm::errs() << "Could not create temporary Rust bitcode file\n";
+    diagnostics << "Could not create temporary Rust bitcode file\n";
     return nullptr;
   }
   llvm::FileRemover resultBitcodeFileRemover(resultBitcodeFilePath);
@@ -156,8 +157,8 @@ invokeRustc(llvm::StringRef sourceCode, llvm::StringRef rustcPath,
     int fd = -1;
     std::error_code code = llvm::sys::fs::openFileForWrite(srcFilePath, fd);
     if (code) {
-      llvm::errs() << "Could not open temporary file for writing: "
-                   << code.message() << "\n";
+      diagnostics << "Could not open temporary file for writing: "
+                  << code.message() << "\n";
       return nullptr;
     }
     llvm::raw_fd_ostream srcStream(fd, /*shouldClose=*/true);
@@ -168,19 +169,39 @@ invokeRustc(llvm::StringRef sourceCode, llvm::StringRef rustcPath,
   llvm::SmallVector<llvm::StringRef, 24> args = {"rustc", srcFilePath, "-o",
                                                  resultBitcodeFilePath};
   llvm::append_range(args, options);
-  // Execute rustc
+  // Capture both streams. A rustc wrapper can write to either one.
+  std::array<llvm::SmallString<128>, 2> paths;
+  std::array<llvm::FileRemover, 2> removers;
+  for (auto [path, remover] : llvm::zip_equal(paths, removers)) {
+    if (auto error =
+            llvm::sys::fs::createTemporaryFile("reussir-rust", "log", path)) {
+      diagnostics << "Could not create the Rust diagnostic file: "
+                  << error.message() << "\n";
+      return nullptr;
+    }
+    remover.setFile(path);
+  }
+  const std::optional<llvm::StringRef> redirects[] = {
+      std::nullopt, paths[0].str(), paths[1].str()};
   std::string executionError;
-  int code = llvm::sys::ExecuteAndWait(rustcPath, args, std::nullopt, {},
+  int code = llvm::sys::ExecuteAndWait(rustcPath, args, std::nullopt, redirects,
                                        /*SecondsToWait=*/0, /*MemoryLimit=*/0,
                                        &executionError);
+  for (const auto &path : paths) {
+    if (auto buffer = llvm::MemoryBuffer::getFile(path))
+      diagnostics << (*buffer)->getBuffer();
+    else
+      diagnostics << "Could not read the Rust diagnostic file: "
+                  << buffer.getError().message() << "\n";
+  }
   if (code != 0) {
-    llvm::errs() << "Rust compilation failed with exit code " << code << "\n";
+    diagnostics << "Rust compilation failed with exit code " << code << "\n";
     if (!executionError.empty())
-      llvm::errs() << "Failed to execute rustc: " << executionError << "\n";
-    llvm::errs() << "Full command: " << rustcPath << " ";
+      diagnostics << "Failed to execute rustc: " << executionError << "\n";
+    diagnostics << "Full command: " << rustcPath << " ";
     // args[0] is argv[0], not a second command-line argument.
-    llvm::interleave(llvm::drop_begin(args), llvm::errs(), " ");
-    llvm::errs() << "\n";
+    llvm::interleave(llvm::drop_begin(args), diagnostics, " ");
+    diagnostics << "\n";
     return nullptr;
   }
   // Load the bitcode file into a buffer
@@ -188,8 +209,8 @@ invokeRustc(llvm::StringRef sourceCode, llvm::StringRef rustcPath,
   {
     auto bufferOrErr = llvm::MemoryBuffer::getFile(resultBitcodeFilePath);
     if (!bufferOrErr) {
-      llvm::errs() << "Failed to read bitcode file: "
-                   << bufferOrErr.getError().message() << "\n";
+      diagnostics << "Failed to read bitcode file: "
+                  << bufferOrErr.getError().message() << "\n";
       return {};
     }
 #ifdef _WIN32
@@ -201,10 +222,10 @@ invokeRustc(llvm::StringRef sourceCode, llvm::StringRef rustcPath,
   return buffer;
 }
 
-void cacheDiagnostic(const uint8_t *data, size_t size, void *) {
-  llvm::errs() << "Polyffi cache: "
-               << llvm::StringRef(reinterpret_cast<const char *>(data), size)
-               << "\n";
+void cacheDiagnostic(const uint8_t *data, size_t size, void *context) {
+  *static_cast<llvm::raw_ostream *>(context)
+      << "Polyffi cache: "
+      << llvm::StringRef(reinterpret_cast<const char *>(data), size) << "\n";
 }
 
 // Dependencies are baked by rene and fixed at the call boundary. Identify the
@@ -222,12 +243,13 @@ struct Compilation {
   llvm::StringRef source;
   llvm::StringRef rustc;
   llvm::ArrayRef<llvm::StringRef> options;
+  llvm::raw_ostream &diagnostics;
   std::unique_ptr<llvm::MemoryBuffer> bitcode;
 
   static bool produce(void *context, ReussirPolyffiCacheProduced *result) {
     auto &request = *static_cast<Compilation *>(context);
-    request.bitcode =
-        invokeRustc(request.source, request.rustc, request.options);
+    request.bitcode = invokeRustc(request.source, request.rustc,
+                                  request.options, request.diagnostics);
     if (!request.bitcode)
       return false;
     result->data =
@@ -250,27 +272,38 @@ void PolyffiCacheCloser::operator()(ReussirPolyffiCache *cache) const {
   reussir_polyffi_cache_close(cache);
 }
 
-PolyffiCache openPolyffiCache() {
-  return PolyffiCache(reussir_polyffi_cache_open(cacheDiagnostic, nullptr));
+PolyffiCache openPolyffiCache(llvm::raw_ostream &diagnostics) {
+  return PolyffiCache(
+      reussir_polyffi_cache_open(cacheDiagnostic, &diagnostics));
+}
+
+const PolyffiCache &SharedPolyffiCache::get(llvm::raw_ostream &diagnostics) {
+  std::call_once(opened, [this] {
+    llvm::raw_string_ostream os(failure);
+    cache = openPolyffiCache(os);
+  });
+  diagnostics << failure;
+  return cache;
 }
 
 std::unique_ptr<llvm::MemoryBuffer> compileRustSourceToBitcode(
     llvm::LLVMContext &context, llvm::StringRef sourceCode,
     llvm::ArrayRef<llvm::StringRef> additionalArgs, llvm::StringRef rustcPath,
-    llvm::ArrayRef<llvm::StringRef> rustcDepsDirs, const PolyffiCache *cache) {
+    llvm::ArrayRef<llvm::StringRef> rustcDepsDirs, const PolyffiCache *cache,
+    llvm::raw_ostream &diagnostics) {
   rustcPath = findRustCompiler(rustcPath);
   // ExecuteAndWait does not search PATH: its Program parameter is expected to
   // have come from findProgramByName. Resolve explicit/env bare names as well
   // as the default discovery result before spawning.
   auto resolvedRustc = llvm::sys::findProgramByName(rustcPath);
   if (!resolvedRustc) {
-    llvm::errs() << "Could not find rustc executable `" << rustcPath << "`\n";
+    diagnostics << "Could not find rustc executable `" << rustcPath << "`\n";
     return nullptr;
   }
   llvm::SmallString<128> rustcExecutable(*resolvedRustc);
   if (auto error = llvm::sys::fs::make_absolute(rustcExecutable)) {
-    llvm::errs() << "Could not resolve rustc executable: " << error.message()
-                 << "\n";
+    diagnostics << "Could not resolve rustc executable: " << error.message()
+                << "\n";
     return nullptr;
   }
   rustcPath = rustcExecutable;
@@ -282,9 +315,9 @@ std::unique_ptr<llvm::MemoryBuffer> compileRustSourceToBitcode(
     if (code) {
       cwd = "<unknown>";
     }
-    llvm::errs() << "Could not find rustc or its dependencies, current "
-                    "working directory: "
-                 << cwd << "\n";
+    diagnostics << "Could not find rustc or its dependencies, current "
+                   "working directory: "
+                << cwd << "\n";
     return nullptr;
   }
   for (std::string &depsPath : rustcDepsPaths) {
@@ -299,8 +332,8 @@ std::unique_ptr<llvm::MemoryBuffer> compileRustSourceToBitcode(
     }
     llvm::SmallString<128> absolute(path);
     if (auto error = llvm::sys::fs::make_absolute(absolute)) {
-      llvm::errs() << "Could not resolve Rust library directory: "
-                   << error.message() << "\n";
+      diagnostics << "Could not resolve Rust library directory: "
+                  << error.message() << "\n";
       return nullptr;
     }
     depsPath = (kind + absolute).str();
@@ -327,18 +360,22 @@ std::unique_ptr<llvm::MemoryBuffer> compileRustSourceToBitcode(
 
   PolyffiCache opened;
   if (!cache) {
-    opened = openPolyffiCache();
+    opened = openPolyffiCache(diagnostics);
     cache = &opened;
   }
   if (!*cache)
-    return invokeRustc(sourceCode, rustcPath, options);
+    return invokeRustc(sourceCode, rustcPath, options, diagnostics);
 
-  Compilation request{sourceCode, rustcPath, options, nullptr};
+  Compilation request{sourceCode, rustcPath, options, diagnostics, nullptr};
   uint32_t status = reussir_polyffi_cache_get_or_produce(
       cache->get(), key.data(), Compilation::produce, Compilation::receive,
-      cacheDiagnostic, &request);
+      [](const uint8_t *data, size_t size, void *context) {
+        cacheDiagnostic(data, size,
+                        &static_cast<Compilation *>(context)->diagnostics);
+      },
+      &request);
   if (status == 1)
-    return invokeRustc(sourceCode, rustcPath, options);
+    return invokeRustc(sourceCode, rustcPath, options, diagnostics);
   return std::move(request.bitcode);
 }
 

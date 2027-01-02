@@ -33,6 +33,12 @@ reussir-syntax = { path = "../reussir-syntax" }
 # Keeps the interface files that the session reads on demand.
 elsa.workspace = true
 palc.workspace = true
+# Each worker owns a module and the MLIR context it borrows.
+self_cell = "1.3"
+# The worker limit, shared with rene and with the rustc child processes.
+jobserver = "0.1.35"
+# The queue of units: the workers block on it.
+flume = { version = "0.12", default-features = false }
 # The interface emission filters the ffi/prelude tables with the same hashers
 # reussir-core's public types use.
 rustc-hash.workspace = true

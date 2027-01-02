@@ -232,13 +232,16 @@ async fn build_node(
         let progress = progress.clone();
         let color = opts.color;
         let cache = std::sync::Arc::clone(cache);
+        let jobserver = pool.client();
         let (artifacts, produced) = pool
             .run(move || async move {
-                compio::runtime::spawn_blocking(move || request.acquire(cache, color, &progress))
-                    .await
-                    .map_err(|_| Error::WorkerPanicked {
-                        stage: "bundled library cache",
-                    })?
+                compio::runtime::spawn_blocking(move || {
+                    request.acquire(cache, color, &progress, jobserver)
+                })
+                .await
+                .map_err(|_| Error::WorkerPanicked {
+                    stage: "bundled library cache",
+                })?
             })
             .await?;
         graph.nodes[name].artifacts.set(artifacts).map_err(|_| {
@@ -251,7 +254,8 @@ async fn build_node(
         built = true;
         for command in commands {
             bar.set_message(format!("{name}: {}", command.emit));
-            let invocation = compile::Invocation::from_planned(command, &rt.rustc, opts.color);
+            let invocation =
+                compile::Invocation::from_planned(command, &rt.rustc, opts.color, pool.client());
             let completed = pool.run(move || invocation.run()).await?;
             // Clear/redraw every active bar around the indivisible diagnostic
             // block. `suspend` also serializes these callbacks on the scheduler.

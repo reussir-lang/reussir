@@ -3,6 +3,8 @@
 #include <gtest/gtest.h>
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/IR/LLVMContext.h>
+#include <string>
+#include <thread>
 
 namespace reussir {
 namespace {
@@ -102,6 +104,34 @@ TEST(RustCompilerTest, CacheReusesBitcode) {
   auto warm = compileRustSourceToBitcode(context, EXAMPLE_SOURCE);
   ASSERT_NE(warm, nullptr);
   EXPECT_EQ(cold->getBuffer(), warm->getBuffer());
+}
+
+TEST(RustCompilerTest, CapturesStandardOutput) {
+  primeRustDiscoveryEnv();
+  llvm::LLVMContext context;
+  std::string messages;
+  llvm::raw_string_ostream diagnostics(messages);
+  // An empty handle requests a direct invocation, even on a warm cache.
+  PolyffiCache direct;
+  auto result = compileRustSourceToBitcode(
+      context, EXAMPLE_SOURCE, {"--version"}, {}, {}, &direct, diagnostics);
+  ASSERT_NE(result, nullptr) << messages;
+  EXPECT_TRUE(messages.starts_with("rustc ")) << messages;
+}
+
+TEST(RustCompilerTest, ThreadsShareOneCache) {
+  SharedPolyffiCache shared;
+  ReussirPolyffiCache *stores[2] = {};
+  std::string messages[2];
+  auto request = [&](unsigned i) {
+    llvm::raw_string_ostream os(messages[i]);
+    stores[i] = shared.get(os).get();
+  };
+  std::thread other(request, 1);
+  request(0);
+  other.join();
+  EXPECT_EQ(stores[0], stores[1]);
+  EXPECT_EQ(messages[0], messages[1]);
 }
 
 } // namespace reussir

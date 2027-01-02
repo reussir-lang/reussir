@@ -20,6 +20,7 @@
 #include <llvm/ADT/APInt.h>
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/STLExtras.h>
+#include <llvm/ADT/ScopeExit.h>
 #include <llvm/ADT/SmallSet.h>
 #include <llvm/ADT/SmallVector.h>
 
@@ -27,6 +28,8 @@
 #include <llvm/ADT/TypeSwitch.h>
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/IR/Comdat.h>
+#include <llvm/IR/DiagnosticInfo.h>
+#include <llvm/IR/DiagnosticPrinter.h>
 #include <llvm/IR/GlobalObject.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Linker/Linker.h>
@@ -4945,7 +4948,7 @@ gatherCompiledModules(mlir::ModuleOp moduleOp, llvm::LLVMContext &context,
     mlir::DenseElementsAttr bitcodeAttr =
         llvm::dyn_cast<mlir::DenseElementsAttr>(*compiledModuleOpt);
     if (!bitcodeAttr) {
-      llvm::errs() << "compiledModule is not a DenseElementsAttr\n";
+      mlir::emitError(op.getLoc(), "compiledModule is not a DenseElementsAttr");
       return nullptr;
     }
     // Get the raw bitcode data
@@ -4959,8 +4962,8 @@ gatherCompiledModules(mlir::ModuleOp moduleOp, llvm::LLVMContext &context,
     llvm::Expected<std::unique_ptr<llvm::Module>> moduleOrErr =
         llvm::parseBitcodeFile(memBuffer->getMemBufferRef(), context);
     if (!moduleOrErr) {
-      llvm::errs() << "Failed to parse bitcode from polyffi op: "
-                   << llvm::toString(moduleOrErr.takeError()) << "\n";
+      mlir::emitError(op.getLoc(), "Failed to parse bitcode from polyffi op: ")
+          << llvm::toString(moduleOrErr.takeError());
       return nullptr;
     }
     std::unique_ptr<llvm::Module> parsedModule = std::move(*moduleOrErr);
@@ -4978,16 +4981,34 @@ gatherCompiledModules(mlir::ModuleOp moduleOp, llvm::LLVMContext &context,
     if (retriple)
       parsedModule->setTargetTriple(triple);
     // Link into final module
-    if (!finalModule) {
+    if (!linker) {
       // First module becomes the base
       finalModule = std::move(parsedModule);
       linker.emplace(*finalModule);
     } else {
-      // Link subsequent modules into the final module
-      if (linker->linkInModule(std::move(parsedModule))) {
-        llvm::errs() << "Failed to link LLVM modules\n";
+      // LLVM reports duplicate definitions through the context. Its default
+      // handler exits the process before the driver can report the unit.
+      auto callback = context.getDiagnosticHandlerCallBack();
+      auto *opaque = context.getDiagnosticContext();
+      llvm::scope_exit restore(
+          [&] { context.setDiagnosticHandlerCallBack(callback, opaque); });
+      context.setDiagnosticHandlerCallBack(
+          [](const llvm::DiagnosticInfo *info, void *opaque) {
+            auto loc = static_cast<mlir::Operation *>(opaque)->getLoc();
+            std::string text;
+            llvm::raw_string_ostream os(text);
+            llvm::DiagnosticPrinterRawOStream printer(os);
+            info->print(printer);
+            if (info->getSeverity() == llvm::DS_Error)
+              mlir::emitError(loc, "Failed to link LLVM modules: ") << text;
+            else if (info->getSeverity() == llvm::DS_Warning)
+              mlir::emitWarning(loc, text);
+            else
+              mlir::emitRemark(loc, text);
+          },
+          op.getOperation());
+      if (linker->linkInModule(std::move(parsedModule)))
         return nullptr;
-      }
     }
   }
   // A shared foreign helper remains covered when a selected texture uses it.

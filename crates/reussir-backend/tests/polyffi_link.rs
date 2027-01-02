@@ -16,7 +16,7 @@
 use std::ffi::CString;
 
 use reussir_backend::context;
-use reussir_backend::llvm::{LlvmLowering, PolyffiPaths};
+use reussir_backend::llvm::{LlvmLowering, PolyffiCache, PolyffiPaths};
 use reussir_backend::melior::ir::Module;
 use reussir_backend::pipeline::{LoweringOptions, run_lowering_pipeline};
 
@@ -60,7 +60,8 @@ fn polyffi_function_is_linked_in() {
     // rustc spelling differing from the destination's does not turn the link
     // into a mismatch (this template is compiled for the host, where they
     // agree; the cross case is pinned by the `wasm_polyffi_triple` lit test).
-    let prepared = LlvmLowering::prepare(&module, "", TRIPLE, false, &paths)
+    let cache = PolyffiCache::default();
+    let prepared = LlvmLowering::prepare(&module, "", TRIPLE, false, &paths, &cache)
         .expect("polyffi compile + gather succeeds");
     run_lowering_pipeline(&context, &mut module, &LoweringOptions::default())
         .expect("lowering pipeline succeeds");

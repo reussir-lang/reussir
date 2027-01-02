@@ -166,17 +166,30 @@ MlirPass reussirCreateReconcileUnrealizedCastsPass(void);
 bool reussirContextEnableTokenReuseRemarks(MlirContext context,
                                            MlirStringRef outputPath);
 
+// Collects one report for all units. The last context writes the report.
+bool reussirContextsEnableTokenReuseRemarks(const MlirContext *contexts,
+                                            size_t count,
+                                            MlirStringRef outputPath);
+
+// The store of compiled foreign code for all modules of one compilation. The
+// first module that needs it opens it. Several threads can use it at the same
+// time. Destroy it after the last use.
+typedef struct ReussirSharedPolyffiCache ReussirSharedPolyffiCache;
+ReussirSharedPolyffiCache *reussirSharedPolyffiCacheCreate(void);
+void reussirSharedPolyffiCacheDestroy(ReussirSharedPolyffiCache *cache);
+
 // Monomorphizes and compiles polymorphic FFI operations in the module. Returns
 // true on success. `rustPath` and the `libDirs` array (of `nLibDirs` entries)
 // name the rustc executable and the Rust package search directories
 // explicitly; a non-empty `targetTriple` is passed to `rustc --target`. Pass
 // an empty string ref / an empty array to fall back to the REUSSIR_RUSTC /
-// REUSSIR_RUSTC_DEPS environment variables and the built-in probe list.
+// REUSSIR_RUSTC_DEPS environment variables and the built-in probe list. A null
+// `cache` opens a store for this call only.
 bool reussirCompilePolymorphicFFI(MlirModule module, bool optimized,
                                   MlirStringRef rustPath,
                                   const MlirStringRef *libDirs,
-                                  intptr_t nLibDirs,
-                                  MlirStringRef targetTriple);
+                                  intptr_t nLibDirs, MlirStringRef targetTriple,
+                                  ReussirSharedPolyffiCache *cache);
 
 // Gathers the LLVM bitcode modules attached to compiled operations into a
 // single LLVM module owned by `context`. Returns NULL on failure; otherwise the

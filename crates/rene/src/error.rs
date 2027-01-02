@@ -79,6 +79,12 @@ pub enum Error {
         #[source]
         source: std::path::StripPrefixError,
     },
+    #[error("cannot create the jobserver: {0}")]
+    Jobserver(#[source] std::io::Error),
+    #[error("cannot acquire a jobserver token: {0}")]
+    JobToken(#[source] std::io::Error),
+    #[error("the jobserver helper stopped before it gave the task a token")]
+    JobserverStopped,
     #[error("{stage} worker panicked")]
     WorkerPanicked { stage: &'static str },
     #[error("current dependency `{package}` has no recorded sources")]
