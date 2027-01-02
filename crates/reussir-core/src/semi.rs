@@ -39,6 +39,7 @@ pub mod pattern;
 pub mod repl;
 pub mod resolve;
 pub mod ty_eval;
+pub(crate) mod wf;
 
 pub use ctxt::{
     Checkpoint, DefaultCap, Elaborator, PackageFile, Report, Severity, TransformScript,
@@ -5590,6 +5591,49 @@ pub struct Rect { pub w: i64 }",
             "{:#?}",
             reports_of(src)
         );
+    }
+
+    #[test]
+    fn generic_definitions_reject_errors_independent_of_the_parameter() {
+        for (source, expected) in [
+            (
+                "struct Q { x: i64 } struct Bad<T> { plain: Q, other: T } fn a<T>(x: Arc<Bad<T>>) -> i64 { 1 }",
+                "member `plain`",
+            ),
+            ("struct S<T> { a: Atomic<L<T>> }", "not an integer"),
+            (
+                "fn b<T>(x: Mutex<(T, i64)>) -> i64 { 1 }",
+                "an inline tuple",
+            ),
+            (
+                "fn c<T>(x: ConstSeq<Arc<L<T>>>) -> i64 { 1 }",
+                "requires a constant element",
+            ),
+            (
+                "fn d<T>(x: ConstSeq<L<T>>) -> i64 { 1 }",
+                "requires a constant element",
+            ),
+            (
+                "fn e<T>(x: Cell<(Tensor<f64>, T)>) -> i64 { 1 }",
+                "a cell cannot contain",
+            ),
+            (
+                "fn f<T>(x: Future<L<T>>) -> i64 { 1 }",
+                "payload must be a Tensor",
+            ),
+        ] {
+            let reports = reports_of(&format!("struct L<T> {{ x: T }} {source}"));
+            assert_eq!(
+                reports
+                    .iter()
+                    .filter(|r| r.message.contains(expected))
+                    .count(),
+                1,
+                "{source}: {reports:#?}"
+            );
+        }
+        let reports = reports_of("fn ok<T>(a: Arc<T>, b: Mutex<T>, c: ConstSeq<T>) -> i64 { 0 }");
+        assert!(reports.is_empty(), "{reports:#?}");
     }
 
     #[test]

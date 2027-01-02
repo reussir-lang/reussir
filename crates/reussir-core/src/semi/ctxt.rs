@@ -567,7 +567,7 @@ pub struct Elaborator<'a, 'tcx> {
     /// batch. `Arc` well-formedness needs member types (the structural `Sync`
     /// check), so annotation-site checks fire only once this is set; types
     /// evaluated earlier (signatures, record members) are re-checked by the
-    /// post-populate sweep ([`Elaborator::sweep_arc_wf`]).
+    /// post-populate sweep ([`Elaborator::check_wf`]).
     ///
     /// [`run_files`]: Elaborator::run_files
     pub(super) records_complete: bool,
@@ -2566,7 +2566,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
             };
             self.set_current_file(file);
             for &t in &member_tys {
-                self.sweep_arc_wf(t, span);
+                self.check_wf(t, span, super::wf::Site::Declaration);
             }
             if vis == surface::Visibility::Public {
                 let item = format!("`pub` record `{}`", self.sym(name));
@@ -2587,7 +2587,7 @@ impl<'a, 'tcx> Elaborator<'a, 'tcx> {
                 .collect();
             self.set_current_file(file);
             for &t in &tys {
-                self.sweep_arc_wf(t, span);
+                self.check_wf(t, span, super::wf::Site::Declaration);
             }
             if vis == surface::Visibility::Public {
                 let item = format!("`pub fn {}`", self.sym(name));
